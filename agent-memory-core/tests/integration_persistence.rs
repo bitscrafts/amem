@@ -1,0 +1,320 @@
+//! Integration tests for cross-restart persistence (Spec S2, Phase 2):
+//!
+//! 1. Embeddings written by `store_insight` must be persisted to the redb
+//!    `VECTORS` table and the HNSW index rebuilt from them at startup, so
+//!    `retrieve_semantic` survives a process restart.
+//! 2. The `ConceptGraph` must be saved on the `store_insight` path so
+//!    graph query expansion (`retrieve_related`) survives a restart.
+//! 3. Removal paths (`archive_item`, consolidate eviction) must delete the
+//!    corresponding `VECTORS` row so the startup rebuild reflects deletions.
+//! 4. Corrupt `VECTORS` rows are skipped with a warning — startup never
+//!    aborts because of one bad row.
+
+mod test_support;
+
+use std::path::{Path, PathBuf};
+
+use agent_memory_core::config::{MemoryConfig, VectorBackendKind};
+use agent_memory_core::embedder::MockEmbedder;
+use agent_memory_core::graph::ConceptGraph;
+use agent_memory_core::memory::AgentMemory;
+use agent_memory_core::store::RedbStore;
+use agent_memory_core::types::{MemoryScope, Metadata};
+use chrono::Utc;
+
+const DIM: usize = 8;
+
+fn config_for(data_dir: PathBuf) -> MemoryConfig {
+    MemoryConfig {
+        data_dir,
+        embedding_dim: DIM,
+        calibration_sample_size: 4,
+        vector_backend: VectorBackendKind::Hnsw,
+    }
+}
+
+async fn open_memory(data_dir: &Path) -> AgentMemory {
+    AgentMemory::new(
+        config_for(data_dir.to_path_buf()),
+        Box::new(MockEmbedder::new(DIM)),
+    )
+    .await
+    .expect("AgentMemory::new")
+}
+
+fn metadata(topic: &str, tags: &[&str]) -> Metadata {
+    Metadata {
+        topic: topic.to_string(),
+        related_topics: vec![],
+        tags: tags.iter().map(|t| t.to_string()).collect(),
+        scope: MemoryScope::Topic(topic.to_string()),
+        timestamp: Utc::now(),
+        importance: 0.8,
+    }
+}
+
+/// Twenty varied (key, topic, content) fixtures spanning three topics.
+fn corpus() -> Vec<(String, String, String)> {
+    let entries: [(&str, &str); 20] = [
+        ("async", "tokio async runtime scheduling with worker threads"),
+        ("async", "process pooling reduces agent spawn latency tenfold"),
+        ("async", "blocking tasks belong on a dedicated executor pool"),
+        ("async", "channel backpressure prevents unbounded queue growth"),
+        ("async", "cooperative yielding keeps the scheduler responsive"),
+        ("async", "structured concurrency simplifies task cancellation"),
+        ("async", "work stealing balances load across runtime workers"),
+        ("vector", "int8 scalar quantization compresses embeddings fourfold"),
+        ("vector", "hnsw graphs trade memory for sublinear nearest neighbour search"),
+        ("vector", "cosine similarity favours direction over magnitude"),
+        ("vector", "product quantization achieves higher compression ratios"),
+        ("vector", "calibration samples determine the quantizer codebook range"),
+        ("vector", "recall degrades when ef search is set too low"),
+        ("vector", "embedding dimensionality drives index memory footprint"),
+        ("graph", "concept cooccurrence graphs enable query expansion"),
+        ("graph", "reciprocal rank fusion merges heterogeneous rankings"),
+        ("graph", "temporal decay downweights stale memory items"),
+        ("graph", "petgraph adjacency structures support weighted traversal"),
+        ("graph", "bigram concepts capture short phrase semantics"),
+        ("graph", "hybrid retrieval combines lexical and semantic evidence"),
+    ];
+    entries
+        .iter()
+        .enumerate()
+        .map(|(i, (topic, content))| {
+            (format!("{topic}/item-{i}"), topic.to_string(), content.to_string())
+        })
+        .collect()
+}
+
+async fn store_corpus(memory: &AgentMemory) {
+    for (key, topic, content) in corpus() {
+        memory
+            .store_insight(&key, &content, metadata(&topic, &[topic.as_str()]))
+            .await
+            .unwrap_or_else(|e| panic!("store_insight({key}): {e}"));
+    }
+}
+
+async fn top_k_keys(memory: &AgentMemory, query: &str, k: usize) -> Vec<String> {
+    memory
+        .retrieve_semantic(None, query, k)
+        .await
+        .unwrap_or_else(|e| panic!("retrieve_semantic({query}): {e}"))
+        .into_iter()
+        .map(|(item, _score)| item.key)
+        .collect()
+}
+
+/// Acceptance invariant (Spec S2 #5): store 20 items, record the top-5 keys
+/// for 3 queries, drop the `AgentMemory`, reopen the same data dir, and
+/// assert the top-5 key lists are identical. Before the fix, the HNSW index
+/// was memory-only, so after a restart search silently degraded to
+/// BM25-only and produced different rankings.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_search_survives_restart() {
+    let data_dir = test_support::tmp_workspace("search-restart");
+    let queries = [
+        "async runtime scheduling workers",
+        "quantization embeddings compression",
+        "graph query expansion retrieval",
+    ];
+
+    let memory = open_memory(&data_dir).await;
+    store_corpus(&memory).await;
+
+    // Phase 3: fulltext commits are batched; flush for deterministic
+    // read-after-write visibility before the pre-restart searches.
+    memory.flush().await.expect("flush");
+
+    let mut before: Vec<Vec<String>> = Vec::new();
+    for q in &queries {
+        let keys = top_k_keys(&memory, q, 5).await;
+        assert!(
+            !keys.is_empty(),
+            "pre-restart search for {q:?} returned no results"
+        );
+        before.push(keys);
+    }
+
+    drop(memory); // release the redb file lock, simulate process shutdown
+
+    let reopened = open_memory(&data_dir).await;
+    for (q, expected) in queries.iter().zip(&before) {
+        let after = top_k_keys(&reopened, q, 5).await;
+        assert_eq!(
+            &after, expected,
+            "top-5 for query {q:?} changed across restart"
+        );
+    }
+}
+
+/// After `store_insight`, the `VECTORS` redb table must contain the raw
+/// embedding for the stored key (readable via `RedbStore::stored_vector`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_vectors_table_populated() {
+    let data_dir = test_support::tmp_workspace("vectors-populated");
+
+    let memory = open_memory(&data_dir).await;
+    memory
+        .store_insight(
+            "vec/persist-check",
+            "vector persistence contract check",
+            metadata("vector", &["persistence"]),
+        )
+        .await
+        .expect("store_insight");
+    drop(memory); // release the redb lock so we can inspect the table
+
+    let store = RedbStore::open(&data_dir).expect("RedbStore::open");
+    let stored = store
+        .stored_vector("vec/persist-check")
+        .expect("stored_vector");
+    let embedding = stored.expect("VECTORS table has no row for the stored key");
+    assert_eq!(
+        embedding.len(),
+        DIM,
+        "persisted vector has wrong dimensionality"
+    );
+}
+
+/// The concept graph must be persisted on the `store_insight` path so
+/// query expansion still works after a restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_graph_expansion_survives_restart() {
+    let data_dir = test_support::tmp_workspace("graph-restart");
+
+    let memory = open_memory(&data_dir).await;
+    // Co-occurring concepts across multiple items build up edge weights.
+    memory
+        .store_insight(
+            "g/1",
+            "process pooling agent scheduling",
+            metadata("graph", &[]),
+        )
+        .await
+        .expect("store g/1");
+    memory
+        .store_insight(
+            "g/2",
+            "pooling scheduling concurrency throughput",
+            metadata("graph", &[]),
+        )
+        .await
+        .expect("store g/2");
+    memory
+        .store_insight(
+            "g/3",
+            "agent scheduling concurrency fairness",
+            metadata("graph", &[]),
+        )
+        .await
+        .expect("store g/3");
+    drop(memory);
+
+    // The snapshot file must exist and reload as a non-empty graph.
+    let graph = ConceptGraph::load(&data_dir).expect("ConceptGraph::load");
+    assert!(
+        graph.node_count() > 0,
+        "concept graph is empty after restart — save() was never called"
+    );
+    let expanded = graph.expand_query(&["scheduling".to_string()], 1, 10);
+    assert!(
+        !expanded.is_empty(),
+        "graph expansion returned nothing after reload"
+    );
+
+    // End-to-end: retrieve_related still expands and returns results.
+    let reopened = open_memory(&data_dir).await;
+    let related = reopened
+        .retrieve_related("graph", "process scheduling", 5)
+        .await
+        .expect("retrieve_related");
+    assert!(
+        !related.is_empty(),
+        "retrieve_related returned nothing after restart"
+    );
+}
+
+/// A corrupt (undecodable) row in `VECTORS` must be skipped with a warning
+/// at startup — never abort — and search must keep working for valid items.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_corrupt_vector_row_skipped() {
+    let data_dir = test_support::tmp_workspace("corrupt-vector");
+
+    let memory = open_memory(&data_dir).await;
+    store_corpus(&memory).await;
+    drop(memory);
+
+    // Inject a garbage row directly into VECTORS (3 bytes: not a valid
+    // little-endian f32 sequence).
+    {
+        let store = RedbStore::open(&data_dir).expect("RedbStore::open");
+        store
+            .store_vector_bytes("corrupt/key", &[0xde, 0xad, 0xbe])
+            .expect("store_vector_bytes");
+    }
+
+    // Startup must succeed despite the corrupt row.
+    let reopened = open_memory(&data_dir).await;
+    let keys = top_k_keys(&reopened, "quantization embeddings compression", 5).await;
+    assert!(
+        !keys.is_empty(),
+        "search returned nothing after reopening with a corrupt vector row"
+    );
+    assert!(
+        !keys.contains(&"corrupt/key".to_string()),
+        "corrupt key must never surface in search results"
+    );
+}
+
+/// Archiving (the removal path) must delete the corresponding `VECTORS`
+/// row so the restart rebuild reflects the deletion, while vectors for
+/// surviving items remain persisted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_deleted_item_vector_removed() {
+    let data_dir = test_support::tmp_workspace("deleted-vector");
+
+    let memory = open_memory(&data_dir).await;
+    store_corpus(&memory).await;
+
+    // Archive one item (the soft-delete path used by consolidate merges,
+    // decay archival, and the REST DELETE route).
+    memory
+        .archive_item("vector/item-7")
+        .await
+        .expect("archive_item");
+    drop(memory);
+
+    // The archived key's vector row must be gone; a surviving key's row
+    // must still be present.
+    {
+        let store = RedbStore::open(&data_dir).expect("RedbStore::open");
+        assert!(
+            store
+                .stored_vector("vector/item-7")
+                .expect("stored_vector(archived)")
+                .is_none(),
+            "archived item still has a VECTORS row"
+        );
+        assert!(
+            store
+                .stored_vector("vector/item-8")
+                .expect("stored_vector(live)")
+                .is_some(),
+            "surviving item lost its VECTORS row"
+        );
+    }
+
+    // After restart the archived key must not be searchable.
+    let reopened = open_memory(&data_dir).await;
+    let keys = top_k_keys(
+        &reopened,
+        "int8 scalar quantization compresses embeddings fourfold",
+        10,
+    )
+    .await;
+    assert!(
+        !keys.contains(&"vector/item-7".to_string()),
+        "archived item resurfaced in search after restart"
+    );
+}

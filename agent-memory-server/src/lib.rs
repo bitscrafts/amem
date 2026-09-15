@@ -1,0 +1,19 @@
+//! Library surface for `agent-memory-server`.
+//!
+//! This crate is compiled both as a binary (`src/main.rs`) and as a
+//! library (this file), purely so `tests/http_smoke.rs` — an integration
+//! test crate, which can only see `pub` items re-exported from a library
+//! target — can construct [`state::AppState`] and drive [`routes::build_router`]'s
+//! `axum::Router` in-process via `tower::ServiceExt::oneshot`, per
+//! `PLAN.md`'s "Testing Strategy" section. `main.rs` is a thin wiring
+//! layer around this library; it holds no logic of its own.
+//!
+//! See the workspace-root `PLAN.md` ("REST API" section) and
+//! `ARCHITECTURE.md` (§1, process topology) for the authoritative spec
+//! this crate implements.
+
+pub mod auth;
+pub mod config;
+pub mod error;
+pub mod routes;
+pub mod state;

@@ -1,0 +1,70 @@
+[package]
+name = "agent-memory-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Pure-Rust persistent memory library for agentic LLM systems: hybrid (BM25 + vector + graph) retrieval, quantized embedded vector storage, qdrant-ready remote backend, decay-based consolidation."
+
+[dependencies]
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+bincode = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+async-trait = { workspace = true }
+
+# Storage
+redb = { workspace = true }
+
+# Vector search — embedded default backend
+hnsw_rs = { workspace = true }
+
+# Vector search — remote backend, only compiled with `qdrant` feature
+qdrant-client = { workspace = true, optional = true }
+
+# Full-text (BM25)
+tantivy = { workspace = true }
+
+# Graph
+petgraph = { workspace = true }
+
+# Local embeddings
+fastembed = { workspace = true, optional = true }
+
+# REST client, only compiled with `client` feature
+reqwest = { workspace = true, optional = true }
+
+[features]
+default = []
+# Enable QdrantBackend (vector/qdrant_backend.rs) as a VectorBackendKind option.
+# Embedded HnswBackend remains available and is still the default at runtime;
+# this feature only controls whether the Qdrant code path is compiled in.
+qdrant = ["dep:qdrant-client"]
+# Enable FastEmbedEmbedder (real ONNX embeddings). Tests use MockEmbedder and
+# do not require this feature.
+fastembed-onnx = ["dep:fastembed"]
+# Enable AgentMemory's reqwest-based REST client (client.rs) for other
+# in-workspace Rust code to consume this service remotely instead of linking
+# agent-memory-core directly.
+client = ["dep:reqwest"]
+# Enable LLM-based conflict validation (Layer 3) via Ollama.
+# Uses reqwest (already a workspace dep) to call a local or cloud Ollama endpoint.
+# Zero behaviour change when this feature is absent — all Layer 1 (Jaccard) and
+# Layer 2 (cosine) logic compiles and runs without it.
+llm = ["dep:reqwest"]
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+tempfile = "3"
+criterion = { version = "0.5", features = ["async_tokio"] }
+rand = "0.8"
+uuid = { workspace = true }
+
+[[bench]]
+name = "memory_benches"
+harness = false

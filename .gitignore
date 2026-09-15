@@ -1,0 +1,15 @@
+# Standalone Cargo workspace build artifacts (see Cargo.toml note: this
+# workspace is deliberately NOT a member of the root on-research workspace,
+# so its target/ is not covered by any root-level .gitignore).
+/target/
+
+# Test artifacts. Per this workspace's testing standard (see CLAUDE.md
+# "Testing Rules" / project root CLAUDE.md "Testing Standards"), all test
+# workspaces/data dirs live under _tmp/ inside agent-memory-core, never
+# system /tmp. This directory is populated by
+# agent-memory-core/tests/test_support.rs::tmp_workspace and must never be
+# committed.
+_tmp/
+agent-memory-core/_tmp/
+
+.DS_Store

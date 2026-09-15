@@ -1,0 +1,1070 @@
+//! [`AgentMemory`]: the public facade tying every subsystem in this crate
+//! together, exactly matching `PLAN.md`'s "Public API" section. This is
+//! the primary type both `agent-memory-server` and `agent-memory-mcp`
+//! (and, via the `client` feature, other in-workspace Rust code through
+//! [`crate::client::AgentMemoryClient`]) are built around.
+//!
+//! [`MemoryService`] is the trait seam that decouples the REST/MCP layers
+//! from the concrete implementation — same discipline as
+//! [`crate::vector::VectorBackend`] and [`crate::embedder::Embedder`].
+//! Every consumer outside this crate (`agent-memory-server`,
+//! `agent-memory-mcp`, `AgentMemoryClient`) holds `Arc<dyn MemoryService>`
+//! and never names `AgentMemory` directly.
+
+// `config` is stored for use by Stage 5 (quantizer recalibration in
+// `consolidate()`). `result_large_err` is a crate-wide design concern
+// deferred to a later stage. Suppress lints until the relevant stages land.
+// `llm_config` is always stored even when the `llm` feature is absent so
+// that the struct layout is stable; when the feature is absent the field
+// type collapses to `()` (zero-size), but we use `Option<()>` which is 1
+// byte — acceptable. We gate the actual LlmConfig type behind `#[cfg]`.
+#![allow(dead_code, clippy::result_large_err)]
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+
+use crate::config::MemoryConfig;
+use crate::consolidate::{ConsolidateOptions, ConsolidationReport};
+use crate::embedder::Embedder;
+use crate::error::Result;
+use crate::fulltext::FulltextIndex;
+use crate::graph::ConceptGraph;
+use crate::store::RedbStore;
+use crate::types::{CatalogEntry, MemoryItem, Metadata, UpsertOutcome};
+use crate::vector::VectorBackend;
+
+/// Background fulltext commit: commit when this many documents are
+/// pending…
+const COMMIT_BATCH_SIZE: usize = 64;
+/// …or when this much time has elapsed since the first uncommitted
+/// document, whichever comes first.
+const COMMIT_WINDOW: Duration = Duration::from_millis(500);
+
+// ---------------------------------------------------------------------------
+// MemoryService — the public trait seam
+// ---------------------------------------------------------------------------
+
+/// Backend-agnostic memory service: the **only** interface that
+/// `agent-memory-server`, `agent-memory-mcp`, and
+/// `AgentMemoryClient` are permitted to depend on.
+///
+/// Mirrors [`AgentMemory`]'s entire public API so that:
+///
+/// - The REST and MCP layers hold `Arc<dyn MemoryService>` (never the
+///   concrete type), making them independently testable with mock
+///   implementations that don't need a real `redb` database, HNSW index,
+///   or tantivy index.
+/// - A future remote client ([`crate::client::AgentMemoryClient`]) can
+///   implement the same trait, allowing transparent local↔remote switching
+///   at startup without changing any handler code.
+///
+/// **Rule** (same as for [`crate::vector::VectorBackend`]):
+/// No module outside `memory.rs` may downcast, pattern-match, or otherwise
+/// depend on which concrete type implements this trait. New implementations
+/// (mock, remote client, etc.) only need to implement this trait and be
+/// wired into the callers' construction code.
+#[async_trait::async_trait]
+pub trait MemoryService: Send + Sync {
+    /// Store (or overwrite) a memory insight. See [`AgentMemory::store_insight`].
+    async fn store_insight(&self, key: &str, content: &str, metadata: Metadata) -> Result<()>;
+
+    /// Retrieve up to `limit` items scoped to `topic`, most-recent first.
+    /// See [`AgentMemory::retrieve_for_topic`].
+    async fn retrieve_for_topic(&self, topic: &str, limit: usize) -> Result<Vec<MemoryItem>>;
+
+    /// Retrieve up to `limit` items tagged with `tag`, most-recent first.
+    /// See [`AgentMemory::retrieve_by_tag`].
+    async fn retrieve_by_tag(&self, tag: &str, limit: usize) -> Result<Vec<MemoryItem>>;
+
+    /// Hybrid RRF semantic + BM25 search. See [`AgentMemory::retrieve_semantic`].
+    async fn retrieve_semantic(
+        &self,
+        topic: Option<&str>,
+        query: &str,
+        k: usize,
+    ) -> Result<Vec<(MemoryItem, f64)>>;
+
+    /// Graph-expanded cross-topic retrieval. See [`AgentMemory::retrieve_related`].
+    async fn retrieve_related(
+        &self,
+        topic: &str,
+        query: &str,
+        k: usize,
+    ) -> Result<Vec<(MemoryItem, f64)>>;
+
+    /// Retrieve a single memory item by exact `key`.
+    ///
+    /// Returns `Ok(None)` if the key does not exist in the live `ITEMS`
+    /// table (absent, or already archived/hard-deleted).
+    async fn get_item(&self, key: &str) -> Result<Option<MemoryItem>>;
+
+    /// Soft-delete a memory item by `key`.
+    ///
+    /// Moves the item from `ITEMS` (and every index table) into the
+    /// `ARCHIVE` table, tagged with the current UTC timestamp.  Returns
+    /// `Ok(())` if the key did not exist (idempotent).
+    async fn archive_item(&self, key: &str) -> Result<()>;
+
+    /// Run one decay/merge/eviction consolidation pass.
+    /// See [`AgentMemory::consolidate`].
+    async fn consolidate(&self, opts: ConsolidateOptions) -> Result<ConsolidationReport>;
+
+    /// Catalog all items for a topic: scope-appropriate retrieval with summary
+    /// metadata (title, type, filtered tags). See [`AgentMemory::catalog`].
+    async fn catalog(&self, topic: &str) -> Result<Vec<CatalogEntry>>;
+
+    /// Upsert (insert or enrich) a memory item: if the key is absent, create;
+    /// if present, merge content/tags and maximize importance.
+    /// See [`AgentMemory::upsert_insight`].
+    async fn upsert_insight(&self, item: MemoryItem) -> Result<UpsertOutcome>;
+
+    /// Semantic search with optional type filter: retrieve matching items
+    /// scoped to topic, optionally filtered by `type:*` tag.
+    /// See [`AgentMemory::search_with_type`].
+    async fn search_with_type(
+        &self,
+        query: &str,
+        topic: &str,
+        k: usize,
+        type_filter: Option<String>,
+    ) -> Result<Vec<(MemoryItem, f64)>>;
+}
+
+/// Embedded persistent memory service, combining `redb` storage, hybrid
+/// (vector + BM25 + graph-expanded) retrieval, and decay-based
+/// consolidation behind a single async API.
+///
+/// See `PLAN.md`'s "Public API" section for the authoritative method list
+/// this type must expose; each method below doc-comments its intended
+/// behavior ahead of implementation.
+pub struct AgentMemory {
+    /// Primary redb-backed storage layer (`ITEMS` + all index tables).
+    store: RedbStore,
+    /// Active vector backend (`HnswBackend` or, with the `qdrant` feature,
+    /// `QdrantBackend`) — see the "never bypass this trait" rule on
+    /// [`crate::vector::backend::VectorBackend`].
+    vector: Box<dyn VectorBackend>,
+    /// BM25 full-text index. `Arc`-shared with the background commit task
+    /// (see [`spawn_commit_task`]); interior mutability lives inside
+    /// `FulltextIndex` itself (writer mutex + atomic commit counter).
+    fulltext: Arc<FulltextIndex>,
+    /// Keyword co-occurrence graph for query expansion. `Arc`-shared with
+    /// the background commit task, which snapshots it to disk after each
+    /// fulltext commit (replacing Phase 2's save-per-insert).
+    graph: Arc<ConceptGraph>,
+    /// Active embedding model.
+    embedder: Box<dyn Embedder>,
+    /// Number of documents indexed into `fulltext` since the last commit.
+    /// Incremented by `store_insight`, swapped to zero by whichever party
+    /// commits (background task, `flush()`, or `Drop`).
+    pending_docs: Arc<AtomicUsize>,
+    /// Wakes the background commit task when a new document is pending.
+    commit_notify: Arc<tokio::sync::Notify>,
+    /// The background commit task itself — batches tantivy commits
+    /// (`COMMIT_BATCH_SIZE` docs or `COMMIT_WINDOW`, whichever first) and
+    /// snapshots the concept graph after each commit. Aborted on `Drop`
+    /// (after a final synchronous flush).
+    commit_task: tokio::task::JoinHandle<()>,
+    /// Configuration this instance was constructed from (retained for
+    /// reference — e.g. `consolidate()`'s quantizer-recalibration path
+    /// needs to know whether `HnswBackend` or `QdrantBackend` is active,
+    /// which `config.vector_backend` encodes).
+    config: MemoryConfig,
+
+    /// Optional LLM configuration loaded from `<data_dir>/llm-config.json`
+    /// at construction time.  `None` when the file is absent or the `llm`
+    /// feature is inactive.  When present, wired into every `consolidate()`
+    /// call as the Layer 3 conflict validator.
+    #[cfg(feature = "llm")]
+    llm_config: Option<crate::llm::LlmConfig>,
+}
+
+impl AgentMemory {
+    /// Construct a new [`AgentMemory`], wiring up every subsystem from
+    /// `config` and `embedder`.
+    ///
+    /// This is the **one place** in the crate allowed to match on
+    /// [`crate::config::VectorBackendKind`] to decide which
+    /// [`VectorBackend`] implementation to construct (see `PLAN.md`'s
+    /// "Qdrant-ready vector backend" section) — every other method on this
+    /// type, and every other module in the crate, only ever sees
+    /// `self.vector` as `&dyn VectorBackend`.
+    ///
+    /// Also responsible for: opening/creating the `redb` database at
+    /// `config.data_dir`, opening/creating the tantivy index, loading (or
+    /// creating) the persisted `ConceptGraph`, and verifying
+    /// `embedder.dimension() == config.embedding_dim`.
+    pub async fn new(config: MemoryConfig, embedder: Box<dyn Embedder>) -> Result<Self> {
+        use crate::config::VectorBackendKind;
+        use crate::vector::hnsw_backend::HnswBackend;
+
+        // Validate embedding dimension matches the configured dimension.
+        if embedder.dimension() != config.embedding_dim {
+            return Err(crate::error::Error::InvalidConfig(format!(
+                "embedder dimension {} does not match config.embedding_dim {}",
+                embedder.dimension(),
+                config.embedding_dim
+            )));
+        }
+
+        // Create the data directory if it does not exist.
+        let data_dir = config.data_dir.clone();
+        std::fs::create_dir_all(&data_dir).map_err(|source| crate::error::Error::Io {
+            path: data_dir.clone(),
+            source,
+        })?;
+
+        // Open the redb store (synchronous, run in-place on the current thread).
+        let store = tokio::task::block_in_place(|| RedbStore::open(&data_dir))?;
+
+        // Construct the vector backend.
+        let vector: Box<dyn VectorBackend> = match &config.vector_backend {
+            VectorBackendKind::Hnsw => Box::new(HnswBackend::with_calibration(
+                1024,
+                config.calibration_sample_size,
+            )),
+            #[cfg(feature = "qdrant")]
+            VectorBackendKind::Qdrant { .. } => {
+                todo!("QdrantBackend::connect — Stage 2")
+            }
+        };
+
+        // Rebuild the in-memory HNSW index from the embeddings persisted in
+        // the redb VECTORS table, so semantic search survives restarts
+        // (without this, retrieval silently degrades to BM25-only after
+        // every process restart). Rows with an unexpected dimensionality
+        // are skipped with a warning — corrupt/undecodable rows were
+        // already skipped (also with a warning) inside
+        // `RedbStore::all_vectors`. Startup never aborts on a bad row.
+        let persisted_vectors = tokio::task::block_in_place(|| store.all_vectors())?;
+        if !persisted_vectors.is_empty() {
+            let mut valid: Vec<(String, Vec<f32>)> =
+                Vec::with_capacity(persisted_vectors.len());
+            for (key, embedding) in persisted_vectors {
+                if embedding.len() == config.embedding_dim {
+                    valid.push((key, embedding));
+                } else {
+                    tracing::warn!(
+                        key,
+                        len = embedding.len(),
+                        expected = config.embedding_dim,
+                        "skipping persisted vector with unexpected dimensionality"
+                    );
+                }
+            }
+            if !valid.is_empty() {
+                tokio::task::block_in_place(|| vector.rebuild(&valid))?;
+            }
+        }
+
+        // Open or create the tantivy fulltext index.
+        let fulltext = Arc::new(FulltextIndex::open_or_create(&data_dir)?);
+
+        // Load (or create empty) the concept graph.
+        let graph = Arc::new(ConceptGraph::load(&data_dir)?);
+
+        // Attempt to load an optional LLM config from the data directory.
+        // A missing file is not an error — Layer 3 is simply inactive.
+        #[cfg(feature = "llm")]
+        let llm_config = crate::llm::LlmConfig::load_from_dir(&data_dir)?;
+
+        // Spawn the background commit task (Phase 3): batches tantivy
+        // commits and graph snapshots off the store_insight hot path.
+        let pending_docs = Arc::new(AtomicUsize::new(0));
+        let commit_notify = Arc::new(tokio::sync::Notify::new());
+        let commit_task = spawn_commit_task(
+            Arc::clone(&fulltext),
+            Arc::clone(&graph),
+            Arc::clone(&pending_docs),
+            Arc::clone(&commit_notify),
+        );
+
+        Ok(Self {
+            store,
+            vector,
+            fulltext,
+            graph,
+            embedder,
+            config,
+            pending_docs,
+            commit_notify,
+            commit_task,
+            #[cfg(feature = "llm")]
+            llm_config,
+        })
+    }
+
+    /// Store (or overwrite, if `key` already exists) a memory item.
+    ///
+    /// Coordinates every subsystem for one logical write: embeds
+    /// `content` (via `self.embedder`), then — inside a single
+    /// `block_in_place` bridge, since every remaining step is synchronous
+    /// CPU/disk work — persists the record + index tables atomically (via
+    /// `self.store.store_item`), persists the raw embedding, inserts/
+    /// updates the in-memory vector index (including the pending-vectors/
+    /// quantization-calibration dance documented on `crate::quantize`
+    /// when `HnswBackend` is active), adds `content` to the tantivy
+    /// writer, and updates the in-memory concept graph.
+    ///
+    /// **Consistency contract (Phase 3)** — see `src/README.md`:
+    /// the `redb` transaction inside `store_item` is the atomic, durable
+    /// unit (redb is the source of truth). The tantivy document is only
+    /// *buffered* here — **no commit happens on this hot path**. The
+    /// background commit task makes it searchable within
+    /// [`COMMIT_WINDOW`] (or sooner, after [`COMMIT_BATCH_SIZE`] pending
+    /// docs), and also snapshots the concept graph after each commit. A
+    /// crash may therefore lose up to ~500 ms of fulltext/graph
+    /// *visibility* — never the items themselves, which are rebuilt from
+    /// redb. Call [`flush`][Self::flush] when read-after-write search
+    /// visibility is required.
+    pub async fn store_insight(&self, key: &str, content: &str, metadata: Metadata) -> Result<()> {
+        // 1. Embed the content for vector indexing (async; FastEmbed
+        //    bridges its own blocking ONNX call internally).
+        let embedding = self.embedder.embed(content).await?;
+
+        // 2. Build the MemoryItem to persist.
+        let item = MemoryItem {
+            key: key.to_string(),
+            content: content.to_string(),
+            metadata,
+        };
+
+        // 3. All remaining subsystem updates are synchronous (redb write
+        //    txns, HNSW insert, tantivy add_document, graph update) —
+        //    bridge them once, coherently, instead of per call.
+        tokio::task::block_in_place(|| -> Result<()> {
+            // 3a. Persist the record, all index tables, AND the raw
+            //     embedding (VECTORS row, for the startup HNSW rebuild)
+            //     atomically in ONE redb transaction. This is the
+            //     source-of-truth write, and the single durable fsync on
+            //     this path (Phase 3: previously two transactions = two
+            //     fsyncs per store).
+            self.store.store_item_with_vector(&item, &embedding)?;
+
+            // 3b. Update the in-memory vector index (best-effort; redb is
+            //     the source of truth).
+            self.vector.insert(key, &embedding)?;
+
+            // 3c. Buffer the document in the tantivy writer (cheap,
+            //     in-memory). Committed later by the background task /
+            //     flush() / Drop — never here.
+            self.fulltext.index_item(key, content)?;
+
+            // 3d. Update the in-memory concept graph. Snapshotting to
+            //     disk is deferred to the background commit task.
+            let _ = self.graph.index_item(content, &item.metadata.tags);
+            Ok(())
+        })?;
+
+        // 4. Tell the background commit task there is work pending.
+        self.pending_docs.fetch_add(1, Ordering::SeqCst);
+        self.commit_notify.notify_one();
+
+        Ok(())
+    }
+
+    /// Force pending fulltext writes and the concept-graph snapshot to
+    /// disk, and reload the cached tantivy reader — guaranteeing that
+    /// every `store_insight` that completed before this call is visible
+    /// to subsequent searches (deterministic read-after-write).
+    ///
+    /// Cheap when nothing is pending (an empty tantivy commit + graph
+    /// snapshot). Intended for tests and for callers that need immediate
+    /// search visibility; normal operation relies on the background
+    /// commit task (<= 500 ms visibility lag).
+    pub async fn flush(&self) -> Result<()> {
+        // Claim any pending docs so the background task doesn't schedule
+        // a redundant follow-up commit for them.
+        self.pending_docs.swap(0, Ordering::SeqCst);
+        tokio::task::block_in_place(|| -> Result<()> {
+            // Unconditional commit: even if the background task claimed
+            // the counter first, the writer mutex inside `commit` makes
+            // this call block until that commit finishes, and the
+            // subsequent reader reload guarantees visibility on return.
+            self.fulltext.commit()?;
+            if let Err(e) = self.graph.save() {
+                tracing::warn!(error = %e, "failed to persist concept graph snapshot in flush");
+            }
+            Ok(())
+        })
+    }
+
+    /// Number of tantivy commits performed since this instance was
+    /// opened. Observability hook for tests asserting commit batching —
+    /// see [`FulltextIndex::commit_count`].
+    pub fn fulltext_commit_count(&self) -> usize {
+        self.fulltext.commit_count()
+    }
+
+    /// Retrieve up to `limit` items scoped to `topic` (via
+    /// `self.store.list_by_topic`, resolving keys through
+    /// `self.store.get_items_batch`), most-recent first.
+    pub async fn retrieve_for_topic(&self, topic: &str, limit: usize) -> Result<Vec<MemoryItem>> {
+        let keys = tokio::task::block_in_place(|| self.store.list_by_topic(topic))?;
+
+        let items_opt = tokio::task::block_in_place(|| self.store.get_items_batch(&keys))?;
+
+        let mut items: Vec<MemoryItem> = items_opt.into_iter().flatten().collect();
+
+        // Sort most-recent first.
+        items.sort_by(|a, b| b.metadata.timestamp.cmp(&a.metadata.timestamp));
+        items.truncate(limit);
+        Ok(items)
+    }
+
+    /// Retrieve up to `limit` items tagged with `tag` (via
+    /// `self.store.list_by_tag`, resolving keys through
+    /// `self.store.get_items_batch`), most-recent first.
+    pub async fn retrieve_by_tag(&self, tag: &str, limit: usize) -> Result<Vec<MemoryItem>> {
+        let keys = tokio::task::block_in_place(|| self.store.list_by_tag(tag))?;
+
+        let items_opt = tokio::task::block_in_place(|| self.store.get_items_batch(&keys))?;
+
+        let mut items: Vec<MemoryItem> = items_opt.into_iter().flatten().collect();
+
+        // Sort most-recent first.
+        items.sort_by(|a, b| b.metadata.timestamp.cmp(&a.metadata.timestamp));
+        items.truncate(limit);
+        Ok(items)
+    }
+
+    /// Hybrid semantic search: embed `query`, run it against
+    /// `self.vector.search`, run the raw `query` string against
+    /// `self.fulltext.search`, fuse both ranked lists via
+    /// [`crate::search::reciprocal_rank_fusion`], apply
+    /// [`crate::search::temporal_decay_multiplier`] to the fused scores,
+    /// resolve the top `k` keys to full [`MemoryItem`]s, and return them
+    /// paired with their final score.
+    ///
+    /// If `topic` is `Some`, results are additionally filtered/boosted to
+    /// items whose `metadata.topic` matches (or whose `scope` makes them
+    /// visible to that topic — `Global`/`Shared(topics)` containing it) —
+    /// exact filter-vs-boost semantics TBD at implementation time, see
+    /// `PLAN.md`'s cross-topic memory design notes in the workspace
+    /// `CLAUDE.md` for the intended behavior (topic-scoped + global +
+    /// shared should all be visible, not just exact-topic matches).
+    pub async fn retrieve_semantic(
+        &self,
+        topic: Option<&str>,
+        query: &str,
+        k: usize,
+    ) -> Result<Vec<(MemoryItem, f64)>> {
+        use crate::search::{reciprocal_rank_fusion, temporal_decay_multiplier};
+
+        let over_fetch = (k * 3).max(20);
+
+        // 1. Embed the query (async).
+        let embedding = self.embedder.embed(query).await?;
+
+        // 2 & 3. Run vector search and BM25 search in parallel (both CPU-bound sync operations).
+        // Vector search does NOT depend on the query string directly — it only needs
+        // the embedded vector. BM25 search operates entirely independently on the raw
+        // query string. We run them in parallel on separate OS threads (not tokio tasks)
+        // via std::thread::scope to avoid blocking the async runtime.
+        //
+        // Each lane (vector search, BM25 search) runs on its own OS thread inside a
+        // single block_in_place bridge, enabling true parallelism without requiring
+        // 'static captures or losing the ability to borrow self. The scope guarantees
+        // both threads complete before returning, making error propagation straightforward.
+        let query_str = query.to_string();
+        let embedding_clone = embedding.clone();
+
+        let (vector_results, fulltext_results) = tokio::task::block_in_place(|| {
+            std::thread::scope(|s| {
+                let v_handle = s.spawn(|| {
+                    self.vector.search(&embedding_clone, over_fetch)
+                        .map(|results| {
+                            results
+                                .into_iter()
+                                .map(|(k, s)| (k, s as f64))
+                                .collect()
+                        })
+                });
+                let f_handle = s.spawn(|| {
+                    self.fulltext.search(&query_str, over_fetch)
+                        .map(|results| {
+                            results
+                                .into_iter()
+                                .map(|(k, s)| (k, s as f64))
+                                .collect()
+                        })
+                });
+                (
+                    v_handle.join().expect("vector lane panicked"),
+                    f_handle.join().expect("fulltext lane panicked"),
+                )
+            })
+        });
+
+        let vector_results = vector_results?;
+        let fulltext_results = fulltext_results?;
+
+        // 4. RRF fusion — k=60.0 per the original RRF paper (see search.rs module doc).
+        let fused = reciprocal_rank_fusion(&[vector_results, fulltext_results], 60.0);
+
+        // 5. Resolve keys to MemoryItems in a single batch read, apply temporal decay,
+        // filter by topic visibility.
+        let fused_keys: Vec<String> = fused.iter().map(|(k, _)| k.clone()).collect();
+        let items_batch = tokio::task::block_in_place(|| {
+            self.store.get_items_batch(&fused_keys)
+        })?;
+
+        let half_life_days = 29.5; // matches ConsolidateOptions default
+        let mut results: Vec<(MemoryItem, f64)> = Vec::new();
+
+        for ((_, rrf_score), item_opt) in fused.iter().zip(items_batch.iter()) {
+            if let Some(item) = item_opt {
+                // Topic visibility filter: if a topic filter is specified, include only
+                // items visible to that topic (Global, exact-Topic match, or Shared list).
+                if let Some(t) = topic {
+                    let visible = match &item.metadata.scope {
+                        crate::types::MemoryScope::Global => true,
+                        crate::types::MemoryScope::Topic(s) => {
+                            s == t || item.metadata.topic == t
+                        }
+                        crate::types::MemoryScope::Shared(topics) => {
+                            item.metadata.topic == t || topics.contains(&t.to_string())
+                        }
+                    };
+                    if !visible {
+                        continue;
+                    }
+                }
+
+                let decay = temporal_decay_multiplier(item.metadata.timestamp, half_life_days);
+                let final_score = rrf_score * decay;
+                results.push((item.clone(), final_score));
+            }
+        }
+
+        // 6. Sort descending by final score, cap at k.
+        results.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        results.truncate(k);
+        Ok(results)
+    }
+
+    /// Cross-topic graph-expanded retrieval: extract concepts from `query`
+    /// (via `crate::graph::extract_concepts`), expand them 1 hop via
+    /// `self.graph.expand_query`, append the expansion terms to the
+    /// original `query` string, then run the same hybrid fusion as
+    /// [`retrieve_semantic`][Self::retrieve_semantic] against the expanded
+    /// query — surfacing items from related topics that share
+    /// graph-adjacent concepts even without direct lexical/vector overlap
+    /// with the original `query`. See `PLAN.md`'s "Retrieval fusion" row
+    /// and the workspace `CLAUDE.md`'s cross-topic knowledge-sharing
+    /// principle.
+    pub async fn retrieve_related(
+        &self,
+        topic: &str,
+        query: &str,
+        k: usize,
+    ) -> Result<Vec<(MemoryItem, f64)>> {
+        // 1. Extract concepts from the raw query (no tags).
+        let concepts = crate::graph::extract_concepts(query, &[]);
+
+        // 2. Expand 1 hop in the co-occurrence graph, up to 10 extra terms.
+        let expanded_terms = self.graph.expand_query(&concepts, 1, 10);
+
+        // 3. Build an expanded query string by appending graph-adjacent terms.
+        let expanded_query = if expanded_terms.is_empty() {
+            query.to_string()
+        } else {
+            format!("{query} {}", expanded_terms.join(" "))
+        };
+
+        // 4. Delegate to the hybrid fusion path with NO topic filter so that
+        //    items from any topic are candidates (cross-topic retrieval intent).
+        //    The `topic` argument is intentionally ignored as a filter here —
+        //    we want to surface related items from other topics via graph proximity.
+        let _ = topic; // acknowledged: topic filter relaxed for cross-topic retrieval
+        self.retrieve_semantic(None, &expanded_query, k).await
+    }
+
+    /// Retrieve a single item by exact `key` from the live `ITEMS` table.
+    ///
+    /// Delegates to [`crate::store::RedbStore::get_item`].
+    /// Returns `Ok(None)` for absent, archived, or hard-deleted keys.
+    pub async fn get_item(&self, key: &str) -> Result<Option<MemoryItem>> {
+        tokio::task::block_in_place(|| self.store.get_item(key))
+    }
+
+    /// Soft-delete a memory item: move it from `ITEMS` into `ARCHIVE`.
+    ///
+    /// Delegates to [`crate::store::RedbStore::archive_item`], which
+    /// removes the item, all its index entries, and its persisted
+    /// `VECTORS` row in one atomic write transaction and inserts an
+    /// [`ArchiveEnvelope`] into `ARCHIVE`.
+    /// Idempotent: returns `Ok(())` if the key is already absent.
+    ///
+    /// Also removes the key from the in-memory vector index (best-effort)
+    /// so the current session's search stays consistent with the
+    /// post-restart rebuild.
+    pub async fn archive_item(&self, key: &str) -> Result<()> {
+        tokio::task::block_in_place(|| self.store.archive_item(key))?;
+        if let Err(e) = self.vector.remove(key) {
+            tracing::warn!(key, error = %e, "failed to remove archived key from vector index");
+        }
+        Ok(())
+    }
+
+    /// Run one consolidation pass — see `crate::consolidate::consolidate`
+    /// for the full algorithm. This method is the integration point
+    /// between that free function (generic over `&dyn VectorBackend`) and
+    /// any backend-specific step (currently: quantizer recalibration,
+    /// which requires concrete knowledge of whether `HnswBackend` is
+    /// active — see the doc comment on
+    /// `crate::consolidate::consolidate`'s "Optional recalibration" step).
+    /// Retrieve catalog (summary) entries for all items accessible to `topic`:
+    /// topic-scoped, global, and shared items, sorted by importance descending.
+    ///
+    /// Each entry contains: key, title (first line of content with # stripped),
+    /// insight_type (extracted from first type:* tag), filtered tags (excluding
+    /// type:* tags), importance, timestamp.
+    pub async fn catalog(&self, topic: &str) -> Result<Vec<CatalogEntry>> {
+        let all_keys = tokio::task::block_in_place(|| {
+            let topic_keys =
+                self.store.list_by_topic(topic).unwrap_or_default();
+            let global_keys =
+                self.store.list_global().unwrap_or_default();
+            let shared_keys =
+                self.store.list_shared_with(topic).unwrap_or_default();
+
+            let mut combined = topic_keys;
+            combined.extend(global_keys);
+            combined.extend(shared_keys);
+            combined.sort();
+            combined.dedup();
+            combined
+        });
+
+        let items = tokio::task::block_in_place(|| self.store.get_items_batch(&all_keys))?;
+
+        let mut entries: Vec<CatalogEntry> = items
+            .into_iter()
+            .filter_map(|item_opt| {
+                item_opt.map(|item| {
+                    // Extract title: first non-empty line with # stripped
+                    let title = item
+                        .content
+                        .lines()
+                        .find(|l| !l.trim().is_empty())
+                        .map(|l| l.trim_start_matches('#').trim().to_string())
+                        .unwrap_or_else(|| {
+                            item.content
+                                .chars()
+                                .take(60)
+                                .collect::<String>()
+                        });
+
+                    // Extract insight_type from first type:* tag
+                    let insight_type = item
+                        .metadata
+                        .tags
+                        .iter()
+                        .find(|t| t.starts_with(crate::types::TYPE_TAG_PREFIX))
+                        .and_then(|t| t.strip_prefix(crate::types::TYPE_TAG_PREFIX))
+                        .map(|s| s.to_string());
+
+                    // Filter tags: exclude type:* tags
+                    let tags: Vec<String> = item
+                        .metadata
+                        .tags
+                        .iter()
+                        .filter(|t| !t.starts_with(crate::types::TYPE_TAG_PREFIX))
+                        .cloned()
+                        .collect();
+
+                    CatalogEntry {
+                        key: item.key,
+                        title,
+                        insight_type,
+                        tags,
+                        importance: item.metadata.importance,
+                        timestamp: item.metadata.timestamp,
+                    }
+                })
+            })
+            .collect();
+
+        // Sort by importance descending (stable; tie-break by key for determinism)
+        entries.sort_by(|a, b| {
+            b.importance
+                .partial_cmp(&a.importance)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.key.cmp(&b.key))
+        });
+
+        Ok(entries)
+    }
+
+    /// Upsert (insert or enrich) a memory item. If the key is absent, creates
+    /// a new item. If present, enriches the existing item by:
+    /// - Merging content: appending new lines not already present
+    /// - Merging tags: union, preserving order
+    /// - Maximizing importance
+    /// - Updating timestamp to now
+    /// - Re-embedding and updating all indexes
+    pub async fn upsert_insight(&self, item: MemoryItem) -> Result<UpsertOutcome> {
+        // Check if key already exists
+        let existing_opt = tokio::task::block_in_place(|| self.store.get_item(&item.key))?;
+
+        match existing_opt {
+            None => {
+                // New item: use normal store_insight path (which handles embedding + indexing)
+                self.store_insight(&item.key, &item.content, item.metadata)
+                    .await?;
+                Ok(UpsertOutcome::Created(item.key))
+            }
+            Some(existing) => {
+                // Enrich: merge content, tags, maximize importance
+                // Content merge: append new lines that aren't already present
+                let mut merged_content = existing.content.clone();
+                for line in item.content.lines() {
+                    if !existing.content.contains(line) {
+                        merged_content.push('\n');
+                        merged_content.push_str(line);
+                    }
+                }
+
+                // Tags: union, preserving order (old first, then new)
+                let mut merged_tags = existing.metadata.tags.clone();
+                for tag in &item.metadata.tags {
+                    if !merged_tags.contains(tag) {
+                        merged_tags.push(tag.clone());
+                    }
+                }
+
+                // Importance: max of old and new
+                let merged_importance = existing
+                    .metadata
+                    .importance
+                    .max(item.metadata.importance);
+
+                // Build merged metadata
+                let merged_metadata = Metadata {
+                    topic: existing.metadata.topic,
+                    related_topics: existing.metadata.related_topics,
+                    tags: merged_tags,
+                    scope: existing.metadata.scope,
+                    timestamp: Utc::now(),
+                    importance: merged_importance,
+                };
+
+                // Re-embed the merged content
+                let embedding = self.embedder.embed(&merged_content).await?;
+
+                // Persist with embedding in a single transaction
+                let merged_item = MemoryItem {
+                    key: item.key.clone(),
+                    content: merged_content,
+                    metadata: merged_metadata,
+                };
+
+                tokio::task::block_in_place(|| {
+                    self.store.store_item_with_vector(&merged_item, &embedding)
+                })?;
+
+                // Update in-memory vector index
+                self.vector.insert(&item.key, &embedding)?;
+
+                // Buffer in tantivy (committed later by background task)
+                self.fulltext
+                    .index_item(&item.key, &merged_item.content)?;
+
+                // Update concept graph
+                let _ = self
+                    .graph
+                    .index_item(&merged_item.content, &merged_item.metadata.tags);
+
+                // Notify background commit task
+                self.pending_docs.fetch_add(1, Ordering::SeqCst);
+                self.commit_notify.notify_one();
+
+                Ok(UpsertOutcome::Enriched(item.key))
+            }
+        }
+    }
+
+    /// Semantic search with optional type filter. Over-fetches k*4 results
+    /// from retrieve_semantic, then post-filters by type tag if specified,
+    /// truncating to k.
+    pub async fn search_with_type(
+        &self,
+        query: &str,
+        topic: &str,
+        k: usize,
+        type_filter: Option<String>,
+    ) -> Result<Vec<(MemoryItem, f64)>> {
+        match type_filter {
+            None => {
+                // No filter: return semantic results as-is
+                self.retrieve_semantic(Some(topic), query, k).await
+            }
+            Some(type_val) => {
+                // Over-fetch to account for filtering
+                let over_fetch = k.saturating_mul(4);
+                let results = self.retrieve_semantic(Some(topic), query, over_fetch).await?;
+
+                // Post-filter by type tag
+                let type_tag = crate::types::type_tag(&type_val);
+                let filtered: Vec<(MemoryItem, f64)> = results
+                    .into_iter()
+                    .filter(|(item, _)| item.metadata.tags.contains(&type_tag))
+                    .take(k)
+                    .collect();
+
+                Ok(filtered)
+            }
+        }
+    }
+
+    pub async fn consolidate(&self, opts: ConsolidateOptions) -> Result<ConsolidationReport> {
+        // Build the optional LLM enhancer.
+        //
+        // Priority order:
+        //   1. `opts.disable_llm == true` → no enhancer (fast path, no LLM).
+        //   2. `opts.llm_config` (per-request override) → construct enhancer.
+        //   3. `self.llm_config` (startup file) → construct enhancer.
+        //   4. Neither → no enhancer.
+        #[cfg(feature = "llm")]
+        let enhancer_opt: Option<crate::llm::validator::LlmEnhancer> = if opts.disable_llm {
+            None
+        } else {
+            opts.llm_config
+                .as_ref()
+                .or(self.llm_config.as_ref())
+                .and_then(|cfg| {
+                    crate::llm::validator::LlmEnhancer::new(cfg.clone())
+                        .map_err(|e| tracing::warn!("LLM enhancer init failed: {e}"))
+                        .ok()
+                })
+        };
+
+        // Steps 1-4: delegate to the free function.
+        let mut report = crate::consolidate::consolidate(
+            &self.store,
+            self.vector.as_ref(),
+            &opts,
+            #[cfg(feature = "llm")]
+            enhancer_opt
+                .as_ref()
+                .map(|e| e as &dyn crate::llm::validator::ConsolidationEnhancer),
+        )
+        .await?;
+
+        // Step 5: Optional quantizer recalibration (HnswBackend-specific).
+        // This step needs the concrete backend knowledge that only AgentMemory
+        // has, so it lives here rather than in the free function.
+        // `matches!` check is irrefutable without the `qdrant` feature (only one variant),
+        // but is the correct future-proof pattern when the feature is enabled.
+        if opts.recalibrate_quantizer
+            && matches!(
+                self.config.vector_backend,
+                crate::config::VectorBackendKind::Hnsw
+            )
+        {
+            // Re-embed all remaining live items and rebuild the vector
+            // index. Uses `embed_batch` (one native batch call for real
+            // embedders — e.g. a single ONNX invocation for
+            // `FastEmbedEmbedder`) instead of paying per-call overhead
+            // for every item.
+            let all_keys = tokio::task::block_in_place(|| self.store.list_all_keys())?;
+            let mut live_keys: Vec<String> = Vec::with_capacity(all_keys.len());
+            let mut contents: Vec<String> = Vec::with_capacity(all_keys.len());
+            for key in &all_keys {
+                if let Some(item) =
+                    tokio::task::block_in_place(|| self.store.get_item(key))?
+                {
+                    live_keys.push(key.clone());
+                    contents.push(item.content);
+                }
+            }
+            let embeddings = self.embedder.embed_batch(&contents).await?;
+            let items_with_embeddings: Vec<(String, Vec<f32>)> =
+                live_keys.into_iter().zip(embeddings).collect();
+            tokio::task::block_in_place(|| self.vector.rebuild(&items_with_embeddings))?;
+            report.quantizer_recalibrated = true;
+        }
+
+        // Flush after consolidation: commit any pending fulltext writes
+        // and persist the concept graph snapshot so merges/archives
+        // performed above are reflected on disk immediately (rather than
+        // waiting for the background commit window).
+        self.flush().await?;
+
+        Ok(report)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Background commit task + Drop (Phase 3 write-path batching)
+// ---------------------------------------------------------------------------
+
+/// Spawn the background fulltext-commit task.
+///
+/// **Mechanism**: `AtomicUsize` pending-doc counter + `tokio::sync::Notify`
+/// wakeup + `tokio::select!` batching window. The task:
+///
+/// 1. Sleeps until at least one document is pending (`Notify` stores a
+///    permit, so a notification sent while the task is between waits is
+///    never lost — the counter is re-checked after every wakeup anyway).
+/// 2. Opens a [`COMMIT_WINDOW`] batching window anchored at the first
+///    uncommitted document, collecting further wakeups until either
+///    [`COMMIT_BATCH_SIZE`] documents are pending or the window expires.
+/// 3. Runs the commit (tantivy commit + reader reload + concept-graph
+///    snapshot) inside `spawn_blocking`, off the async workers.
+///
+/// The counter is `swap(0)`-claimed before committing, so a concurrent
+/// [`AgentMemory::flush`] and this task never double-commit the same
+/// batch (a lost race costs at most one extra cheap empty commit, never
+/// lost visibility — the tantivy writer mutex serializes the commits
+/// themselves). Deadlock-free by construction: the only shared locks are
+/// the tantivy writer mutex and the graph `RwLock`, both acquired one at
+/// a time by leaf calls.
+fn spawn_commit_task(
+    fulltext: Arc<FulltextIndex>,
+    graph: Arc<ConceptGraph>,
+    pending: Arc<AtomicUsize>,
+    notify: Arc<tokio::sync::Notify>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            // Phase 1: wait for the first uncommitted document.
+            while pending.load(Ordering::SeqCst) == 0 {
+                notify.notified().await;
+            }
+
+            // Phase 2: batching window — commit when either the batch
+            // size is reached or the window (anchored at the first
+            // pending doc) expires.
+            let deadline = tokio::time::Instant::now() + COMMIT_WINDOW;
+            while pending.load(Ordering::SeqCst) < COMMIT_BATCH_SIZE {
+                tokio::select! {
+                    _ = notify.notified() => {}
+                    _ = tokio::time::sleep_until(deadline) => break,
+                }
+            }
+
+            // Phase 3: commit off the async workers. Skip if a concurrent
+            // flush() already claimed the pending docs.
+            let ft = Arc::clone(&fulltext);
+            let g = Arc::clone(&graph);
+            let p = Arc::clone(&pending);
+            let joined = tokio::task::spawn_blocking(move || -> Result<()> {
+                if p.swap(0, Ordering::SeqCst) == 0 {
+                    return Ok(());
+                }
+                ft.commit()?;
+                if let Err(e) = g.save() {
+                    tracing::warn!(error = %e, "background concept-graph snapshot failed");
+                }
+                Ok(())
+            })
+            .await;
+            match joined {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    tracing::warn!(error = %e, "background fulltext commit failed");
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "background commit task join failed");
+                }
+            }
+        }
+    })
+}
+
+/// Clean shutdown: stop the background commit task and synchronously
+/// flush anything still pending, so a drop-then-reopen sequence (tests,
+/// process restart) observes every completed `store_insight`.
+///
+/// Plain synchronous calls (no `block_in_place`) because `Drop` may run
+/// outside a tokio runtime context entirely; the brief blocking commit is
+/// acceptable at shutdown. If the background task is mid-commit inside
+/// `spawn_blocking` (which `abort` cannot interrupt), the tantivy writer
+/// mutex makes the final commit below wait for it — never race it.
+impl Drop for AgentMemory {
+    fn drop(&mut self) {
+        self.commit_task.abort();
+        self.pending_docs.swap(0, Ordering::SeqCst);
+        if let Err(e) = self.fulltext.commit() {
+            tracing::warn!(error = %e, "final fulltext commit on Drop failed");
+        }
+        if let Err(e) = self.graph.save() {
+            tracing::warn!(error = %e, "final concept-graph snapshot on Drop failed");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MemoryService blanket impl for AgentMemory
+// ---------------------------------------------------------------------------
+
+/// [`AgentMemory`] is the canonical [`MemoryService`] implementation.
+/// All method bodies delegate directly to the inherent methods above so
+/// there is a single implementation to update as stages are completed.
+#[async_trait::async_trait]
+impl MemoryService for AgentMemory {
+    async fn store_insight(&self, key: &str, content: &str, metadata: Metadata) -> Result<()> {
+        AgentMemory::store_insight(self, key, content, metadata).await
+    }
+
+    async fn retrieve_for_topic(&self, topic: &str, limit: usize) -> Result<Vec<MemoryItem>> {
+        AgentMemory::retrieve_for_topic(self, topic, limit).await
+    }
+
+    async fn retrieve_by_tag(&self, tag: &str, limit: usize) -> Result<Vec<MemoryItem>> {
+        AgentMemory::retrieve_by_tag(self, tag, limit).await
+    }
+
+    async fn retrieve_semantic(
+        &self,
+        topic: Option<&str>,
+        query: &str,
+        k: usize,
+    ) -> Result<Vec<(MemoryItem, f64)>> {
+        AgentMemory::retrieve_semantic(self, topic, query, k).await
+    }
+
+    async fn retrieve_related(
+        &self,
+        topic: &str,
+        query: &str,
+        k: usize,
+    ) -> Result<Vec<(MemoryItem, f64)>> {
+        AgentMemory::retrieve_related(self, topic, query, k).await
+    }
+
+    async fn get_item(&self, key: &str) -> Result<Option<MemoryItem>> {
+        AgentMemory::get_item(self, key).await
+    }
+
+    async fn archive_item(&self, key: &str) -> Result<()> {
+        AgentMemory::archive_item(self, key).await
+    }
+
+    async fn consolidate(&self, opts: ConsolidateOptions) -> Result<ConsolidationReport> {
+        AgentMemory::consolidate(self, opts).await
+    }
+
+    async fn catalog(&self, topic: &str) -> Result<Vec<CatalogEntry>> {
+        AgentMemory::catalog(self, topic).await
+    }
+
+    async fn upsert_insight(&self, item: MemoryItem) -> Result<UpsertOutcome> {
+        AgentMemory::upsert_insight(self, item).await
+    }
+
+    async fn search_with_type(
+        &self,
+        query: &str,
+        topic: &str,
+        k: usize,
+        type_filter: Option<String>,
+    ) -> Result<Vec<(MemoryItem, f64)>> {
+        AgentMemory::search_with_type(self, query, topic, k, type_filter).await
+    }
+}

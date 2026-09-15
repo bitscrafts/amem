@@ -1,0 +1,167 @@
+//! Hybrid retrieval fusion: Reciprocal Rank Fusion (RRF) across multiple
+//! ranked result lists (BM25 from [`crate::fulltext::FulltextIndex`],
+//! vector similarity from [`crate::vector::VectorBackend`], and
+//! graph-expanded vector similarity from [`crate::graph::ConceptGraph`]),
+//! plus a temporal decay multiplier applied on top of the fused score.
+//!
+//! Matches `PLAN.md`'s "Retrieval fusion" row: "Reciprocal Rank Fusion
+//! (BM25 + vector + graph-expanded vector) + temporal decay multiplier —
+//! Matches GraphRAG hybrid findings (+11% NDCG vs vector-only)".
+//!
+//! ## Reciprocal Rank Fusion
+//!
+//! For each ranked list, an item's contribution to the fused score is
+//! `1 / (k + rank)`, where `rank` is its 1-indexed position in that list
+//! (items absent from a list contribute 0 from it). An item's final RRF
+//! score is the sum of its contributions across all lists it appears in.
+//! `k` (typically `60.0`, per the original RRF paper — see
+//! `docs/agent-memory/references.md`) dampens the influence of any single
+//! list's exact rank ordering, especially for high ranks.
+//!
+//! ## Temporal decay
+//!
+//! [`temporal_decay_multiplier`] computes an exponential decay factor
+//! `0.5 ^ (age_days / half_life_days)` from an item's `timestamp` to "now",
+//! intended to be multiplied into a fused RRF score before final ranking
+//! (older items rank lower, all else equal) — this is the same half-life
+//! model [`crate::consolidate::ConsolidateOptions::half_life_days`] uses
+//! for archival decisions, applied here at query time instead of at
+//! consolidation time.
+
+use chrono::{DateTime, Utc};
+use std::collections::HashMap;
+
+/// Fuse multiple ranked result lists (`(key, score)` pairs, each list
+/// independently sorted by descending relevance — the `f64` scores
+/// themselves are ignored, only rank order matters for RRF) into a single
+/// ranked list of `(key, fused_score)` pairs sorted by descending
+/// `fused_score`.
+///
+/// `k` is the RRF damping constant (typically `60.0`). See the module doc
+/// comment's "Reciprocal Rank Fusion" section for the formula.
+pub fn reciprocal_rank_fusion(rankings: &[Vec<(String, f64)>], k: f64) -> Vec<(String, f64)> {
+    let mut scores: HashMap<String, f64> = HashMap::new();
+
+    for ranking in rankings {
+        for (rank, (key, _score)) in ranking.iter().enumerate() {
+            // rank is 0-indexed from the iterator; RRF uses 1-indexed rank.
+            let contribution = 1.0 / (k + (rank + 1) as f64);
+            *scores.entry(key.clone()).or_insert(0.0) += contribution;
+        }
+    }
+
+    let mut result: Vec<(String, f64)> = scores.into_iter().collect();
+    // Sort by descending fused score, tie-broken by ascending key. The key
+    // tie-break makes the ordering a deterministic total order — without
+    // it, exactly-tied scores would inherit `HashMap`'s per-process random
+    // iteration order, so the same corpus could rank differently across
+    // process restarts (violating the persistence acceptance invariant:
+    // identical top-k before and after a restart).
+    result.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    result
+}
+
+/// Exponential temporal decay multiplier for an item last touched at
+/// `timestamp`, with a given `half_life_days`. Returns `1.0` for an item
+/// with `timestamp == now`, decaying toward `0.0` as age grows, halving
+/// every `half_life_days`.
+///
+/// See the module doc comment's "Temporal decay" section for the formula.
+/// Intended to be multiplied into a fused RRF score (from
+/// [`reciprocal_rank_fusion`]) before final result ordering in
+/// `AgentMemory::retrieve_semantic`/`retrieve_related`.
+pub fn temporal_decay_multiplier(timestamp: DateTime<Utc>, half_life_days: f64) -> f64 {
+    let age_secs = (Utc::now() - timestamp).num_seconds();
+    // Clamp to >= 0.0 to handle minor clock skew where timestamp is slightly in the future.
+    let age_days = (age_secs as f64 / 86400.0).max(0.0);
+    0.5_f64.powf(age_days / half_life_days)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_rrf_single_list() {
+        let rankings = vec![vec![
+            ("a".to_string(), 1.0),
+            ("b".to_string(), 0.5),
+            ("c".to_string(), 0.1),
+        ]];
+        let result = reciprocal_rank_fusion(&rankings, 60.0);
+        assert_eq!(result[0].0, "a");
+        assert!(result[0].1 > result[1].1);
+    }
+
+    #[test]
+    fn test_rrf_two_lists_fusion() {
+        // "a" ranked 1st in list1, "b" ranked 1st in list2 — both tied.
+        let rankings = vec![
+            vec![("a".to_string(), 1.0), ("b".to_string(), 0.5)],
+            vec![("b".to_string(), 1.0), ("a".to_string(), 0.5)],
+        ];
+        let result = reciprocal_rank_fusion(&rankings, 60.0);
+        // Both have equal rank 1 and 2 from each list — scores should be equal.
+        assert!((result[0].1 - result[1].1).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_rrf_empty_input() {
+        let result = reciprocal_rank_fusion(&[], 60.0);
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn test_rrf_item_appearing_in_both_lists_scores_higher() {
+        // "shared" appears in both lists; "solo" only in one.
+        // "shared" should accumulate more score.
+        let rankings = vec![
+            vec![("shared".to_string(), 1.0), ("solo".to_string(), 0.5)],
+            vec![("shared".to_string(), 1.0)],
+        ];
+        let result = reciprocal_rank_fusion(&rankings, 60.0);
+        let shared_score = result.iter().find(|(k, _)| k == "shared").unwrap().1;
+        let solo_score = result.iter().find(|(k, _)| k == "solo").unwrap().1;
+        assert!(
+            shared_score > solo_score,
+            "shared item ({shared_score}) should outscore solo item ({solo_score})"
+        );
+    }
+
+    #[test]
+    fn test_temporal_decay_fresh() {
+        // A very fresh timestamp should give a multiplier close to 1.0.
+        let ts = Utc::now();
+        let m = temporal_decay_multiplier(ts, 29.5);
+        assert!(m > 0.99, "fresh item multiplier was {m}, expected > 0.99");
+    }
+
+    #[test]
+    fn test_temporal_decay_half_life() {
+        // An item exactly one half-life old should return ~0.5.
+        let half_life_days = 7.0;
+        let ts = Utc::now() - chrono::Duration::days(7);
+        let m = temporal_decay_multiplier(ts, half_life_days);
+        // Allow ±1% tolerance for test execution time.
+        assert!(
+            (m - 0.5).abs() < 0.01,
+            "half-life multiplier was {m}, expected ~0.5"
+        );
+    }
+
+    #[test]
+    fn test_temporal_decay_future_timestamp_clamps_to_one() {
+        // A timestamp in the near future (clock skew) must not produce a value > 1.0
+        // and must not panic. The age clamped to 0 gives 0.5^0 = 1.0.
+        let ts = Utc::now() + chrono::Duration::seconds(10);
+        let m = temporal_decay_multiplier(ts, 29.5);
+        assert!(
+            (m - 1.0).abs() < 1e-9,
+            "future-ts multiplier was {m}, expected 1.0"
+        );
+    }
+}

@@ -1,0 +1,88 @@
+[workspace]
+resolver = "2"
+members = [
+    "agent-memory-core",
+    "agent-memory-server",
+    "agent-memory-mcp",
+]
+
+# NOTE: this is a standalone Cargo workspace (like crates/orki/), deliberately
+# NOT a member of the root on-research Cargo.toml workspace. Build with:
+#   cd crates/agent-memory && cargo check --workspace
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+authors = ["mvcorrea"]
+license = "MIT"
+
+[workspace.dependencies]
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+bincode = "1"
+
+# Error handling
+anyhow = "1"
+thiserror = "1"
+
+# Tracing and logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Date/time
+chrono = { version = "0.4", features = ["serde"] }
+
+# UUID
+uuid = { version = "1", features = ["v4", "serde"] }
+
+# CLI and web framework
+clap = { version = "4", features = ["derive", "env"] }
+axum = { version = "0.7" }
+tower = "0.4"
+tower-http = { version = "0.5", features = ["trace", "cors"] }
+
+# HTTP client (REST client feature + fastembed model downloads if needed)
+reqwest = { version = "0.11", features = ["json"] }
+
+# Persistent embedded storage
+redb = "2"
+
+# Approximate nearest-neighbour vector index — embedded default backend
+hnsw_rs = "0.3"
+
+# Remote vector database client — qdrant-ready backend, feature-gated
+qdrant-client = "1"
+
+# Full-text search (real BM25)
+tantivy = "0.22"
+
+# Graph backbone for ConceptGraph (GraphRAG-style query expansion)
+petgraph = "0.6"
+
+# Local ONNX embeddings — no network call, no API key
+fastembed = "4"
+
+# MCP (Model Context Protocol) — official Rust SDK, Streamable HTTP transport.
+# The server runs stateless (no MCP sessions), so the explicit
+# "transport-streamable-http-server-session" feature is not requested; the
+# base transport feature is sufficient.
+rmcp = { version = "2.2", features = ["server", "transport-streamable-http-server"] }
+
+# Async trait macro
+async-trait = "0.1"
+
+# Workspace crates
+agent-memory-core = { path = "agent-memory-core" }
+
+[profile.dev]
+# Keep debug builds reasonably fast; this machine's release builds are already
+# slow (see CLAUDE.md Build Discipline) — don't also slow down `cargo check`.
+debug = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

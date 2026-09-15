@@ -1,0 +1,915 @@
+//! Data lifecycle / consolidation engine: importance-weighted decay,
+//! duplicate merging, archive-before-hard-delete eviction, and (optionally)
+//! quantizer recalibration. Matches `PLAN.md`'s "Data lifecycle" row:
+//! "`consolidate()`: importance / merge / decay / eviction,
+//! archive-before-hard-delete — Matches 2026 agent-memory consolidation
+//! consensus (SSGM, YantrikDB `think()`)".
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{Duration, Utc};
+
+use crate::conflict::ConflictDetector;
+use crate::error::Result;
+use crate::graph::extract_concepts;
+use crate::search::temporal_decay_multiplier;
+use crate::store::RedbStore;
+use crate::types::{ConflictResolutionPlan, LintIssue, LintIssueKind, MemoryItem, MemoryScope, Metadata};
+#[cfg(feature = "llm")]
+use crate::types::MergedContent;
+use crate::vector::VectorBackend;
+
+/// Tunable parameters for [`consolidate`], with defaults matching
+/// `PLAN.md`'s "Public API" section exactly.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConsolidateOptions {
+    /// Half-life, in days, used for importance decay (same model as
+    /// [`crate::search::temporal_decay_multiplier`], applied here to
+    /// decide archive/evict eligibility rather than at query time).
+    /// Default `29.5` (roughly one lunar month).
+    pub half_life_days: f64,
+
+    /// Decayed-importance floor below which an item becomes eligible for
+    /// archival. Default `0.05`.
+    pub decay_floor: f64,
+
+    /// Number of days an item remains in `ARCHIVE` (soft-deleted) before
+    /// becoming eligible for hard deletion via
+    /// `RedbStore::hard_delete_item`. Default `14.0`.
+    pub archive_grace_days: f64,
+
+    /// Cosine-similarity threshold above which two items are considered
+    /// near-duplicates and merged. Default `0.95`.
+    pub merge_similarity_threshold: f64,
+
+    /// Whether to refit the [`crate::quantize::QuantizationCodebook`] (via
+    /// [`crate::quantize::QuantizationCodebook::refit`]) using the current
+    /// corpus as a fresh calibration sample. Ignored when
+    /// `VectorBackendKind::Qdrant` is active (Qdrant handles its own
+    /// quantization — see `PLAN.md`'s "Vector compression" row). Default
+    /// `false`.
+    pub recalibrate_quantizer: bool,
+
+    /// Cosine similarity threshold above which two items are auto-merged via
+    /// Layer 2 (semantic cosine) detection (independent of the lexical Jaccard
+    /// Layer 1).  Only active when the `fastembed-onnx` feature is enabled and
+    /// the vector backend provides stored embeddings via `get_embedding()`.
+    /// Default `0.92`.
+    pub cosine_merge_threshold: f64,
+
+    /// Cosine similarity lower bound for Layer 3 LLM validation.  Pairs
+    /// whose cosine similarity falls in `[cosine_llm_threshold,
+    /// cosine_merge_threshold)` are forwarded to the optional LLM conflict
+    /// validator (requires `llm` feature and a non-None `llm_config`).
+    /// Default `0.75`.
+    pub cosine_llm_threshold: f64,
+
+    /// Optional LLM configuration override for this consolidation run.
+    /// When `None`, falls back to any `llm_config` loaded by
+    /// [`crate::memory::AgentMemory`] at construction time.  Ignored unless
+    /// the `llm` feature is enabled.
+    #[cfg(feature = "llm")]
+    pub llm_config: Option<crate::llm::LlmConfig>,
+
+    /// When `true`, disables the LLM enhancer (Layer 3) for this single
+    /// consolidation run regardless of any startup or per-request
+    /// `llm_config`.  Useful for running a fast decay/merge pass without
+    /// incurring LLM call latency.  Default `false`.
+    #[cfg(feature = "llm")]
+    pub disable_llm: bool,
+}
+
+impl Default for ConsolidateOptions {
+    fn default() -> Self {
+        Self {
+            half_life_days: 29.5,
+            decay_floor: 0.05,
+            archive_grace_days: 14.0,
+            merge_similarity_threshold: 0.95,
+            recalibrate_quantizer: false,
+            cosine_merge_threshold: 0.92,
+            cosine_llm_threshold: 0.75,
+            #[cfg(feature = "llm")]
+            llm_config: None,
+            #[cfg(feature = "llm")]
+            disable_llm: false,
+        }
+    }
+}
+
+/// Summary of a single [`consolidate`] run, returned to callers (and, via
+/// `agent-memory-server`, serialized as the `/v1/memory/consolidate`
+/// response body per `PLAN.md`'s "REST API" section).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct ConsolidationReport {
+    /// Number of near-duplicate item pairs merged via Layer 1 (lexical
+    /// Jaccard >= `merge_similarity_threshold`).
+    pub duplicates_merged: usize,
+    /// Number of near-duplicate item pairs merged via Layer 2 (cosine
+    /// similarity >= `cosine_merge_threshold`) using stored ONNX embeddings.
+    /// Zero when the `fastembed-onnx` feature is inactive or no stored
+    /// embeddings are available.
+    pub semantic_duplicates_merged: usize,
+    /// Number of contradicting item pairs detected by the lexical
+    /// [`crate::conflict::ConflictDetector`] — reported, not auto-resolved.
+    pub conflicts_detected: usize,
+    /// Number of lexical-conflict candidates judged as false positives by
+    /// the LLM validator.  Zero when `llm` feature is absent or no LLM
+    /// config is provided.
+    pub conflicts_false_positive: usize,
+    /// Number of conflict candidates where the LLM returned a
+    /// [`ConflictResolutionPlan`].
+    pub conflicts_validated: usize,
+    /// Full resolution plans for each LLM-validated conflict pair.
+    pub conflict_plans: Vec<ConflictResolutionPlan>,
+    /// Number of Ollama API calls made during this consolidation run.
+    pub llm_calls_made: usize,
+    /// Number of items moved from `ITEMS` into `ARCHIVE` this run (due to
+    /// decayed importance falling below `decay_floor`, or as a result of a
+    /// merge).
+    pub memories_archived: usize,
+    /// Number of items permanently removed from `ARCHIVE` this run (past
+    /// `archive_grace_days`).
+    pub memories_hard_deleted: usize,
+    /// Whether the quantization codebook was refit this run (always
+    /// `false` if `ConsolidateOptions::recalibrate_quantizer` was `false`,
+    /// or if a `QdrantBackend` is active).
+    pub quantizer_recalibrated: bool,
+
+    /// Whether the vector index was rebuilt to compact soft-deleted
+    /// (tombstone) entries. The `HnswBackend` rebuilds when deleted
+    /// entries exceed 20% of the live set; other backends return `false`.
+    pub tombstone_rebuild_triggered: bool,
+
+    // ------------------------------------------------------------------
+    // plan-application counters (populated by apply_plans — llm feature)
+    // ------------------------------------------------------------------
+
+    /// Number of conflict pairs where a "merge" plan was successfully
+    /// executed (LLM synthesised merged content, canonical key written,
+    /// absorbed key archived).  Zero when the `llm` feature is absent.
+    pub plans_merged: usize,
+    /// Number of items archived as a direct result of applying conflict
+    /// resolution plans (archive_a / archive_b / deprecate_a / deprecate_b
+    /// actions, plus the absorbed item from each merge).  Zero when the
+    /// `llm` feature is absent.
+    pub plans_archived: usize,
+    /// Number of items that had the `#conflict` tag added because their
+    /// plan's `recommended_action` was `tag_conflict`.  Zero when the `llm`
+    /// feature is absent.
+    pub plans_tagged: usize,
+
+    // ------------------------------------------------------------------
+    // lint pass results (populated by run_lint_pass)
+    // ------------------------------------------------------------------
+
+    /// List of lint issues detected during this consolidation pass.
+    /// Includes orphaned items, stale high-importance items, and
+    /// unclassified (missing type tag) items. Read-only; items are never
+    /// modified or archived based on lint results.
+    pub lint_issues: Vec<LintIssue>,
+}
+
+/// Determine the more permissive of two [`MemoryScope`] values.
+///
+/// Precedence (most to least permissive): `Global` > `Shared` > `Topic`.
+/// Two different `Topic` values are promoted to `Shared` containing both.
+fn more_permissive_scope(a: &MemoryScope, b: &MemoryScope) -> MemoryScope {
+    match (a, b) {
+        (MemoryScope::Global, _) | (_, MemoryScope::Global) => MemoryScope::Global,
+        (MemoryScope::Shared(a_topics), MemoryScope::Shared(b_topics)) => {
+            let mut combined = a_topics.clone();
+            combined.extend(b_topics.iter().cloned());
+            combined.dedup();
+            MemoryScope::Shared(combined)
+        }
+        (MemoryScope::Shared(topics), _) | (_, MemoryScope::Shared(topics)) => {
+            MemoryScope::Shared(topics.clone())
+        }
+        (MemoryScope::Topic(a_t), MemoryScope::Topic(b_t)) => {
+            if a_t == b_t {
+                MemoryScope::Topic(a_t.clone())
+            } else {
+                MemoryScope::Shared(vec![a_t.clone(), b_t.clone()])
+            }
+        }
+    }
+}
+
+/// Compute cosine similarity between two equal-length `f32` slices.
+///
+/// Returns `0.0` if either vector has zero magnitude (avoids divide-by-zero).
+/// Used by the Layer 2 semantic duplicate detection pass in [`consolidate`].
+/// That pass is gated on the `fastembed-onnx` feature, so without it this
+/// helper has no callers — allow `dead_code` in that configuration only.
+#[cfg_attr(not(feature = "fastembed-onnx"), allow(dead_code))]
+#[inline]
+fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
+    debug_assert_eq!(a.len(), b.len(), "cosine_similarity: dimension mismatch");
+    let mut dot = 0.0f32;
+    let mut norm_a = 0.0f32;
+    let mut norm_b = 0.0f32;
+    for (&ai, &bi) in a.iter().zip(b.iter()) {
+        dot += ai * bi;
+        norm_a += ai * ai;
+        norm_b += bi * bi;
+    }
+    let denom = norm_a.sqrt() * norm_b.sqrt();
+    if denom < f32::EPSILON {
+        0.0
+    } else {
+        (dot / denom).clamp(-1.0, 1.0)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Plan application helpers (compiled only with the llm feature)
+// ---------------------------------------------------------------------------
+
+/// Summary counters produced by [`apply_plans`].
+#[cfg(feature = "llm")]
+#[derive(Default)]
+struct ApplyPlansResult {
+    merged: usize,
+    archived: usize,
+    tagged_conflict: usize,
+}
+
+/// Write the merged content into the canonical key and archive the absorbed one.
+///
+/// Write order: merged content first (so the canonical key is always
+/// consistent), then archive.  If the archive step fails after the write, the
+/// merged content is still correct — the absorbed item stays accessible and
+/// will be cleaned up on the next consolidation pass.
+#[cfg(feature = "llm")]
+async fn apply_merge(
+    store: &RedbStore,
+    a: &MemoryItem,
+    b: &MemoryItem,
+    merged: &MergedContent,
+) -> crate::error::Result<()> {
+    // Determine which key is canonical and which to absorb.
+    let (canonical, absorbed) = if merged.canonical_key == a.key {
+        (a, b)
+    } else {
+        (b, a)
+    };
+
+    // Build merged metadata from the canonical item.
+    let mut metadata = canonical.metadata.clone();
+    metadata.tags = merged.tags.clone();
+    metadata.timestamp = Utc::now();
+
+    // Construct and persist the merged item (overwrites canonical key in place).
+    let merged_item = MemoryItem {
+        key: canonical.key.clone(),
+        content: merged.merged_content.clone(),
+        metadata,
+    };
+    tokio::task::block_in_place(|| store.store_item(&merged_item))?;
+
+    // Archive the absorbed key.
+    tokio::task::block_in_place(|| store.archive_item(&absorbed.key))?;
+
+    Ok(())
+}
+
+/// Tag both items in a `tag_conflict` plan with the `#conflict` tag by
+/// re-storing them with updated metadata.
+///
+/// Returns the number of items successfully re-tagged (0, 1, or 2).
+#[cfg(feature = "llm")]
+async fn tag_conflict_pair(
+    store: &RedbStore,
+    plan: &ConflictResolutionPlan,
+    items_by_key: &HashMap<String, MemoryItem>,
+) -> usize {
+    let mut count = 0usize;
+    for key in [&plan.key_a, &plan.key_b] {
+        if let Some(item) = items_by_key.get(key.as_str()) {
+            let mut updated = item.clone();
+            if !updated.metadata.tags.contains(&"conflict".to_string()) {
+                updated.metadata.tags.push("conflict".to_string());
+                updated.metadata.tags.sort();
+            }
+            if tokio::task::block_in_place(|| store.store_item(&updated)).is_ok() {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// Apply all `auto_resolvable` plans from an LLM validation pass.
+///
+/// # Sequential execution
+///
+/// `redb` is single-writer: every `store_item`, `archive_item`, and
+/// `store_item` call opens its own write transaction.  Plans are processed
+/// one at a time inside the same async task to avoid any concurrent write
+/// attempts.
+///
+/// # Parameters
+///
+/// - `store` — the `redb`-backed store (all writes go through its API).
+/// - `plans` — the full `ConflictResolutionPlan` list; only entries with
+///   `auto_resolvable == true` are acted upon.
+/// - `enhancer` — the LLM enhancer, needed for "merge" action synthesis.
+/// - `items_by_key` — snapshot of `MemoryItem`s built from the LLM
+///   candidate pairs (used for content/metadata lookups without extra I/O).
+#[cfg(feature = "llm")]
+async fn apply_plans(
+    store: &RedbStore,
+    plans: &[ConflictResolutionPlan],
+    enhancer: Option<&dyn crate::llm::validator::ConsolidationEnhancer>,
+    items_by_key: &HashMap<String, MemoryItem>,
+) -> ApplyPlansResult {
+    let mut result = ApplyPlansResult::default();
+
+    for plan in plans.iter().filter(|p| p.auto_resolvable) {
+        match plan.recommended_action.as_str() {
+            "keep_both" => {
+                // No-op — both items remain unchanged.
+            }
+            "archive_a" | "deprecate_a" => {
+                if tokio::task::block_in_place(|| store.archive_item(&plan.key_a)).is_ok() {
+                    result.archived += 1;
+                }
+            }
+            "archive_b" | "deprecate_b" => {
+                if tokio::task::block_in_place(|| store.archive_item(&plan.key_b)).is_ok() {
+                    result.archived += 1;
+                }
+            }
+            "tag_conflict" => {
+                result.tagged_conflict +=
+                    tag_conflict_pair(store, plan, items_by_key).await;
+            }
+            "merge" => {
+                // Destructure into a flat Option tuple to avoid nested if-let.
+                let maybe = match (
+                    enhancer,
+                    items_by_key.get(plan.key_a.as_str()),
+                    items_by_key.get(plan.key_b.as_str()),
+                ) {
+                    (Some(enh), Some(a), Some(b)) => Some((enh, a, b)),
+                    _ => None,
+                };
+                if let Some((enh, a, b)) = maybe {
+                    let maybe_merged =
+                        enh.synthesise_merge(a, b, &plan.explanation).await;
+                    // Use an async block returning bool to avoid nested if-let.
+                    let applied = async {
+                        let merged = maybe_merged?;
+                        apply_merge(store, a, b, &merged).await.ok()?;
+                        Some(())
+                    }
+                    .await;
+                    if applied.is_some() {
+                        result.merged += 1;
+                        // The absorbed item was archived inside apply_merge.
+                        result.archived += 1;
+                    }
+                }
+            }
+            _ => {
+                // mark_conditional, unknown actions — no automatic action.
+            }
+        }
+    }
+
+    result
+}
+
+/// Run one full consolidation pass over `store`/`vector`, per `opts`.
+///
+/// # Algorithm
+///
+/// 1. **Layer 1 — Lexical duplicate merge**: Jaccard similarity over
+///    extracted concepts >= `opts.merge_similarity_threshold` (default 0.95).
+/// 2. **Layer 2 — Semantic duplicate merge** (`fastembed-onnx` feature):
+///    Cosine similarity >= `opts.cosine_merge_threshold` (default 0.92) using
+///    stored ONNX embeddings retrieved via `vector.get_embedding()`.
+/// 3. **Conflict detection + Layer 3 optional LLM validation**: run
+///    [`crate::conflict::ConflictDetector::scan`] over same-topic items.  If
+///    `enhancer` is `Some` (requires `llm` feature), candidate pairs with
+///    cosine in `[cosine_llm_threshold, cosine_merge_threshold)` are forwarded
+///    to the LLM for semantic validation.
+/// 4. **Decay-based archival**: items whose decayed importance falls below
+///    `opts.decay_floor` are archived.
+/// 5. **Eviction**: archived items past `opts.archive_grace_days` are
+///    hard-deleted.
+/// 6. **Optional recalibration**: handled by `AgentMemory::consolidate`,
+///    not here.
+///
+/// ## Lint pass
+///
+/// Run the lint pass over the corpus: detects orphaned items, stale
+/// high-importance items, and items missing type classification.
+/// This is a read-only pass — no items are modified or archived.
+#[allow(clippy::result_large_err)]
+fn run_lint_pass(corpus: &HashMap<String, MemoryItem>) -> Result<Vec<LintIssue>> {
+    let mut issues = Vec::new();
+    let now = Utc::now();
+    const HIGH_IMPORTANCE_THRESHOLD: f32 = 0.8;
+    const STALE_DAYS_THRESHOLD: i64 = 90;
+
+    for item in corpus.values() {
+        // Rule 1: Orphan — no tags, no related_topics, Topic scope
+        if item.metadata.tags.is_empty()
+            && item.metadata.related_topics.is_empty()
+            && matches!(&item.metadata.scope, MemoryScope::Topic(_))
+        {
+            issues.push(LintIssue {
+                key: item.key.clone(),
+                kind: LintIssueKind::Orphan,
+                description:
+                    "Orphaned item: no tags, no related topics, and topic-scoped. Consider adding tags or linking to related topics.".to_string(),
+            });
+        }
+
+        // Rule 2: HighImportanceStale — importance > 0.8 and age > 90 days
+        if item.metadata.importance > HIGH_IMPORTANCE_THRESHOLD {
+            let age = now.signed_duration_since(item.metadata.timestamp);
+            if age.num_days() > STALE_DAYS_THRESHOLD {
+                issues.push(LintIssue {
+                    key: item.key.clone(),
+                    kind: LintIssueKind::HighImportanceStale,
+                    description: format!(
+                        "High-importance item is stale: importance {:.2}, age {} days. Review for archival or revalidation.",
+                        item.metadata.importance,
+                        age.num_days()
+                    ),
+                });
+            }
+        }
+
+        // Rule 3: MissingType — no tag starting with "type:"
+        if !item.metadata.tags.iter().any(|t| t.starts_with(crate::types::TYPE_TAG_PREFIX)) {
+            issues.push(LintIssue {
+                key: item.key.clone(),
+                kind: LintIssueKind::MissingType,
+                description: "Unclassified item: no type: tag. Consider adding a type: tag (e.g., type:finding, type:paper, type:benchmark).".to_string(),
+            });
+        }
+    }
+
+    Ok(issues)
+}
+
+pub async fn consolidate(
+    store: &RedbStore,
+    vector: &dyn VectorBackend,
+    opts: &ConsolidateOptions,
+    #[cfg(feature = "llm")] enhancer: Option<&dyn crate::llm::validator::ConsolidationEnhancer>,
+) -> Result<ConsolidationReport> {
+    let mut report = ConsolidationReport::default();
+
+    // -------------------------------------------------------------------------
+    // Corpus Snapshot: Load all live items ONCE and thread through all passes.
+    //
+    // This eliminates repeated full scans (list_all_keys + per-key get_item)
+    // across Layers 1, 2, conflict scan, and decay loops.
+    // -------------------------------------------------------------------------
+    let all_keys = tokio::task::block_in_place(|| store.list_all_keys())?;
+    let items_batch = tokio::task::block_in_place(|| store.get_items_batch(&all_keys))?;
+
+    // Build the corpus snapshot: HashMap<key, MemoryItem>.
+    let mut corpus: HashMap<String, MemoryItem> = HashMap::with_capacity(all_keys.len());
+    for (key, item_opt) in all_keys.iter().zip(items_batch.iter()) {
+        if let Some(item) = item_opt {
+            corpus.insert(key.clone(), item.clone());
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Step 0: Lint pass (read-only, detects quality issues).
+    // -------------------------------------------------------------------------
+    report.lint_issues = run_lint_pass(&corpus)?;
+
+    // Precompute concepts for every item in the corpus (Layer 1 pass).
+    // Concepts are extracted once per item, not O(n^2) times inside the pair loop.
+    let mut concepts_by_key: HashMap<String, HashSet<String>> =
+        HashMap::with_capacity(corpus.len());
+    for (key, item) in &corpus {
+        let concepts: HashSet<String> = extract_concepts(&item.content, &item.metadata.tags)
+            .into_iter()
+            .collect();
+        concepts_by_key.insert(key.clone(), concepts);
+    }
+
+    // Precompute embeddings for Layer 2 (semantic cosine) pass, if available.
+    // Embeddings are fetched once per item, not O(n^2) times inside the pair loop.
+    #[cfg(feature = "fastembed-onnx")]
+    let mut embeddings_by_key: HashMap<String, Option<Vec<f32>>> =
+        HashMap::with_capacity(corpus.len());
+    #[cfg(feature = "fastembed-onnx")]
+    {
+        for key in corpus.keys() {
+            let emb = vector.get_embedding(key)?;
+            embeddings_by_key.insert(key.clone(), emb);
+        }
+    }
+
+    // Track which keys have been merged away in this pass (across all layers).
+    let mut resolved = corpus.clone();
+
+    // -------------------------------------------------------------------------
+    // Step 1: Duplicate merge (lexical Jaccard as proxy for vector similarity).
+    //
+    // We use Jaccard similarity over extracted concepts as a proxy for the
+    // `merge_similarity_threshold` since we have no embedder here. The default
+    // threshold (0.95) means "nearly identical concepts". Callers may lower it.
+    // -------------------------------------------------------------------------
+    {
+
+        // Group keys by topic — duplicates are most likely within the same topic.
+        let mut topics_to_keys: HashMap<String, Vec<String>> = HashMap::new();
+        for (key, item) in &resolved {
+            topics_to_keys
+                .entry(item.metadata.topic.clone())
+                .or_default()
+                .push(key.clone());
+        }
+
+        // Iterate over each topic's items and check all unordered pairs.
+        for keys_in_topic in topics_to_keys.values() {
+            // Collect indices of keys that haven't been merged away yet.
+            let mut active_keys: Vec<&str> = keys_in_topic.iter().map(|k| k.as_str()).collect();
+            let mut i = 0;
+            while i < active_keys.len() {
+                let mut j = i + 1;
+                while j < active_keys.len() {
+                    let key_a = active_keys[i];
+                    let key_b = active_keys[j];
+
+                    // Both must still be live (not merged away in this loop).
+                    let item_a = match resolved.get(key_a) {
+                        Some(v) => v,
+                        None => {
+                            j += 1;
+                            continue;
+                        }
+                    };
+                    let item_b = match resolved.get(key_b) {
+                        Some(v) => v,
+                        None => {
+                            j += 1;
+                            continue;
+                        }
+                    };
+
+                    // Use precomputed concepts (extracted once per item above).
+                    let concepts_a = match concepts_by_key.get(key_a) {
+                        Some(c) => c,
+                        None => {
+                            j += 1;
+                            continue;
+                        }
+                    };
+                    let concepts_b = match concepts_by_key.get(key_b) {
+                        Some(c) => c,
+                        None => {
+                            j += 1;
+                            continue;
+                        }
+                    };
+
+                    let intersection_size = concepts_a.intersection(concepts_b).count();
+                    let union_size = concepts_a.union(concepts_b).count();
+                    let jaccard = if union_size == 0 {
+                        0.0_f64
+                    } else {
+                        intersection_size as f64 / union_size as f64
+                    };
+
+                    if jaccard >= opts.merge_similarity_threshold {
+                        // Merge: winner is the higher-importance item.
+                        let (winner_key, loser_key) =
+                            if item_a.metadata.importance >= item_b.metadata.importance {
+                                (key_a.to_string(), key_b.to_string())
+                            } else {
+                                (key_b.to_string(), key_a.to_string())
+                            };
+
+                        // Build the merged item before borrowing resolved again.
+                        let winner = resolved[&winner_key].clone();
+                        let loser = resolved[&loser_key].clone();
+
+                        let mut merged_related = winner.metadata.related_topics.clone();
+                        merged_related.extend(loser.metadata.related_topics.iter().cloned());
+                        merged_related.sort();
+                        merged_related.dedup();
+
+                        let mut merged_tags = winner.metadata.tags.clone();
+                        merged_tags.extend(loser.metadata.tags.iter().cloned());
+                        merged_tags.sort();
+                        merged_tags.dedup();
+
+                        let merged_scope =
+                            more_permissive_scope(&winner.metadata.scope, &loser.metadata.scope);
+                        let merged_timestamp =
+                            winner.metadata.timestamp.max(loser.metadata.timestamp);
+                        let merged_importance =
+                            winner.metadata.importance.max(loser.metadata.importance);
+
+                        let merged_metadata = Metadata {
+                            topic: winner.metadata.topic.clone(),
+                            related_topics: merged_related,
+                            tags: merged_tags,
+                            scope: merged_scope,
+                            timestamp: merged_timestamp,
+                            importance: merged_importance,
+                        };
+                        let merged_item = MemoryItem {
+                            key: winner.key.clone(),
+                            content: winner.content.clone(),
+                            metadata: merged_metadata,
+                        };
+
+                        // Persist the merged winner record (overwrites existing).
+                        tokio::task::block_in_place(|| store.store_item(&merged_item))?;
+
+                        // Soft-delete the loser.
+                        tokio::task::block_in_place(|| store.archive_item(&loser_key))?;
+
+                        // Remove loser from vector index.
+                        vector.remove(&loser_key)?;
+
+                        // Update resolved map.
+                        resolved.insert(winner.key.clone(), merged_item);
+                        resolved.remove(&loser_key);
+
+                        report.duplicates_merged += 1;
+                        report.memories_archived += 1;
+
+                        // Remove loser from active_keys for this topic.
+                        active_keys.retain(|k| *k != loser_key.as_str());
+                        // Do not advance j — next element slid into current j position.
+                    } else {
+                        j += 1;
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Step 1b: Layer 2 — Semantic cosine duplicate merge.
+    //
+    // For every pair of live items NOT already merged in Step 1, retrieve
+    // their stored embeddings via `vector.get_embedding()` and compute
+    // pairwise cosine similarity.  Pairs with cosine >= `cosine_merge_threshold`
+    // are auto-merged (same merge logic as Layer 1).  Pairs with cosine in
+    // `[cosine_llm_threshold, cosine_merge_threshold)` are collected as
+    // ambiguous candidates for Layer 3 LLM validation.
+    //
+    // Guard: only runs when `fastembed-onnx` is compiled in, because the
+    // embeddings stored in `HnswBackend::raw_embeddings` are populated by
+    // real ONNX embed calls; mock embeddings in tests would produce spurious
+    // merge decisions.
+    // -------------------------------------------------------------------------
+    #[cfg(feature = "fastembed-onnx")]
+    let ambiguous_conflict_pairs: Vec<(MemoryItem, MemoryItem)> = {
+        use std::collections::BTreeSet;
+
+        // Group by topic (same approach as Layer 1).
+        let mut topics_to_keys_l2: HashMap<String, Vec<String>> = HashMap::new();
+        for (key, item) in &resolved {
+            topics_to_keys_l2
+                .entry(item.metadata.topic.clone())
+                .or_default()
+                .push(key.clone());
+        }
+
+        // Track which keys have been merged away in this pass.
+        let mut merged_away: BTreeSet<String> = BTreeSet::new();
+        let mut ambiguous: Vec<(MemoryItem, MemoryItem)> = Vec::new();
+
+        for keys_in_topic in topics_to_keys_l2.values() {
+            let n = keys_in_topic.len();
+            for i in 0..n {
+                for j in (i + 1)..n {
+                    let key_a = &keys_in_topic[i];
+                    let key_b = &keys_in_topic[j];
+
+                    // Skip if either was already merged away in this pass.
+                    if merged_away.contains(key_a.as_str())
+                        || merged_away.contains(key_b.as_str())
+                    {
+                        continue;
+                    }
+
+                    // Use precomputed embeddings (fetched once at the start).
+                    let emb_a = match embeddings_by_key.get(key_a).and_then(|opt| opt.as_ref()) {
+                        Some(e) => e,
+                        None => continue,
+                    };
+                    let emb_b = match embeddings_by_key.get(key_b).and_then(|opt| opt.as_ref()) {
+                        Some(e) => e,
+                        None => continue,
+                    };
+
+                    if emb_a.len() != emb_b.len() {
+                        continue;
+                    }
+
+                    let cos = cosine_similarity(emb_a, emb_b) as f64;
+
+                    if cos >= opts.cosine_merge_threshold {
+                        // Auto-merge (same logic as Layer 1).
+                        let item_a = match resolved.get(key_a) {
+                            Some(v) => v.clone(),
+                            None => continue,
+                        };
+                        let item_b = match resolved.get(key_b) {
+                            Some(v) => v.clone(),
+                            None => continue,
+                        };
+
+                        let (winner, loser) = if item_a.metadata.importance
+                            >= item_b.metadata.importance
+                        {
+                            (item_a, item_b)
+                        } else {
+                            (item_b, item_a)
+                        };
+                        let loser_key = loser.key.clone();
+
+                        let mut merged_related = winner.metadata.related_topics.clone();
+                        merged_related.extend(loser.metadata.related_topics.iter().cloned());
+                        merged_related.sort();
+                        merged_related.dedup();
+
+                        let mut merged_tags = winner.metadata.tags.clone();
+                        merged_tags.extend(loser.metadata.tags.iter().cloned());
+                        merged_tags.sort();
+                        merged_tags.dedup();
+
+                        let merged_scope =
+                            more_permissive_scope(&winner.metadata.scope, &loser.metadata.scope);
+                        let merged_timestamp =
+                            winner.metadata.timestamp.max(loser.metadata.timestamp);
+                        let merged_importance =
+                            winner.metadata.importance.max(loser.metadata.importance);
+
+                        let merged_metadata = Metadata {
+                            topic: winner.metadata.topic.clone(),
+                            related_topics: merged_related,
+                            tags: merged_tags,
+                            scope: merged_scope,
+                            timestamp: merged_timestamp,
+                            importance: merged_importance,
+                        };
+                        let merged_item = MemoryItem {
+                            key: winner.key.clone(),
+                            content: winner.content.clone(),
+                            metadata: merged_metadata,
+                        };
+
+                        tokio::task::block_in_place(|| store.store_item(&merged_item))?;
+                        tokio::task::block_in_place(|| store.archive_item(&loser_key))?;
+                        vector.remove(&loser_key)?;
+
+                        resolved.insert(winner.key.clone(), merged_item);
+                        resolved.remove(&loser_key);
+                        merged_away.insert(loser_key);
+
+                        report.semantic_duplicates_merged += 1;
+                        report.memories_archived += 1;
+                    } else if cos >= opts.cosine_llm_threshold {
+                        // Ambiguous pair — queue for optional LLM validation.
+                        if let (Some(a), Some(b)) =
+                            (resolved.get(key_a), resolved.get(key_b))
+                        {
+                            ambiguous.push((a.clone(), b.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        ambiguous
+    };
+
+    // When `fastembed-onnx` is absent, produce an empty candidates list so
+    // the LLM enhancer call below compiles cleanly.
+    #[cfg(not(feature = "fastembed-onnx"))]
+    let ambiguous_conflict_pairs: Vec<(MemoryItem, MemoryItem)> = Vec::new();
+
+    // -------------------------------------------------------------------------
+    // Step 2: Conflict detection — group live items by topic, scan pairs.
+    //         Then optionally validate candidates with Layer 3 LLM enhancer.
+    // -------------------------------------------------------------------------
+    {
+        // Use the corpus snapshot from earlier (no re-scan needed).
+        let mut topics_to_items: HashMap<String, Vec<MemoryItem>> = HashMap::new();
+        for item in resolved.values() {
+            topics_to_items
+                .entry(item.metadata.topic.clone())
+                .or_default()
+                .push(item.clone());
+        }
+
+        let detector = ConflictDetector;
+        // Also collect lexical conflict candidate pairs for LLM validation.
+        let mut lexical_conflict_candidates: Vec<(MemoryItem, MemoryItem)> = Vec::new();
+        for items in topics_to_items.values() {
+            let conflicts = detector.scan(items);
+            report.conflicts_detected += conflicts.len();
+            // Build candidate (MemoryItem, MemoryItem) pairs for potential LLM validation.
+            for (key_a, key_b) in &conflicts {
+                if let (Some(a), Some(b)) = (
+                    items.iter().find(|x| &x.key == key_a),
+                    items.iter().find(|x| &x.key == key_b),
+                ) {
+                    lexical_conflict_candidates.push((a.clone(), b.clone()));
+                }
+            }
+        }
+
+        // Merge lexical candidates with ambiguous cosine-similarity pairs for
+        // LLM validation, deduplicating by (key_a, key_b) pair.
+        let mut all_llm_candidates: Vec<(MemoryItem, MemoryItem)> = lexical_conflict_candidates;
+        for pair in ambiguous_conflict_pairs {
+            let already = all_llm_candidates
+                .iter()
+                .any(|(a, b)| a.key == pair.0.key && b.key == pair.1.key);
+            if !already {
+                all_llm_candidates.push(pair);
+            }
+        }
+
+        // Layer 3: optional LLM validation.
+        #[cfg(feature = "llm")]
+        {
+            // Build an items snapshot from the LLM candidate pairs so apply_plans
+            // can look up content without additional store I/O.
+            let items_snapshot: HashMap<String, MemoryItem> = all_llm_candidates
+                .iter()
+                .flat_map(|(a, b)| {
+                    [(a.key.clone(), a.clone()), (b.key.clone(), b.clone())]
+                })
+                .collect();
+
+            if let Some(enh) = enhancer {
+                let (plans, false_positives) =
+                    enh.validate_conflicts(&all_llm_candidates).await;
+                report.conflicts_false_positive = false_positives;
+                report.conflicts_validated = plans.len();
+                report.llm_calls_made = enh.calls_made();
+
+                // Step 2c: Apply auto-resolvable plans (sequential — single-writer).
+                let apply_result =
+                    apply_plans(store, &plans, Some(enh), &items_snapshot).await;
+                report.plans_merged = apply_result.merged;
+                report.plans_archived = apply_result.archived;
+                report.plans_tagged = apply_result.tagged_conflict;
+
+                report.conflict_plans = plans;
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Step 3: Decay-based archival.
+    // -------------------------------------------------------------------------
+    {
+        // Use the corpus snapshot from earlier (no re-scan needed).
+        for item in resolved.values() {
+            let decay_multiplier =
+                temporal_decay_multiplier(item.metadata.timestamp, opts.half_life_days);
+            let decayed_importance = item.metadata.importance as f64 * decay_multiplier;
+            if decayed_importance < opts.decay_floor {
+                tokio::task::block_in_place(|| store.archive_item(&item.key))?;
+                // Remove from vector index (best-effort; ignore errors for missing entries).
+                let _ = vector.remove(&item.key);
+                report.memories_archived += 1;
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Step 4: Grace-period eviction — hard-delete archived items past cutoff.
+    // -------------------------------------------------------------------------
+    {
+        let cutoff = Utc::now() - Duration::seconds((opts.archive_grace_days * 86400.0) as i64);
+        let expired_keys = tokio::task::block_in_place(|| store.list_archived_older_than(cutoff))?;
+        for key in &expired_keys {
+            tokio::task::block_in_place(|| store.hard_delete_item(key))?;
+            report.memories_hard_deleted += 1;
+        }
+    }
+
+    // Step 5: Tombstone-triggered index rebuild.
+    // If soft-deleted entries exceed 20% of live set, rebuild the index.
+    if let Ok(true) = vector.maybe_rebuild() {
+        report.tombstone_rebuild_triggered = true;
+    }
+
+    // Step 6: Quantizer recalibration is handled by AgentMemory::consolidate,
+    // not here (this free function has no access to the concrete backend type).
+    report.quantizer_recalibrated = false;
+
+    Ok(report)
+}

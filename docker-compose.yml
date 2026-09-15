@@ -1,0 +1,134 @@
+# docker-compose.yml — agent-memory two-service deployment + optional Qdrant
+#
+# Services:
+#   agent-memory-rest  REST API on :7420 (axum)
+#   agent-memory-mcp   MCP server on :7421 (rmcp Streamable HTTP)
+#   qdrant             Remote vector database on :6333/:6334 (optional, see below)
+#
+# Usage (embedded HNSW, default):
+#   podman-compose up -d agent-memory-rest agent-memory-mcp
+#
+# Usage (with Qdrant backend):
+#   VECTOR_BACKEND=qdrant podman-compose --profile qdrant up -d
+#
+# Deployment on lnx (from Mac):
+#   ./.claude/skills/research-evolver/sync-to-remote.sh agent-memory
+#   ssh mvcorrea@lnx "cd podman/PROJECTS/on-research/experiments/agent-memory \
+#     && podman-compose build && podman-compose up -d"
+
+services:
+  # ---------------------------------------------------------------------------
+  # REST API — axum, port 7420
+  # ---------------------------------------------------------------------------
+  agent-memory-rest:
+    image: agent-memory:latest
+    build:
+      context: .
+      dockerfile: Containerfile
+    command: agent-memory-server
+    ports:
+      - "7420:7420"
+    volumes:
+      - ./data:/data
+    environment:
+      AGENT_MEMORY_BIND_ADDR: "0.0.0.0"
+      AGENT_MEMORY_BIND_PORT: "7420"
+      # Each service owns a separate sub-directory within /data because redb
+      # is single-writer and cannot be opened by two processes simultaneously.
+      # /data/rest is the REST service's exclusive database directory.
+      AGENT_MEMORY_DATA_DIR: "/data/rest"
+      # fastembed/ort caches AllMiniLML6V2 weights (~23 MB) here.
+      # Both services share the model cache to avoid downloading twice.
+      FASTEMBED_CACHE_DIR: "/data/models"
+      # Optional bearer token — set in .env or override here:
+      # AGENT_MEMORY_BEARER_TOKEN: "change-me"
+      #
+      # Qdrant backend (set VECTOR_BACKEND=qdrant to activate, see profile below):
+      # AGENT_MEMORY_VECTOR_BACKEND: "qdrant"
+      # AGENT_MEMORY_QDRANT_URL: "http://qdrant:6334"
+      # AGENT_MEMORY_QDRANT_COLLECTION: "agent-memory"
+    restart: unless-stopped
+    healthcheck:
+      # Use CMD-SHELL (not CMD) — podman-compose 1.3.0 double-wraps CMD with
+      # sh -c, producing a malformed invocation.  CMD-SHELL passes the string
+      # directly to /bin/sh -c without the extra wrapping.
+      test: ["CMD-SHELL", "curl -sf http://localhost:7420/v1/health | grep -q ok"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    # No depends_on qdrant: default backend is embedded HNSW (no external infra).
+    # To use Qdrant: add depends_on manually and activate the qdrant profile.
+
+  # ---------------------------------------------------------------------------
+  # MCP server — rmcp Streamable HTTP, port 7421
+  # ---------------------------------------------------------------------------
+  agent-memory-mcp:
+    image: agent-memory:latest
+    build:
+      context: .
+      dockerfile: Containerfile
+    command: agent-memory-mcp
+    ports:
+      - "7421:7421"
+    volumes:
+      - ./data:/data
+    environment:
+      AGENT_MEMORY_MCP_BIND_ADDR: "0.0.0.0"
+      AGENT_MEMORY_MCP_BIND_PORT: "7421"
+      # Proxy mode: forward all MCP tool calls to the REST service so both
+      # services share one redb database and MCP writes are immediately
+      # visible to REST searches and the nightly consolidation cron.
+      # Uses the Docker-internal service name "agent-memory-rest" which
+      # resolves inside the compose network to the REST container.
+      AGENT_MEMORY_REST_URL: "http://agent-memory-rest:7420"
+      # AGENT_MEMORY_DATA_DIR is retained as a fallback for local mode
+      # (when AGENT_MEMORY_REST_URL is unset); unused in proxy mode.
+      AGENT_MEMORY_DATA_DIR: "/data/mcp"
+      FASTEMBED_CACHE_DIR: "/data/models"
+      # AGENT_MEMORY_BEARER_TOKEN: "change-me"
+      # AGENT_MEMORY_VECTOR_BACKEND: "qdrant"
+      # AGENT_MEMORY_QDRANT_URL: "http://qdrant:6334"
+      # AGENT_MEMORY_QDRANT_COLLECTION: "agent-memory"
+    depends_on:
+      agent-memory-rest:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:7421/mcp || true"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    # No depends_on qdrant: proxy mode delegates all storage to the REST service.
+
+  # ---------------------------------------------------------------------------
+  # Qdrant — remote vector database (optional, profile: qdrant)
+  #
+  # To use: set AGENT_MEMORY_VECTOR_BACKEND=qdrant and
+  # AGENT_MEMORY_QDRANT_URL=http://qdrant:6334 in the service environments
+  # above (or via .env file), then:
+  #   podman-compose --profile qdrant up -d
+  #
+  # Data is persisted in ./qdrant-storage (bind-mounted).
+  # REST API: http://localhost:6333  (also Swagger UI: /dashboard)
+  # gRPC API: http://localhost:6334
+  # ---------------------------------------------------------------------------
+  qdrant:
+    image: qdrant/qdrant:v1.13.6
+    profiles:
+      - qdrant
+    ports:
+      - "6333:6333"   # REST + dashboard
+      - "6334:6334"   # gRPC (used by qdrant-client crate)
+    volumes:
+      - ./qdrant-storage:/qdrant/storage
+    environment:
+      QDRANT__SERVICE__GRPC_PORT: "6334"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "sh", "-c", "curl -sf http://localhost:6333/healthz | grep -q ok"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s

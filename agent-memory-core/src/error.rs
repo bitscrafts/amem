@@ -1,0 +1,122 @@
+//! Unified error type for `agent-memory-core`.
+//!
+//! Every fallible operation in this crate returns [`Result<T>`], a type
+//! alias over [`Error`]. Variants map 1:1 onto the subsystems described in
+//! `PLAN.md`'s architecture table (storage, vector, fulltext, embedding,
+//! serialization) plus two cross-cutting variants (`NotFound`,
+//! `InvalidConfig`) used by `memory.rs` and `config.rs`.
+
+use std::path::PathBuf;
+
+/// Crate-wide result alias. Prefer this over `std::result::Result` in all
+/// public function signatures in this crate.
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Errors that can occur anywhere in `agent-memory-core`.
+///
+/// Each variant wraps (or documents) the underlying library error so
+/// callers get a useful `Display` message without needing to know which
+/// storage/vector/fulltext backend is active.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    // NOTE: redb 2.x exposes several distinct error enums rather than one
+    // umbrella type (unlike e.g. `std::io::Error`). We map each one we
+    // expect to encounter individually below via `#[from]` so `?` works
+    // ergonomically inside `store/redb_store.rs`.
+    // TODO(verify): confirm this is the full set of redb 2.x error types
+    // actually returned by the `Database`/`WriteTransaction`/`Table` APIs
+    // we end up calling; add/remove variants as needed once redb_store.rs
+    // bodies are implemented.
+    /// A `redb::DatabaseError` surfaced specifically from `Database::open`
+    /// / `Database::create`, kept distinct from generic table/transaction
+    /// errors so callers can distinguish "can't open the file at all" from
+    /// "opened fine, but this operation failed".
+    #[error("storage (redb) database error: {0}")]
+    StorageDatabase(#[from] redb::DatabaseError),
+
+    /// A `redb::TransactionError`.
+    #[error("storage (redb) transaction error: {0}")]
+    StorageTransaction(#[from] redb::TransactionError),
+
+    /// A `redb::TableError`.
+    #[error("storage (redb) table error: {0}")]
+    StorageTable(#[from] redb::TableError),
+
+    /// A `redb::CommitError`.
+    #[error("storage (redb) commit error: {0}")]
+    StorageCommit(#[from] redb::CommitError),
+
+    /// A `redb::StorageError` (low-level page/IO error).
+    #[error("storage (redb) low-level storage error: {0}")]
+    StorageLowLevel(#[from] redb::StorageError),
+
+    /// An error from the active [`crate::vector::VectorBackend`]
+    /// implementation (either `HnswBackend` or, with the `qdrant` feature,
+    /// `QdrantBackend`). Kept as a `String` rather than nesting concrete
+    /// backend error types, since `VectorBackend` is the seam every other
+    /// module depends on and must stay backend-agnostic.
+    #[error("vector backend error: {0}")]
+    Vector(String),
+
+    /// A `tantivy` index/query/writer error from `fulltext.rs`.
+    #[error("fulltext (tantivy) error: {0}")]
+    Fulltext(#[from] tantivy::TantivyError),
+
+    /// A `tantivy` query-parser error, kept distinct from generic
+    /// `TantivyError` so `search()` callers can tell a malformed query
+    /// string apart from an index/IO failure.
+    #[error("fulltext (tantivy) query parse error: {0}")]
+    FulltextQueryParse(#[from] tantivy::query::QueryParserError),
+
+    /// An error produced by an [`crate::embedder::Embedder`] implementation
+    /// (e.g. ONNX runtime failure in `FastEmbedEmbedder`, dimension
+    /// mismatch). Kept as a `String` for the same reason as `Vector`.
+    #[error("embedding error: {0}")]
+    Embedding(String),
+
+    /// A `bincode` (de)serialization failure — used for all values stored
+    /// in `redb` tables (`ITEMS`, `VECTORS`, `PENDING_VECTORS`, `ARCHIVE`,
+    /// `META`).
+    #[error("serialization error: {0}")]
+    Serialization(#[from] bincode::Error),
+
+    /// A `serde_json` (de)serialization failure — used for REST/MCP
+    /// payloads and `MemoryScope`'s custom JSON shape.
+    #[error("json serialization error: {0}")]
+    Json(#[from] serde_json::Error),
+
+    /// Requested item key does not exist (in `ITEMS`, or was archived /
+    /// hard-deleted already).
+    #[error("memory item not found: {0}")]
+    NotFound(String),
+
+    /// `MemoryConfig` (or a `VectorBackendKind` variant's fields) failed
+    /// validation — e.g. `embedding_dim == 0`, empty `data_dir`, or an
+    /// empty Qdrant `collection` name.
+    #[error("invalid configuration: {0}")]
+    InvalidConfig(String),
+
+    /// An HTTP client error from [`crate::client::AgentMemoryClient`]
+    /// (network failure, non-2xx response, deserialization failure). Only
+    /// compiled with the `client` feature (see `Cargo.toml`).
+    #[cfg(feature = "client")]
+    #[error("http client error: {0}")]
+    Http(String),
+
+    /// An error from the optional Ollama LLM client used by Layer 3
+    /// conflict validation.  Only compiled with the `llm` feature.
+    #[cfg(feature = "llm")]
+    #[error("llm client error: {0}")]
+    LlmClient(String),
+
+    /// Filesystem error not otherwise covered above (e.g. `create_dir_all`
+    /// failures for `data_dir` or the tantivy index directory).
+    #[error("io error at {path}: {source}")]
+    Io {
+        /// Path the failing filesystem operation targeted.
+        path: PathBuf,
+        /// Underlying `std::io::Error`.
+        #[source]
+        source: std::io::Error,
+    },
+}

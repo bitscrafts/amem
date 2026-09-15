@@ -1,0 +1,9 @@
+//! Persistent storage layer: `redb` table definitions ([`schema`]) and the
+//! [`RedbStore`] CRUD/index-maintenance implementation built on top of
+//! them. See `PLAN.md`'s "redb Schema" table for the full table list and
+//! atomicity contract.
+
+pub mod redb_store;
+pub mod schema;
+
+pub use redb_store::RedbStore;

@@ -1,0 +1,745 @@
+//! [`RedbStore`]: the `redb`-backed CRUD and archive-lifecycle
+//! implementation described in `PLAN.md`'s "redb Schema" section.
+//!
+//! `redb` itself is a synchronous, embedded database (no async I/O), so
+//! every method here is synchronous; [`crate::memory::AgentMemory`] is
+//! responsible for wrapping calls into this module in `tokio::task::
+//! block_in_place` where needed to avoid blocking the async executor on
+//! larger writes/scans.
+
+// The crate-wide `Error` enum contains a large variant (`StorageTransaction`,
+// 160 bytes from `redb::TransactionError`). Fixing that requires boxing the
+// error variants in `error.rs`, which is a cross-cutting concern deferred to
+// a later stage. Suppress the lint here so Stage 1 can proceed.
+#![allow(clippy::result_large_err)]
+
+use std::path::Path;
+
+use chrono::{DateTime, Utc};
+
+#[cfg(test)]
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+use redb::ReadableTable;
+use serde::{Deserialize, Serialize};
+
+use crate::error::Result;
+use crate::store::schema::{
+    ARCHIVE, GLOBAL_KEYS, ITEMS, META, PENDING_VECTORS, SHARED_INDEX, TAG_INDEX, TOPIC_INDEX,
+    VECTORS,
+};
+use crate::types::{MemoryItem, MemoryScope, Metadata};
+
+/// Internal envelope stored in the `ARCHIVE` table: wraps the original
+/// [`MemoryItem`] together with the UTC timestamp at which it was archived.
+///
+/// Uses `bincode` for serialization, consistent with all other blobs in
+/// this crate's `redb` tables.
+#[derive(Serialize, Deserialize)]
+struct ArchiveEnvelope {
+    item: MemoryItem,
+    archived_at: DateTime<Utc>,
+}
+
+/// Thin wrapper around a single `redb::Database` handle, exposing the
+/// CRUD + archive-lifecycle operations every table in `store::schema`
+/// participates in.
+pub struct RedbStore {
+    /// The underlying `redb` database handle. All tables defined in
+    /// `store::schema` live inside this single database file
+    /// (`MemoryConfig::data_dir`-relative — exact filename decided during
+    /// implementation, e.g. `agent-memory.redb`).
+    db: redb::Database,
+
+    /// Instrumentation counter: number of `list_all_keys()` calls made.
+    /// Used by tests to verify single-scan optimization.
+    #[cfg(test)]
+    list_all_keys_call_count: Arc<AtomicUsize>,
+
+    /// Instrumentation counter: number of `get_item()` calls made.
+    /// Used by tests to verify batching optimization.
+    #[cfg(test)]
+    get_item_call_count: Arc<AtomicUsize>,
+}
+
+impl RedbStore {
+    /// Open (creating if absent) the `redb` database at `path`, and ensure
+    /// every table in `store::schema` exists (via an initial
+    /// `WriteTransaction` that calls `open_table`/`open_multimap_table` for
+    /// each `TableDefinition`/`MultimapTableDefinition` — `redb` creates
+    /// tables lazily on first `open_table` inside a write transaction).
+    pub fn open(path: &Path) -> Result<Self> {
+        std::fs::create_dir_all(path).map_err(|source| crate::error::Error::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+
+        let db_path = path.join("agent-memory.redb");
+        let db = redb::Database::create(&db_path)?;
+
+        // Open every table in a single write transaction so redb creates them
+        // all if they do not yet exist (tables are created lazily).
+        let wtxn = db.begin_write()?;
+        {
+            let _items = wtxn.open_table(ITEMS)?;
+            let _archive = wtxn.open_table(ARCHIVE)?;
+            let _vectors = wtxn.open_table(VECTORS)?;
+            let _pending_vectors = wtxn.open_table(PENDING_VECTORS)?;
+            let _meta = wtxn.open_table(META)?;
+            let _global_keys = wtxn.open_table(GLOBAL_KEYS)?;
+            let _topic_index = wtxn.open_multimap_table(TOPIC_INDEX)?;
+            let _shared_index = wtxn.open_multimap_table(SHARED_INDEX)?;
+            let _tag_index = wtxn.open_multimap_table(TAG_INDEX)?;
+        }
+        wtxn.commit()?;
+
+        Ok(Self {
+            db,
+            #[cfg(test)]
+            list_all_keys_call_count: Arc::new(AtomicUsize::new(0)),
+            #[cfg(test)]
+            get_item_call_count: Arc::new(AtomicUsize::new(0)),
+        })
+    }
+
+    /// Atomically store `item`: writes the record itself into `ITEMS`, and
+    /// maintains every relevant index table in the **same**
+    /// `redb::WriteTransaction`.
+    ///
+    /// If `item.key` already existed, the old record's index entries are
+    /// first removed (read from the previous `ITEMS` value inside the same
+    /// transaction) so indices never drift.
+    pub fn store_item(&self, item: &MemoryItem) -> Result<()> {
+        self.store_item_impl(item, None)
+    }
+
+    /// Like [`store_item`][Self::store_item], but also writes the item's
+    /// raw embedding into the `VECTORS` table inside the **same**
+    /// `redb::WriteTransaction`.
+    ///
+    /// Phase 3 hot-path variant: `AgentMemory::store_insight` previously
+    /// issued two write transactions per insight (item, then vector),
+    /// paying two commit fsyncs. One transaction halves the durable-write
+    /// cost per store and makes the vector row atomic with the item record
+    /// (an item can no longer be durable while its vector write is lost to
+    /// a crash between the two transactions).
+    pub fn store_item_with_vector(&self, item: &MemoryItem, embedding: &[f32]) -> Result<()> {
+        self.store_item_impl(item, Some(embedding))
+    }
+
+    fn store_item_impl(&self, item: &MemoryItem, embedding: Option<&[f32]>) -> Result<()> {
+        let wtxn = self.db.begin_write()?;
+        {
+            if let Some(embedding) = embedding {
+                let mut vectors_table = wtxn.open_table(VECTORS)?;
+                vectors_table.insert(item.key.as_str(), encode_vector(embedding).as_slice())?;
+            }
+            let mut items_table = wtxn.open_table(ITEMS)?;
+            let mut topic_table = wtxn.open_multimap_table(TOPIC_INDEX)?;
+            let mut global_table = wtxn.open_table(GLOBAL_KEYS)?;
+            let mut shared_table = wtxn.open_multimap_table(SHARED_INDEX)?;
+            let mut tag_table = wtxn.open_multimap_table(TAG_INDEX)?;
+
+            // Remove stale index entries for a pre-existing item with the same key.
+            // The AccessGuard from `items_table.get()` borrows `items_table` immutably,
+            // so we deserialize immediately to drop the guard before any mutable operations.
+            let maybe_old: Option<MemoryItem> = match items_table.get(item.key.as_str())? {
+                Some(guard) => Some(bincode::deserialize(guard.value())?),
+                None => None,
+            };
+            if let Some(old_item) = maybe_old {
+                remove_item_index_entries(
+                    &old_item,
+                    &mut topic_table,
+                    &mut global_table,
+                    &mut shared_table,
+                    &mut tag_table,
+                )?;
+            }
+
+            // Serialize and insert the new item.
+            let bytes = bincode::serialize(item)?;
+            items_table.insert(item.key.as_str(), bytes.as_slice())?;
+
+            // Always index by provenance topic.
+            topic_table.insert(item.metadata.topic.as_str(), item.key.as_str())?;
+
+            // Index by scope.
+            match &item.metadata.scope {
+                MemoryScope::Topic(t) if t != &item.metadata.topic => {
+                    // Scope topic differs from provenance topic — index under both.
+                    topic_table.insert(t.as_str(), item.key.as_str())?;
+                }
+                MemoryScope::Topic(_) => {
+                    // Same as metadata.topic, already inserted above.
+                }
+                MemoryScope::Global => {
+                    global_table.insert(item.key.as_str(), ())?;
+                }
+                MemoryScope::Shared(topics) => {
+                    for t in topics {
+                        shared_table.insert(t.as_str(), item.key.as_str())?;
+                    }
+                }
+            }
+
+            // Index every tag.
+            for tag in &item.metadata.tags {
+                tag_table.insert(tag.as_str(), item.key.as_str())?;
+            }
+        }
+        wtxn.commit()?;
+        Ok(())
+    }
+
+    /// Look up a single item by key in the `ITEMS` table. Returns `Ok(None)`
+    /// if absent (including if it has been archived — archived items live
+    /// only in `ARCHIVE`, not `ITEMS`).
+    pub fn get_item(&self, key: &str) -> Result<Option<MemoryItem>> {
+        #[cfg(test)]
+        self.get_item_call_count.fetch_add(1, Ordering::Relaxed);
+
+        let rtxn = self.db.begin_read()?;
+        let table = rtxn.open_table(ITEMS)?;
+        match table.get(key)? {
+            Some(guard) => {
+                let item: MemoryItem = bincode::deserialize(guard.value())?;
+                Ok(Some(item))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Batch-retrieve multiple items by keys, opening ONE read transaction.
+    ///
+    /// Returns a Vec where each element corresponds to the input key at the
+    /// same index. Missing keys map to `None` entries (never fail the whole
+    /// batch). This is more efficient than repeated `get_item()` calls because
+    /// it amortizes transaction overhead and table opening across all keys.
+    ///
+    /// Used by `retrieve_semantic`, `retrieve_for_topic`, `retrieve_by_tag`,
+    /// and `consolidate()` to resolve candidate keys to full items.
+    pub fn get_items_batch(&self, keys: &[String]) -> Result<Vec<Option<MemoryItem>>> {
+        let rtxn = self.db.begin_read()?;
+        let table = rtxn.open_table(ITEMS)?;
+
+        let mut results = Vec::with_capacity(keys.len());
+        for key in keys {
+            match table.get(key.as_str())? {
+                Some(guard) => {
+                    match bincode::deserialize(guard.value()) {
+                        Ok(item) => results.push(Some(item)),
+                        Err(_) => results.push(None), // Skip corrupt entries
+                    }
+                }
+                None => results.push(None),
+            }
+        }
+
+        Ok(results)
+    }
+
+    /// Soft-delete: move the item from `ITEMS` (and every index table) into
+    /// `ARCHIVE`, tagged with the current UTC timestamp. One atomic
+    /// `WriteTransaction`.
+    ///
+    /// Also removes the item's `VECTORS` (and `PENDING_VECTORS`) row in the
+    /// same transaction, so the startup HNSW rebuild
+    /// (`AgentMemory::new` reading [`all_vectors`][Self::all_vectors])
+    /// reflects deletions across restarts.
+    pub fn archive_item(&self, key: &str) -> Result<()> {
+        let wtxn = self.db.begin_write()?;
+        {
+            let mut items_table = wtxn.open_table(ITEMS)?;
+            let mut archive_table = wtxn.open_table(ARCHIVE)?;
+            let mut vectors_table = wtxn.open_table(VECTORS)?;
+            let mut pending_table = wtxn.open_table(PENDING_VECTORS)?;
+            let mut topic_table = wtxn.open_multimap_table(TOPIC_INDEX)?;
+            let mut global_table = wtxn.open_table(GLOBAL_KEYS)?;
+            let mut shared_table = wtxn.open_multimap_table(SHARED_INDEX)?;
+            let mut tag_table = wtxn.open_multimap_table(TAG_INDEX)?;
+
+            // Read and deserialize the item before dropping the guard so we can
+            // call `remove` without a conflicting mutable borrow on `items_table`.
+            let item: MemoryItem = match items_table.get(key)? {
+                Some(guard) => bincode::deserialize(guard.value())?,
+                None => return Ok(()), // Already absent, nothing to archive.
+            };
+
+            // Remove from ITEMS.
+            items_table.remove(key)?;
+
+            // Remove the persisted embedding so the startup rebuild does not
+            // resurrect this item in the vector index.
+            vectors_table.remove(key)?;
+            pending_table.remove(key)?;
+
+            // Remove all index entries for this item.
+            remove_item_index_entries(
+                &item,
+                &mut topic_table,
+                &mut global_table,
+                &mut shared_table,
+                &mut tag_table,
+            )?;
+
+            // Insert into ARCHIVE with current timestamp.
+            let envelope = ArchiveEnvelope {
+                item,
+                archived_at: Utc::now(),
+            };
+            let bytes = bincode::serialize(&envelope)?;
+            archive_table.insert(key, bytes.as_slice())?;
+        }
+        wtxn.commit()?;
+        Ok(())
+    }
+
+    /// Hard delete: permanently remove `key` from `ARCHIVE` (and,
+    /// defensively, `VECTORS`/`PENDING_VECTORS` if still present). Per
+    /// `PLAN.md`, `consolidate()` never calls this directly on a live
+    /// (`ITEMS`) item — only on entries already in `ARCHIVE` past their
+    /// grace period.
+    pub fn hard_delete_item(&self, key: &str) -> Result<()> {
+        let wtxn = self.db.begin_write()?;
+        {
+            let mut archive_table = wtxn.open_table(ARCHIVE)?;
+            let mut vectors_table = wtxn.open_table(VECTORS)?;
+            let mut pending_table = wtxn.open_table(PENDING_VECTORS)?;
+
+            archive_table.remove(key)?;
+            // Defensive cleanup of vector tables if entries exist.
+            vectors_table.remove(key)?;
+            pending_table.remove(key)?;
+        }
+        wtxn.commit()?;
+        Ok(())
+    }
+
+    /// List item keys indexed under `topic` in `TOPIC_INDEX`.
+    pub fn list_by_topic(&self, topic: &str) -> Result<Vec<String>> {
+        let rtxn = self.db.begin_read()?;
+        let table = rtxn.open_multimap_table(TOPIC_INDEX)?;
+        let mut keys = Vec::new();
+        let range = table.get(topic)?;
+        for entry in range {
+            keys.push(entry?.value().to_string());
+        }
+        Ok(keys)
+    }
+
+    /// List item keys indexed under `tag` in `TAG_INDEX`.
+    pub fn list_by_tag(&self, tag: &str) -> Result<Vec<String>> {
+        let rtxn = self.db.begin_read()?;
+        let table = rtxn.open_multimap_table(TAG_INDEX)?;
+        let mut keys = Vec::new();
+        let range = table.get(tag)?;
+        for entry in range {
+            keys.push(entry?.value().to_string());
+        }
+        Ok(keys)
+    }
+
+    /// List every item key present in `GLOBAL_KEYS`.
+    pub fn list_global(&self) -> Result<Vec<String>> {
+        let rtxn = self.db.begin_read()?;
+        let table = rtxn.open_table(GLOBAL_KEYS)?;
+        let mut keys = Vec::new();
+        for entry in table.iter()? {
+            let (key_guard, _val) = entry?;
+            keys.push(key_guard.value().to_string());
+        }
+        Ok(keys)
+    }
+
+    /// List item keys indexed under `topic` in `SHARED_INDEX` (items shared
+    /// with this topic).
+    pub fn list_shared_with(&self, topic: &str) -> Result<Vec<String>> {
+        let rtxn = self.db.begin_read()?;
+        let table = rtxn.open_multimap_table(SHARED_INDEX)?;
+        let mut keys = Vec::new();
+        let range = table.get(topic)?;
+        for entry in range {
+            keys.push(entry?.value().to_string());
+        }
+        Ok(keys)
+    }
+
+    /// List every item key present in the `ITEMS` table (all live items).
+    /// Used by `consolidate()` for decay scanning and duplicate detection.
+    pub fn list_all_keys(&self) -> Result<Vec<String>> {
+        #[cfg(test)]
+        self.list_all_keys_call_count.fetch_add(1, Ordering::Relaxed);
+
+        let rtxn = self.db.begin_read()?;
+        let table = rtxn.open_table(ITEMS)?;
+        let mut keys = Vec::new();
+        for entry in table.iter()? {
+            let (key_guard, _val) = entry?;
+            keys.push(key_guard.value().to_string());
+        }
+        Ok(keys)
+    }
+
+    /// Persist the raw embedding for `key` into the `VECTORS` table.
+    ///
+    /// # Encoding
+    ///
+    /// Raw little-endian `f32` bytes (`4 * embedding.len()` bytes, no
+    /// header). Chosen over `bincode` for the tightest possible fixed
+    /// encoding: decoding is a length-divisibility check plus a
+    /// `from_le_bytes` loop, with no serializer version coupling. See
+    /// [`decode_vector`] for the corruption-tolerant inverse.
+    ///
+    /// Overwrites any existing row for `key`. Called from
+    /// `AgentMemory::store_insight` right after [`store_item`][Self::store_item]
+    /// (separate transaction — redb is single-writer, and the item record is
+    /// the source of truth; a missing vector row only degrades that item to
+    /// BM25-only retrieval after a restart).
+    pub fn store_vector(&self, key: &str, embedding: &[f32]) -> Result<()> {
+        self.store_vector_bytes(key, &encode_vector(embedding))
+    }
+
+    /// Write raw `bytes` into the `VECTORS` table under `key`.
+    ///
+    /// Prefer [`store_vector`][Self::store_vector]; this raw variant exists
+    /// so tests can inject malformed rows to exercise the corrupt-row
+    /// recovery path at startup.
+    #[doc(hidden)]
+    pub fn store_vector_bytes(&self, key: &str, bytes: &[u8]) -> Result<()> {
+        let wtxn = self.db.begin_write()?;
+        {
+            let mut vectors_table = wtxn.open_table(VECTORS)?;
+            vectors_table.insert(key, bytes)?;
+        }
+        wtxn.commit()?;
+        Ok(())
+    }
+
+    /// Read the persisted embedding for `key` from the `VECTORS` table.
+    ///
+    /// Returns `Ok(None)` when the key has no row, **or** when the row is
+    /// present but undecodable (corrupt) — in the latter case a
+    /// `tracing::warn!` is emitted rather than an error, matching the
+    /// startup-rebuild contract (a bad row must never break reads).
+    pub fn stored_vector(&self, key: &str) -> Result<Option<Vec<f32>>> {
+        let rtxn = self.db.begin_read()?;
+        let table = rtxn.open_table(VECTORS)?;
+        match table.get(key)? {
+            Some(guard) => {
+                let bytes = guard.value();
+                match decode_vector(bytes) {
+                    Some(embedding) => Ok(Some(embedding)),
+                    None => {
+                        tracing::warn!(
+                            key,
+                            len = bytes.len(),
+                            "undecodable VECTORS row (length not a multiple of 4); treating as absent"
+                        );
+                        Ok(None)
+                    }
+                }
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Read every decodable `(key, embedding)` pair from the `VECTORS`
+    /// table. Corrupt rows are skipped with a `tracing::warn!` — this
+    /// method backs the startup HNSW rebuild in `AgentMemory::new`, which
+    /// must never abort because of one bad row.
+    pub fn all_vectors(&self) -> Result<Vec<(String, Vec<f32>)>> {
+        let rtxn = self.db.begin_read()?;
+        let table = rtxn.open_table(VECTORS)?;
+        let mut vectors = Vec::new();
+        for entry in table.iter()? {
+            let (key_guard, val_guard) = entry?;
+            let key = key_guard.value().to_string();
+            match decode_vector(val_guard.value()) {
+                Some(embedding) => vectors.push((key, embedding)),
+                None => {
+                    tracing::warn!(
+                        key,
+                        len = val_guard.value().len(),
+                        "skipping undecodable VECTORS row during scan"
+                    );
+                }
+            }
+        }
+        Ok(vectors)
+    }
+
+    /// List item keys in `ARCHIVE` whose `archived_at` is older than
+    /// `cutoff`. Used by `consolidate.rs` to find candidates for
+    /// [`hard_delete_item`][Self::hard_delete_item] once
+    /// `ConsolidateOptions::archive_grace_days` has elapsed.
+    pub fn list_archived_older_than(&self, cutoff: DateTime<Utc>) -> Result<Vec<String>> {
+        let rtxn = self.db.begin_read()?;
+        let table = rtxn.open_table(ARCHIVE)?;
+        let mut keys = Vec::new();
+        for entry in table.iter()? {
+            let (key_guard, val_guard) = entry?;
+            let envelope: ArchiveEnvelope = bincode::deserialize(val_guard.value())?;
+            if envelope.archived_at < cutoff {
+                keys.push(key_guard.value().to_string());
+            }
+        }
+        Ok(keys)
+    }
+
+    /// Test-only instrumentation: get the count of `list_all_keys()` calls.
+    #[cfg(test)]
+    pub fn list_all_keys_call_count(&self) -> usize {
+        self.list_all_keys_call_count.load(Ordering::Relaxed)
+    }
+
+    /// Test-only instrumentation: get the count of `get_item()` calls.
+    #[cfg(test)]
+    pub fn get_item_call_count(&self) -> usize {
+        self.get_item_call_count.load(Ordering::Relaxed)
+    }
+
+    /// Test-only instrumentation: reset all call counters.
+    #[cfg(test)]
+    pub fn reset_call_counts(&self) {
+        self.list_all_keys_call_count.store(0, Ordering::Relaxed);
+        self.get_item_call_count.store(0, Ordering::Relaxed);
+    }
+
+    /// Catalog: collect all keys accessible to a topic and fetch their items.
+    /// Items are from: TOPIC_INDEX[topic] + GLOBAL_KEYS + SHARED_INDEX[topic].
+    /// Each item is fetched from ITEMS, deduped, and sorted by importance descending.
+    #[allow(clippy::result_large_err)]
+    pub fn catalog(&self, topic: &str) -> Result<Vec<MemoryItem>> {
+        let rtxn = self.db.begin_read()?;
+
+        // Collect keys from TOPIC_INDEX
+        let mut all_keys = Vec::new();
+        let topic_table = rtxn.open_multimap_table(TOPIC_INDEX)?;
+        for entry in topic_table.get(topic)? {
+            all_keys.push(entry?.value().to_string());
+        }
+
+        // Collect keys from GLOBAL_KEYS
+        let global_table = rtxn.open_table(GLOBAL_KEYS)?;
+        for entry in global_table.iter()? {
+            let (key_guard, _) = entry?;
+            all_keys.push(key_guard.value().to_string());
+        }
+
+        // Collect keys from SHARED_INDEX
+        let shared_table = rtxn.open_multimap_table(SHARED_INDEX)?;
+        for entry in shared_table.get(topic)? {
+            all_keys.push(entry?.value().to_string());
+        }
+
+        // Dedup
+        all_keys.sort();
+        all_keys.dedup();
+
+        // Fetch all items
+        let items_table = rtxn.open_table(ITEMS)?;
+        let mut items = Vec::new();
+        for key in all_keys {
+            if let Some(guard) = items_table.get(key.as_str())?
+                && let Ok(item) = bincode::deserialize::<MemoryItem>(guard.value())
+            {
+                items.push(item);
+            }
+        }
+
+        Ok(items)
+    }
+
+    /// Upsert: insert or enrich a memory item.
+    /// If key exists: merge content (append new lines), merge tags (union),
+    /// maximize importance. If absent: insert as new.
+    /// Returns Ok((outcome: "created" or "enriched", embedding: raw bytes))
+    /// so AgentMemory can re-index after upsert.
+    pub fn upsert_insight(&self, item: &MemoryItem) -> Result<(String, Option<Vec<u8>>)> {
+        let wtxn = self.db.begin_write()?;
+        let result = {
+            let mut items_table = wtxn.open_table(ITEMS)?;
+            let mut topic_table = wtxn.open_multimap_table(TOPIC_INDEX)?;
+            let mut global_table = wtxn.open_table(GLOBAL_KEYS)?;
+            let mut shared_table = wtxn.open_multimap_table(SHARED_INDEX)?;
+            let mut tag_table = wtxn.open_multimap_table(TAG_INDEX)?;
+
+            // Check if key already exists
+            let maybe_old: Option<MemoryItem> = match items_table.get(item.key.as_str())? {
+                Some(guard) => Some(bincode::deserialize(guard.value())?),
+                None => None,
+            };
+
+            match maybe_old {
+                None => {
+                    // New item: insert normally
+                    let bytes = bincode::serialize(item)?;
+                    items_table.insert(item.key.as_str(), bytes.as_slice())?;
+
+                    // Index by provenance topic
+                    topic_table.insert(item.metadata.topic.as_str(), item.key.as_str())?;
+
+                    // Index by scope
+                    match &item.metadata.scope {
+                        MemoryScope::Topic(t) if t != &item.metadata.topic => {
+                            topic_table.insert(t.as_str(), item.key.as_str())?;
+                        }
+                        MemoryScope::Topic(_) => {}
+                        MemoryScope::Global => {
+                            global_table.insert(item.key.as_str(), ())?;
+                        }
+                        MemoryScope::Shared(topics) => {
+                            for t in topics {
+                                shared_table.insert(t.as_str(), item.key.as_str())?;
+                            }
+                        }
+                    }
+
+                    // Index every tag
+                    for tag in &item.metadata.tags {
+                        tag_table.insert(tag.as_str(), item.key.as_str())?;
+                    }
+
+                    Ok("created".to_string())
+                }
+                Some(old) => {
+                    // Enriched: merge and re-insert
+                    // (AgentMemory handles embedding; we just update metadata)
+                    let merged_importance = old.metadata.importance.max(item.metadata.importance);
+
+                    // Remove old index entries
+                    remove_item_index_entries(
+                        &old,
+                        &mut topic_table,
+                        &mut global_table,
+                        &mut shared_table,
+                        &mut tag_table,
+                    )?;
+
+                    // Build merged metadata with updated tags
+                    let mut merged_tags = old.metadata.tags.clone();
+                    for tag in &item.metadata.tags {
+                        if !merged_tags.contains(tag) {
+                            merged_tags.push(tag.clone());
+                        }
+                    }
+
+                    // Merged metadata keeps the old scope (upsert does not change scope)
+                    let merged_metadata = Metadata {
+                        topic: old.metadata.topic,
+                        related_topics: old.metadata.related_topics,
+                        tags: merged_tags,
+                        scope: old.metadata.scope,
+                        timestamp: Utc::now(),
+                        importance: merged_importance,
+                    };
+
+                    // Re-insert with merged content and metadata
+                    let merged_item = MemoryItem {
+                        key: item.key.clone(),
+                        content: item.content.clone(),
+                        metadata: merged_metadata,
+                    };
+                    let bytes = bincode::serialize(&merged_item)?;
+                    items_table.insert(item.key.as_str(), bytes.as_slice())?;
+
+                    // Re-index by provenance topic
+                    topic_table.insert(merged_item.metadata.topic.as_str(), merged_item.key.as_str())?;
+
+                    // Re-index by scope
+                    match &merged_item.metadata.scope {
+                        MemoryScope::Topic(t) if t != &merged_item.metadata.topic => {
+                            topic_table.insert(t.as_str(), merged_item.key.as_str())?;
+                        }
+                        MemoryScope::Topic(_) => {}
+                        MemoryScope::Global => {
+                            global_table.insert(merged_item.key.as_str(), ())?;
+                        }
+                        MemoryScope::Shared(topics) => {
+                            for t in topics {
+                                shared_table.insert(t.as_str(), merged_item.key.as_str())?;
+                            }
+                        }
+                    }
+
+                    // Re-index every merged tag
+                    for tag in &merged_item.metadata.tags {
+                        tag_table.insert(tag.as_str(), merged_item.key.as_str())?;
+                    }
+
+                    Ok("enriched".to_string())
+                }
+            }
+        };
+        wtxn.commit()?;
+        result.map(|outcome| (outcome, None))
+    }
+}
+
+/// Encode an embedding as raw little-endian `f32` bytes (the `VECTORS`
+/// table value format — see [`RedbStore::store_vector`]).
+fn encode_vector(embedding: &[f32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(embedding.len() * 4);
+    for value in embedding {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+/// Decode raw little-endian `f32` bytes back into an embedding.
+///
+/// Returns `None` when `bytes.len()` is not a multiple of 4 — the only
+/// structural corruption this fixed encoding can detect. Dimension
+/// validation against `MemoryConfig::embedding_dim` happens at the
+/// `AgentMemory::new` rebuild site, which knows the expected dimension.
+fn decode_vector(bytes: &[u8]) -> Option<Vec<f32>> {
+    if bytes.len() % 4 != 0 {
+        return None;
+    }
+    let mut embedding = Vec::with_capacity(bytes.len() / 4);
+    for chunk in bytes.chunks_exact(4) {
+        // chunks_exact(4) guarantees the try_into cannot fail.
+        embedding.push(f32::from_le_bytes(chunk.try_into().ok()?));
+    }
+    Some(embedding)
+}
+
+/// Remove all index entries that belong to `item` from the provided open
+/// table handles. Called from both `store_item` (before re-inserting) and
+/// `archive_item`.
+fn remove_item_index_entries(
+    item: &MemoryItem,
+    topic_table: &mut redb::MultimapTable<'_, &str, &str>,
+    global_table: &mut redb::Table<'_, &str, ()>,
+    shared_table: &mut redb::MultimapTable<'_, &str, &str>,
+    tag_table: &mut redb::MultimapTable<'_, &str, &str>,
+) -> Result<()> {
+    // Remove provenance-topic index entry.
+    topic_table.remove(item.metadata.topic.as_str(), item.key.as_str())?;
+
+    // Remove scope-specific index entries.
+    match &item.metadata.scope {
+        MemoryScope::Topic(t) if t != &item.metadata.topic => {
+            topic_table.remove(t.as_str(), item.key.as_str())?;
+        }
+        MemoryScope::Topic(_) => {}
+        MemoryScope::Global => {
+            global_table.remove(item.key.as_str())?;
+        }
+        MemoryScope::Shared(topics) => {
+            for t in topics {
+                shared_table.remove(t.as_str(), item.key.as_str())?;
+            }
+        }
+    }
+
+    // Remove tag index entries.
+    for tag in &item.metadata.tags {
+        tag_table.remove(tag.as_str(), item.key.as_str())?;
+    }
+
+    Ok(())
+}
