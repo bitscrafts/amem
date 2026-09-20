@@ -1,0 +1,241 @@
+# Using amem — install and operation
+
+**Audience**: whoever installs, runs, or calls `amem`.
+**Companion**: `single-process-deploy-caveats.md` (K1–K12) is the *why*; this
+file is the *how*. `SINGLE-PROCESS-TOPOLOGY.md` has the before/after picture.
+
+---
+
+## 1. What you are installing
+
+One process that serves two surfaces over **one** store:
+
+```
+:7420   /v1/*   REST      (curl, hooks, scripts)
+        /mcp    MCP       (rmcp 2.2.0, stateless Streamable HTTP)
+        store: AGENT_MEMORY_DATA_DIR   (one redb + tantivy index + concept graph)
+```
+
+There is **no second port**. Older material that says `:7421/mcp` is stale —
+the MCP surface moved to `:7420/mcp`.
+
+## 2. Install
+
+```bash
+# on the host, with the built binary already copied there
+./deploy/install.sh --binary /path/to/amem
+```
+
+The script: stops the retired two-service pair, moves their unit files aside
+(never deletes), installs the binary to `~/.local/bin/amem`, installs the unit
+to `~/.local/share/systemd/user/amem.service`, enables it, starts it, then
+prints the health body.
+
+Flags: `--no-start` (install only), `--rollback` (restore the retired pair),
+`--help`.
+
+**Preflight the script checks for you:** `Linger=yes` (without it the service
+will not start at boot until you log in) and whether `:7420` is already bound.
+
+### Manual install (if you are not using the script)
+
+```bash
+install -m 0755 amem ~/.local/bin/amem
+install -m 0644 deploy/systemd/amem.service ~/.local/share/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now amem.service
+```
+
+### Why the unit lives in `~/.local/share/systemd/user`
+
+Not the conventional `~/.config/systemd/user`. That path sits **below** the
+quadlet generator in systemd's search order, so a unit here cannot silently
+shadow a container unit — the cutover stays explicit. See caveat C12.
+
+## 3. Configuration
+
+Every option has an `AGENT_MEMORY_*` environment variable; the unit sets these:
+
+| Variable | Meaning | Deployed value |
+|---|---|---|
+| `AGENT_MEMORY_BIND_ADDR` | listen address | `0.0.0.0` |
+| `AGENT_MEMORY_BIND_PORT` | listen port | `7420` |
+| `AGENT_MEMORY_DATA_DIR` | **the store** | `~/.local/share/amem/data/rest` |
+| `FASTEMBED_CACHE_DIR` | ONNX model cache | `~/.local/share/amem/data/models` |
+| `AGENT_MEMORY_BEARER_TOKEN` | optional auth | unset (no auth on `:7420`) |
+
+```bash
+amem --help          # full list, with defaults
+amem --version       # which build is installed
+```
+
+## 4. THE THING THAT WILL BITE YOU: a relative `--data-dir`
+
+`--data-dir` defaults to **`./data`** — *relative*. Run the binary by hand from
+an arbitrary directory and it will create, and happily serve, an **empty store
+there**, reporting `{"status":"ok"}` the whole time. Measured:
+
+```
+$ cd /tmp/somewhere && amem --bind-port 7455
+$ ls                       → data/          (created here, empty)
+$ curl .../v1/health       → status ok, store.empty true, live_items 0
+```
+
+Two guards now exist, and you should use both:
+
+1. **A startup warning** when the path is relative — it names the resolved
+   location and says the store may be empty.
+2. **`store.data_dir` in the health body** — the authoritative answer to "which
+   store is this?"
+
+**Rule: always pass an absolute `--data-dir` when running by hand.** The systemd
+unit always does.
+
+## 5. Verify — assert identity, never just "it replied"
+
+Liveness alone was insufficient: a service on a *wrong, empty* store answers
+`{"status":"ok"}` exactly like a correct one. So:
+
+```bash
+curl -s http://127.0.0.1:7420/v1/health | python3 -m json.tool
+```
+
+```json
+{
+  "status": "ok",
+  "service": "amem",
+  "mounts": { "rest": "/v1/*", "mcp": "/mcp" },
+  "store": {
+    "available": true,
+    "data_dir": "/home/mvcorrea/.local/share/amem/data/rest",
+    "db_file": ".../agent-memory.redb",
+    "empty": false,
+    "live_items": 934
+  }
+}
+```
+
+**Compare `store.data_dir` against what you expected.** If it differs, you are
+on the wrong store and nothing else in the output will tell you.
+
+If the store cannot be queried, `store.available` is `false` with an `error` and
+a `remedy` — reported **as data**, because `/v1/health` is contractually unable
+to fail due to storage.
+
+### `live_items` is not the catalog count
+
+`store.live_items` is the store's live row count. A **topic catalog** is
+*topic-visible* (topic-scoped + global + shared), so global entries appear under
+every topic: summing the topic catalogs gives a larger number than `live_items`
+(measured: 2771 vs 934). Both are correct — different measures. See caveat K1b.
+
+## 6. Calling it
+
+### REST
+
+```bash
+BASE=http://10.10.10.217:7420
+
+# store (topic in the path; scope is an OBJECT, not a bare string)
+curl -s -X POST "$BASE/v1/memory/workspace/insights" \
+  -H 'Content-Type: application/json' \
+  -d '{"key":"topic/kind/slug","content":"...","tags":["a"],
+       "related_topics":[],"scope":{"type":"global"},"importance":0.6}'
+
+# search (query errors are HTTP 500; a real outage is no response at all)
+curl -s "$BASE/v1/memory/workspace/search" --get \
+  --data-urlencode 'q=some words' --data-urlencode 'k=5'
+
+# catalog (compact orientation: key, title, type, tags, importance)
+curl -s "$BASE/v1/memory/workspace/catalog"
+
+# read / delete one item (key may contain slashes)
+curl -s "$BASE/v1/memory/workspace/items/topic/kind/slug"
+curl -s -X DELETE "$BASE/v1/memory/workspace/items/topic/kind/slug"
+
+# by tag
+curl -s "$BASE/v1/memory/workspace/tag/deploy"
+
+# consolidation (the only trigger — no scheduler)
+curl -s -X POST "$BASE/v1/memory/consolidate" -H 'Content-Type: application/json' \
+  -d '{"rescore_importance":true}'
+```
+
+**Pitfalls**: `scope` takes an object, e.g. `{"type":"global"}` — a bare string
+is rejected. HTTP **500** means the query was rejected (punctuation is FTS
+syntax), while **no response at all** is a real outage; do not conflate them.
+
+### MCP
+
+Same host, path `/mcp`. Seven tools: `store_insight`, `search_memory`,
+`retrieve_by_tag`, `catalog_memory`, `upsert_insight`, `consolidate_memory`,
+`health_check`.
+
+```bash
+curl -s -X POST "$BASE/mcp" \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call",
+       "params":{"name":"catalog_memory","arguments":{"topic":"workspace"}}}'
+```
+
+`consolidate_memory` now accepts the **same option set as REST** — including
+`rescore_importance` — and both surfaces convert through one shared mapping, so
+they cannot drift apart.
+
+## 7. Operate
+
+```bash
+systemctl --user status  amem.service
+systemctl --user restart amem.service
+journalctl --user -u amem --since "-10 min"      # logs go to the JOURNAL, not a file
+```
+
+Expect one startup line, and it must appear **with no logger env set** (that was
+a real defect — the line existed but was filtered out):
+
+```
+INFO agent_memory_server::logging: amem listening (one listener: REST /v1/* + MCP /mcp
+     over one store) at <store> (N live items) addr=0.0.0.0:7420 ...
+```
+
+The default filter is **scoped to our crates** so that line is not buried: a
+default run emits 1 line, 0 from dependencies. Set `RUST_LOG=info` for the
+full firehose (dependency internals included).
+
+### Boot-start
+
+Requires `Linger=yes` **and** `enable`. Verify by test, not inspection:
+
+```bash
+systemctl --user stop amem.service
+systemctl --user start default.target    # exactly what a lingering manager does at boot
+systemctl --user is-active amem.service  # expect: active
+```
+
+## 8. Uninstall / rollback
+
+```bash
+./deploy/install.sh --rollback     # restores the retired two-service pair
+```
+
+Nothing was deleted, so rollback is a move-back. The retired units are at
+`~/.local/share/systemd/user.retired/`; the retired store
+(`~/.local/share/amem/data/mcp/`) and the frozen pre-move replica
+(`~/podman/.../agent-memory/data`) are deliberately left on disk. Removing those
+is a knowledge-preservation-gated decision, not an uninstall step.
+
+## 9. Caveats that are easy to miss
+
+- **One-writer store.** redb takes an exclusive lock: a second process on the
+  same directory fails to open it. Correct, loud, not a bug to retry.
+- **`agent-memory-server` / `agent-memory-mcp` binaries still exist** in
+  `~/.local/bin` for rollback. Running `agent-memory-server` by mistake starts
+  the *old* two-store-era binary; it fails to bind `:7420` (loudly) because
+  `amem` holds it.
+- **No auth on `:7420`** (no bearer token configured). Treat the port as trusted
+  network only.
+- **The consolidation pass is manual**: the only trigger is the REST/MCP call.
+  The nightly cron on lnx POSTs `-d "{}"`, so `rescore_importance` stays `false`
+  — the re-scoring pass is deployed but **dormant** until the cron opts in.
+- **Log growth**: the cron appends a ~47 MB log per run into the data directory.

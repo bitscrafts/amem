@@ -1,192 +1,86 @@
 # agent-memory-mcp
 
-MCP server exposing `agent-memory-core`'s persistent memory operations as
-Model Context Protocol (MCP) tools. Designed for concurrent multi-agent
-access — uses the rmcp Streamable HTTP transport (not stdio), so multiple
-agents can call it simultaneously over a single persistent endpoint.
+The **MCP tool surface** for agent-memory — as a **library**, not a service.
 
-## Architecture
+> **This crate no longer ships a binary (spec-01 Phase 2, 2026-09-20).** It used
+> to be a standalone MCP server on port **7421** with its own `redb` store. That
+> is retired: the MCP router is now mounted into `agent-memory-server` at `/mcp`
+> and served by the **one** process on **7420**, over the **same** store as the
+> REST routes. The old separate server read an empty store, so MCP clients saw
+> none of the real knowledge — see
+> [`../docs/ops/RETIRED-two-process-topology.md`](../docs/ops/RETIRED-two-process-topology.md).
 
+## What it provides
+
+A single construction seam:
+
+```rust
+agent_memory_mcp::build_router(
+    memory: Arc<dyn MemoryService>,
+    bearer_token: Option<String>,
+) -> axum::Router        // nests the rmcp StreamableHttpService at /mcp
 ```
-MCP clients (LLM agents)
-       |
-       | HTTP (MCP Streamable HTTP transport)
-       v
-agent-memory-mcp  (this crate, port 7421)
-       |
-       | Rust API (in-process)
-       v
-agent-memory-core (storage + vector + BM25 + graph)
-```
 
-This crate is a thin shell. No algorithmic logic lives here — all storage,
-embedding, retrieval, and consolidation logic lives in `agent-memory-core`.
-See [PLAN.md](../PLAN.md) and [ARCHITECTURE.md](../ARCHITECTURE.md) for
-the full system architecture.
+`agent-memory-server` merges that router into its own **over the same
+`Arc<dyn MemoryService>`**, which is what makes a second store unrepresentable.
 
-## Transport
+## Tools
 
-**rmcp Streamable HTTP** — the MCP 2025-06-18 Streamable HTTP transport,
-served at `/mcp`. This transport supports:
+Seven tools, delegating to `agent-memory-core`:
 
-- Multiple concurrent sessions (one per `initialize` client).
-- Standard HTTP/1.1 and HTTP/2 with SSE for server-push.
-- Stateful session management via `Mcp-Session-Id` headers.
-
-Port: **7421** (default). Configure via `AGENT_MEMORY_MCP_BIND_PORT`.
-
-The companion REST server (`agent-memory-server`) runs on port **7420**.
-**Each service must use its own `AGENT_MEMORY_DATA_DIR`** — `redb` allows only
-one writer process per database file. When deploying both services, point them
-to separate subdirectories (e.g. `/data/rest` and `/data/mcp`).
-
-## MCP Tools
-
-| Tool | Description |
+| Tool | Purpose |
 |---|---|
-| `store_insight` | Persist a new memory item (key, content, topic, tags, scope, importance). Embeds content and indexes for BM25 + vector + graph retrieval. |
-| `search_memory` | Hybrid RRF semantic+BM25 search scoped to a topic. Returns scored results in descending relevance order. |
-| `retrieve_by_tag` | List memory items carrying a specific tag, most-recent first. |
-| `consolidate_memory` | Run a decay/merge/eviction consolidation pass over all stored items. Returns a `ConsolidationReport`. |
-| `health_check` | Liveness probe. Returns `{"status":"ok","timestamp":"..."}`. Never requires auth, never touches storage. |
+| `store_insight` | Persist a memory item (key, content, tags, scope, importance, insight_type) |
+| `search_memory` | Hybrid RRF semantic + BM25 search, scoped to a topic, optional type filter |
+| `retrieve_by_tag` | List items carrying a tag, most-recent first |
+| `catalog_memory` | Compact catalog for a topic (key, title, type, tags, importance) |
+| `upsert_insight` | Insert, or enrich an existing key (merge content/tags) |
+| `consolidate_memory` | Run one decay/merge/eviction pass |
+| `health_check` | Liveness probe |
 
-### Tool schemas
+## Endpoint
 
-Input schemas are derived from Rust structs via `schemars::JsonSchema`.
-See `src/tools.rs` for the full field descriptions.
-
-**`store_insight`** input:
-```json
-{
-  "key":        "my-insight-key",
-  "content":    "Process pooling gives 10x speedup.",
-  "topic":      "orki-orchestration",
-  "tags":       ["performance", "process-pooling"],
-  "scope":      "topic",
-  "importance": 0.8
-}
-```
-
-**`search_memory`** input:
-```json
-{
-  "query": "process pooling speedup",
-  "topic": "orki-orchestration",
-  "k":     10
-}
-```
-
-**`retrieve_by_tag`** input:
-```json
-{
-  "tag":   "performance",
-  "limit": 20
-}
-```
-
-**`consolidate_memory`** input (all fields optional, default values shown):
-```json
-{
-  "half_life_days":             29.5,
-  "decay_floor":                0.05,
-  "archive_grace_days":         14.0,
-  "merge_similarity_threshold": 0.95,
-  "recalibrate_quantizer":      false
-}
-```
-
-**`health_check`** input: `{}` (empty — no arguments).
-
-## Authentication
-
-Optional bearer token. Set `AGENT_MEMORY_BEARER_TOKEN` to enable. When set,
-every tool call except `health_check` must include a matching
-`Authorization: Bearer <token>` HTTP header.
-
-**Implementation note**: bearer auth is checked inside each tool handler via
-`rmcp::model::Extensions` (the always-succeeds MCP context extractor). In real
-HTTP transport, `exts.get::<axum::http::request::Parts>()` returns the HTTP
-request parts, from which the `Authorization` header is extracted. In direct
-test calls (no HTTP context), the extractor returns `None` and requests are
-rejected if a token is configured — which is the intended test behaviour for
-`test_bearer_token_rejects_unauthorized`.
-
-## Configuration
-
-| Environment variable | CLI flag | Default | Description |
-|---|---|---|---|
-| `AGENT_MEMORY_MCP_BIND_ADDR` | `--bind-addr` | `0.0.0.0` | Listen address |
-| `AGENT_MEMORY_MCP_BIND_PORT` | `--bind-port` | `7421` | Listen port |
-| `AGENT_MEMORY_BEARER_TOKEN` | `--bearer-token` | _(none)_ | Auth token |
-| `AGENT_MEMORY_DATA_DIR` | `--data-dir` | `./data` | Persistent storage directory |
-
-## Build and Run
+**`http://<host>:7420/mcp`** — the same port as the REST API.
 
 ```bash
-# From the agent-memory workspace root
-cd crates/agent-memory
-
-# Check compilation (fast)
-cargo check -p agent-memory-mcp
-
-# Build the binary (slow on this machine — see CLAUDE.md)
-cargo build -p agent-memory-mcp
-
-# Run with defaults (port 7421, no auth, ./data storage)
-cargo run -p agent-memory-mcp
-
-# Run with custom config
-AGENT_MEMORY_MCP_BIND_PORT=7421 \
-AGENT_MEMORY_BEARER_TOKEN=secret \
-AGENT_MEMORY_DATA_DIR=/var/lib/agent-memory \
-cargo run -p agent-memory-mcp
+curl -s -X POST http://10.10.10.217:7420/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call",
+       "params":{"name":"catalog_memory","arguments":{"topic":"workspace"}}}'
 ```
 
-## Connecting an MCP Client
+There is **no** `:7421` and no `AGENT_MEMORY_MCP_BIND_PORT` any more. The transport
+is the server's single listener; the bind address and port are configured
+**once**, on the server (`AGENT_MEMORY_BIND_ADDR` / `AGENT_MEMORY_BIND_PORT`).
 
-The server listens at `http://<host>:7421/mcp`.
+## Option parity with REST
 
-Example: Claude Desktop `claude_desktop_config.json`:
-```json
-{
-  "mcpServers": {
-    "agent-memory": {
-      "url": "http://localhost:7421/mcp",
-      "transport": "streamable-http"
-    }
-  }
-}
-```
+`consolidate_memory` accepts the **same option set as the REST endpoint**,
+including `rescore_importance`, `cosine_merge_threshold`, `cosine_llm_threshold`,
+`disable_llm`, and a per-request `llm_config`. Both surfaces convert to
+`ConsolidateOptions` through **one shared mapping**
+(`ConsolidateMemoryInput::into_core_options`), built as an exhaustive struct
+literal — so adding a field to the core options type stops the workspace
+compiling until it is accepted on both surfaces at once.
 
-Example: rmcp Rust client:
-```rust
-use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+Previously the tool silently accepted **five fewer** options than REST (it had no
+`deny_unknown_fields`, so an unknown option was dropped without error) — the two
+surfaces could disagree with no signal. That is why parity is now enforced by
+construction rather than by keeping two lists in step.
 
-let config = StreamableHttpClientTransportConfig {
-    uri: "http://localhost:7421/mcp".parse().unwrap(),
-    ..Default::default()
-};
-```
+The `llm`-gated fields are carried by enabling the crate's `llm` feature (a
+forward to `agent-memory-core/llm`), not by dropping them from the schema.
 
 ## Testing
 
-```bash
-# Run only MCP tests
-cargo test -p agent-memory-mcp
+- `tests/mcp_smoke.rs` — drives the tool handlers directly against a
+  `MockEmbedder`-backed `AgentMemory`, and drives the stateless Streamable HTTP
+  contract in-process via `tower::ServiceExt::oneshot` (no socket).
+- `tests/consolidate_parity.rs` — asserts the MCP surface's option set matches
+  REST's.
 
-# Run the full workspace suite
-cd crates/agent-memory && cargo test --workspace
-```
+## Install / operate
 
-Three integration tests in `tests/mcp_smoke.rs`:
-- `test_health_check_tool` — liveness, no auth, status ok
-- `test_store_and_search_roundtrip` — store an insight, search retrieves it
-- `test_bearer_token_rejects_unauthorized` — tool calls rejected when token set; health always passes
-
-## Status
-
-All five tool handlers are implemented and tested. `cargo test --workspace` passes
-35 tests (1 ignored — fastembed real-model test).
-
-Both REST and MCP services are deployed on lnx via `podman-compose` and verified
-healthy. See [PLAN.md](../PLAN.md) for the full implementation and deployment log.
+See [`../docs/ops/USING-AMEM.md`](../docs/ops/USING-AMEM.md) and
+[`../docs/ops/single-process-deploy-caveats.md`](../docs/ops/single-process-deploy-caveats.md).

@@ -7,28 +7,33 @@ first for the "what and why", this file for the "how it fits together".
 
 ## 1. Crate / process topology
 
-Three crates, one standalone Cargo workspace, two deployable binaries. Both
-binaries link the same core library and share nothing else at runtime except
-the on-disk `redb` database + `tantivy` index + `concept-graph.json` under a
-shared `data/` volume.
+> **UPDATED 2026-09-20 (spec-01 Phase 2).** This section previously described
+> **two deployable binaries on two ports**. That is no longer the topology: the
+> MCP surface is now mounted onto the REST server's router and served by **one
+> process on one port over one store**. The old arrangement is preserved below
+> only as history, because the reason it was wrong is instructive — see
+> `docs/ops/SINGLE-PROCESS-TOPOLOGY.md`.
+
+Three crates, one standalone Cargo workspace, **one deployable binary**.
 
 ```mermaid
 graph TB
-    subgraph "crates/agent-memory (standalone Cargo workspace)"
+    subgraph "agent-memory (standalone Cargo workspace)"
         CORE["agent-memory-core<br/>(library)"]
-        SRV["agent-memory-server<br/>(bin, axum REST)"]
-        MCP["agent-memory-mcp<br/>(bin, rmcp Streamable HTTP)"]
+        SRV["agent-memory-server<br/>(bin `amem`, axum + rmcp)"]
+        MCP["agent-memory-mcp<br/>(library only — no bin)"]
         SRV -->|depends on| CORE
         MCP -->|depends on| CORE
+        SRV -->|mounts its router| MCP
     end
 
     CLIENT_HTTP["curl / other Rust services<br/>(reqwest, or agent-memory-core's<br/>client.rs feature)"]
-    CLIENT_MCP["LLM agents<br/>(Claude Code, other MCP clients)"]
+    CLIENT_MCP["LLM agents<br/>(MCP clients)"]
 
     CLIENT_HTTP -->|"HTTP :7420 /v1/*"| SRV
-    CLIENT_MCP -->|"MCP Streamable HTTP :7421"| MCP
+    CLIENT_MCP -->|"MCP Streamable HTTP :7420/mcp"| SRV
 
-    subgraph "Shared on-disk state (./data volume)"
+    subgraph "Shared on-disk state (ONE data dir)"
         REDB[("redb database<br/>ITEMS/VECTORS/ARCHIVE/*_INDEX/META")]
         TANTIVY[("tantivy index<br/>BM25 full-text")]
         GRAPH[("concept-graph.json<br/>petgraph co-occurrence graph")]
@@ -39,12 +44,25 @@ graph TB
     CORE --> GRAPH
 ```
 
-`agent-memory-server` and `agent-memory-mcp` have **zero coupling** to each
-other — each is a thin transport-specific shell around `AgentMemory`
-(`agent-memory-core::memory::AgentMemory`). Either binary can run standalone;
-running both against the same `data/` directory is supported because every
-mutating operation on `RedbStore` is a single atomic `redb::WriteTransaction`
-(see §4).
+`agent-memory-mcp` is a **library** exposing `build_router(memory, bearer_token)`
+— the single construction seam for the MCP tool surface. `agent-memory-server`
+merges that router into its own over the **same** `Arc<dyn MemoryService>`, so:
+
+- both surfaces share exactly one store, and **no configuration can point them at
+  different ones** (the former env-var-selected proxy/local mode fork was deleted
+  along with the standalone binary);
+- the `:7421` port no longer exists.
+
+**The old topology and why it failed.** Two processes, two ports, and an
+environment variable choosing the MCP server's backing store:
+`AGENT_MEMORY_REST_URL` set meant "forward calls to REST"; unset meant "open my
+own `redb`". The deployed unit did not set it, so the MCP service ran against a
+**private, empty** store — an MCP client read zero of the real knowledge and its
+writes were invisible to every other consumer. Running both against the same
+`data/` directory was never actually supported either: `redb` takes an exclusive
+lock, so the second process fails to open it. Two stores was therefore the *only*
+possible outcome of that design, not a misconfiguration of it.
+
 
 ## 2. `agent-memory-core` internal module graph
 
@@ -293,33 +311,48 @@ erDiagram
 
 ## 8. Deployment topology (lnx)
 
+> **UPDATED 2026-09-20.** This section previously described **two podman
+> containers on ports 7420 and 7421, sharing a bind-mounted `./data`**. That is
+> no longer the deployment, and the "shared data volume" claim was never
+> achievable anyway — see below. History: `docs/ops/RETIRED-two-process-topology.md`.
+
 ```mermaid
 graph TB
-    subgraph Mac["Mac (development)"]
-        DEVCODE["crates/agent-memory source"]
+    subgraph DEV["dev container (build host)"]
+        DEVCODE["agent-memory source"]
+        BUILD["cargo build --release -> `amem`"]
+        DEVCODE --> BUILD
     end
 
-    DEVCODE -->|"sync-to-remote.sh agent-memory<br/>(existing script, unmodified)"| LNX
+    BUILD -->|"copy the binary"| LNX
 
-    subgraph LNX["lnx (podman host)"]
-        subgraph COMPOSE["podman-compose"]
-            REST_C["agent-memory-rest<br/>container, port 7420"]
-            MCP_C["agent-memory-mcp<br/>container, port 7421"]
-        end
-        DATA[("./data volume<br/>(shared, bind-mounted)")]
-        REST_C --> DATA
-        MCP_C --> DATA
+    subgraph LNX["lnx (native, no container)"]
+        UNIT["systemd user unit<br/>amem.service<br/>(enable + Linger=yes)"]
+        PROC["ONE process `amem`<br/>:7420"]
+        UNIT --> PROC
+        DATA[("~/.local/share/amem/data/rest<br/>(the ONE store)")]
+        PROC --> DATA
     end
 
-    MAC_CLIENT["Mac: curl / MCP inspector"] -->|"tailnet :7420"| REST_C
-    MAC_CLIENT -->|"tailnet :7421"| MCP_C
+    CLIENT["curl / MCP clients<br/>(pi, Hermes hooks, Claude)"] -->|"tailnet :7420<br/>/v1/* and /mcp"| PROC
 ```
 
-Both containers build from the same `Containerfile` (`cargo build --release
---workspace` once, per Build Discipline in `CLAUDE.md`) and are started via
-`docker-compose.yml` as two services sharing one `./data` bind mount, exactly
-mirroring the `crates/research-analyzer` deployment pattern already proven
-on lnx.
+Notes:
+
+- **Build in the dev container, run natively on lnx.** The build host supplies
+  the Rust toolchain; lnx has none. The binary needs at most `GLIBC_2.34` and
+  lnx provides 2.42.
+- **Install**: `deploy/install.sh` (see `docs/ops/USING-AMEM.md`).
+- **One process, one port, one store.** `/v1/*` and `/mcp` are served by the same
+  listener over the same `Arc<dyn MemoryService>`. `:7421` no longer exists.
+- **The containers are retired** (definitions moved to
+  `~/.config/containers/systemd.retired/`, never deleted).
+- **The old "shared `./data` bind mount" was fiction.** Two processes cannot
+  share a `redb` store: it takes an exclusive lock, so the second open fails.
+  Two separate stores was the only reachable outcome of that topology — which is
+  exactly the defect Phase 2 removed. The lesson is in
+  `RETIRED-two-process-topology.md` §Lessons.
+
 
 ## 9. Why these seams, specifically
 
@@ -327,5 +360,5 @@ on lnx.
 |---|---|
 | `VectorBackend` | Only component with a plausible future "outgrow embedded, move to a service" story (Qdrant). Everything else (redb, tantivy, petgraph) has no remote-service equivalent worth abstracting for. |
 | `Embedder` | Tests must never require a network call or ONNX model download; `MockEmbedder` makes that free. Production wants real embeddings; feature-gating `FastEmbedEmbedder` keeps the mandatory dependency surface small. |
-| `agent-memory-server` / `agent-memory-mcp` independence | Two very different consumer shapes (human/curl vs LLM tool-calling) with different lifecycles (REST route additions vs MCP tool descriptions). Coupling them would force every REST change to consider MCP tool schema implications and vice versa. |
+| `agent-memory-server` / `agent-memory-mcp` **as crates** (not processes) | Two very different consumer shapes (human/curl vs LLM tool-calling) with different concerns (REST route additions vs MCP tool descriptions). Keeping them as separate *crates* means a REST change does not have to reason about MCP tool schemas. **Updated 2026-09-20:** that separation is now a *source* boundary only — the MCP router is mounted into the server's router and served by one process over one store (Phase 2). The earlier reading of this row justified two *processes*, which produced the two-store defect; see `docs/ops/RETIRED-two-process-topology.md`. |
 | Archive-before-hard-delete | Consolidation is inherently a lossy, heuristic process (similarity thresholds, decay curves). A grace period makes bad consolidation decisions recoverable instead of catastrophic. |

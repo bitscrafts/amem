@@ -41,6 +41,30 @@ async fn main() -> anyhow::Result<()> {
     let addr = format!("{}:{}", config.bind_addr, config.bind_port);
     logging::log_identity(&addr, &store_stats);
 
+    // Install-time / use-time hazard (spec-01 Phase 2 install caveats): the
+    // `--data-dir` default is RELATIVE ("./data"). Running this binary by hand
+    // from an arbitrary directory therefore creates and serves an EMPTY store
+    // *there*, and it looks completely healthy — the same failure shape as the
+    // two-store defect this phase removed. The reported `store.data_dir` makes
+    // it visible, but only to someone who looks. Say it out loud instead.
+    //
+    // Warn (never refuse): a relative path is legitimate for a throwaway
+    // development run, and the systemd unit always sets an absolute one.
+    if !config.data_dir.is_absolute() {
+        tracing::warn!(
+            data_dir = %config.data_dir.display(),
+            resolved = %store_stats
+                .as_ref()
+                .ok()
+                .and_then(|s| s.data_dir.clone())
+                .unwrap_or_else(|| "<unresolved>".to_string()),
+            "AGENT_MEMORY_DATA_DIR is RELATIVE — this store is at a location that \
+             depends on the current directory. If you expected the production store, \
+             you are serving an EMPTY one and this service will look healthy. Pass an \
+             absolute path."
+        );
+    }
+
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     axum::serve(listener, router).await?;
 

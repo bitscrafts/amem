@@ -1,5 +1,5 @@
-//! CLI/environment configuration for the `agent-memory-server` binary,
-//! parsed via `clap::Parser`.
+//! CLI/environment configuration for the `amem` binary, parsed via
+//! `clap::Parser`.
 //!
 //! Every field can also be set via the corresponding environment variable
 //! (`clap`'s `env` feature, already enabled on the workspace `clap`
@@ -12,15 +12,27 @@ use std::path::PathBuf;
 
 use clap::Parser;
 
-/// Runtime configuration for the `agent-memory-server` binary.
+/// Runtime configuration for the `amem` binary.
 ///
 /// Constructed in `main.rs` via [`ServerConfig::parse`] (or
 /// [`ServerConfig::parse_from`] in tests that need to override
 /// environment/argv).
 #[derive(Debug, Clone, Parser)]
 #[command(
-    name = "agent-memory-server",
-    about = "REST API (axum) for agent-memory-core, bound 0.0.0.0, optional bearer-token auth."
+    name = "amem",
+    version,
+    about = "amem — agent memory: one process serving REST (/v1/*) and MCP (/mcp) over one store.",
+    long_about = "amem — agent memory.\n\n\
+        ONE process serving BOTH the REST routes (/v1/*) and the MCP tool surface\n\
+        (/mcp) over ONE store. There is no second listener and no way to point the\n\
+        MCP surface at a different store.\n\n\
+        Configuration is taken from flags or the matching AGENT_MEMORY_* environment\n\
+        variables (the variables are what the systemd unit sets).\n\n\
+        NOTE ON --data-dir: the default is RELATIVE (\"./data\"), so running this\n\
+        binary by hand from an arbitrary directory silently creates and serves an\n\
+        EMPTY store there. That looks healthy. Always pass an absolute --data-dir\n\
+        (or AGENT_MEMORY_DATA_DIR) when running by hand; GET /v1/health reports the\n\
+        store actually in use under `store.data_dir`."
 )]
 pub struct ServerConfig {
     /// Address the HTTP listener binds to. Reachable from both the Mac
