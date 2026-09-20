@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# amem nightly consolidation — bounded logs, opt-in re-scoring.
+#
+# WHY THIS EXISTS
+# ---------------
+# The original crontab line was a bare curl whose whole response body was
+# appended to a log with no rotation:
+#
+#   curl ... -d "{}" >> <data-dir>/consolidation.log 2>&1
+#
+# Two defects, both found 2026-09-20:
+#
+#   1. UNBOUNDED GROWTH. The response is a single JSON object that was
+#      measured at 47.5 MB per run (it embeds every conflict plan and every
+#      read-only lint issue). Appended nightly with no rotation, this grows
+#      forever, on a root volume already at 78%.
+#
+#   2. LOG INSIDE THE DATA DIR. It wrote into <data-dir>/, the same directory
+#      as the live redb store — so backups of "the data" swept up a log, and
+#      a log could be mistaken for knowledge.
+#
+#   3. DORMANT RE-SCORING. The body was `{}`, so `rescore_importance` kept its
+#      spec-01 R7 default of `false` and the whole Phase 1 re-scoring pass
+#      never ran in production. The feature was implemented, gated, verified —
+#      and never switched on.
+#
+# WHAT THIS DOES
+# --------------
+#   * Rotates the log on every run, keeping KEEP compressed generations
+#     (gzip compresses this JSON roughly 10:1), so growth is bounded at
+#     KEEP x one run — not unbounded.
+#   * Writes the append-only JSONL record to <state-dir>/, NOT the data dir.
+#   * Writes a small one-line human summary per run, appended to a summary
+#     log, so "what happened last night" needs no jq and no 47 MB parse.
+#   * Requests `rescore_importance: true` by default (override with
+#     AMEM_CONSOLIDATE_OPTS) — this is the Phase 1 trigger that was missing.
+#   * Fails loudly and non-zero so cron mail / a later check can see it; it
+#     never silently succeeds when the service is down.
+#
+# USAGE
+#   amem-consolidate-cron.sh            # normal nightly run
+#   AMEM_CONSOLIDATE_OPTS='{}' ...      # skip re-scoring for one run
+#
+# Exit codes: 0 ok · 1 service unreachable · 2 POST failed or non-JSON body
+
+set -uo pipefail
+
+STATE_DIR="${AMEM_STATE_DIR:-$HOME/.local/state/amem}"
+URL="${AMEM_URL:-http://127.0.0.1:7420}"
+OPTS="${AMEM_CONSOLIDATE_OPTS:-{\"rescore_importance\":true}}"
+KEEP="${AMEM_CONSOLIDATE_KEEP:-4}"
+
+LOG="$STATE_DIR/consolidation.log"
+SUMMARY="$STATE_DIR/consolidation-summary.log"
+
+mkdir -p "$STATE_DIR" || exit 2
+
+# ---------------------------------------------------------------- rotate ----
+# .N.gz (N>KEEP) dropped, each .i.gz -> .i+1.gz, log -> .1.gz.
+# Also prunes any generation above KEEP, so lowering AMEM_CONSOLIDATE_KEEP
+# after logs have already piled up actually reclaims the space.
+rotate() {
+  local base="$1"
+  [ -f "$base" ] || return 0
+  # Drop everything above KEEP first (guards against a lowered KEEP).
+  local f
+  for f in "${base}."*.gz; do
+    [ -f "$f" ] || continue
+    local n="${f##*.}"          # ...gz -> the generation digits
+    n="${n%.gz}"
+    case "$n" in
+      ''|*[!0-9]*) : ;;         # not a numbered generation; leave it
+      *) [ "$n" -gt "$KEEP" ] && rm -f "$f" ;;
+    esac
+  done
+  local i=$((KEEP - 1))
+  while [ "$i" -ge 1 ]; do
+    [ -f "${base}.${i}.gz" ] && mv -f "${base}.${i}.gz" "${base}.$((i + 1)).gz"
+    i=$((i - 1))
+  done
+  gzip -c "$base" > "${base}.1.gz" 2>/dev/null && rm -f "$base"
+  return 0
+}
+
+rotate "$LOG"
+rotate "$SUMMARY"
+
+# ------------------------------------------------------- reachability gate --
+# NOTE: do not write `code="$(curl ... || echo 000)"` — curl already prints
+# 000 via -w on a connection failure, so the fallback would yield "000000"
+# and the error line would report a nonsense code. Take curl's output as-is
+# and normalise an empty result instead.
+code="$(curl -s -o /dev/null -m 10 -w '%{http_code}' "$URL/v1/health" 2>/dev/null)"
+code="${code:-000}"
+if [ "$code" != "200" ]; then
+  printf '%s ERROR: amem unreachable at %s (health=%s); consolidation NOT attempted\n' \
+    "$(date -u +%FT%TZ)" "$URL" "$code" >> "$SUMMARY"
+  echo "amem unreachable at $URL (health=$code)" >&2
+  exit 1
+fi
+
+# ------------------------------------------------------------------- POST ---
+part="$(mktemp "$STATE_DIR/.consolidate.XXXXXX")" || exit 2
+http="$(curl -s -m 900 -o "$part" -w '%{http_code}' \
+          -X POST "$URL/v1/memory/consolidate" \
+          -H 'Content-Type: application/json' -d "$OPTS" 2>/dev/null || echo 000)"
+
+if [ "$http" != "200" ]; then
+  printf '%s ERROR: consolidate HTTP %s (opts=%s)\n' \
+    "$(date -u +%FT%TZ)" "$http" "$OPTS" >> "$SUMMARY"
+  echo "consolidate failed: HTTP $http" >&2
+  rm -f "$part"
+  exit 2
+fi
+
+if ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$part" 2>/dev/null; then
+  printf '%s ERROR: consolidate returned non-JSON body (HTTP 200)\n' \
+    "$(date -u +%FT%TZ)" >> "$SUMMARY"
+  echo "consolidate returned non-JSON body" >&2
+  rm -f "$part"
+  exit 2
+fi
+
+# JSONL: one self-contained JSON object per line, still parseable.
+printf '%s\n' "$(cat "$part")" >> "$LOG"
+
+# ------------------------------------------------------------- summary ------
+python3 - "$part" "$SUMMARY" <<'PY'
+import json, sys, datetime
+report = json.load(open(sys.argv[1]))
+out = sys.argv[2]
+live = report.get("live_items")
+fields = [
+    ("rescored", report.get("memories_rescored")),
+    ("archived", report.get("memories_archived")),
+    ("hard_deleted", report.get("memories_hard_deleted")),
+    ("merged", report.get("duplicates_merged")),
+    ("sem_merged", report.get("semantic_duplicates_merged")),
+    ("conflicts", report.get("conflicts_detected")),
+    ("false_pos", report.get("conflicts_false_positive")),
+    ("plans_merged", report.get("plans_merged")),
+    ("llm_calls", report.get("llm_calls_made")),
+    ("candidates", report.get("conflict_candidates_evaluated")),
+    ("capped", report.get("conflict_candidates_capped")),
+    ("lint_issues", len(report.get("lint_issues") or [])),
+]
+line = " ".join("%s=%s" % (k, v) for k, v in fields if v is not None)
+ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+with open(out, "a", encoding="utf-8") as fh:
+    fh.write("%s %s\n" % (ts, line))
+print("summary:", line)
+PY
+
+rm -f "$part"
+echo "consolidation ok (HTTP 200); log=$LOG"
+exit 0
