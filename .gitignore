@@ -13,3 +13,6 @@ _tmp/
 agent-memory-core/_tmp/
 
 .DS_Store
+
+# graphify code knowledge graph (local, regenerate with: graphify extract . --code-only)
+graphify-out/

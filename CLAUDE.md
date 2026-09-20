@@ -7,17 +7,32 @@ service for agentic LLM implementations in this workspace. It is reachable both
 as an embedded library (`agent-memory-core`) and as a network service
 (`agent-memory-server` REST + `agent-memory-mcp` MCP), deployable to lnx.
 
-**Status**: Skeleton only. Every public type and function signature has been
-written with doc comments describing intended behavior; bodies are `todo!()`.
-This crate is a hand-off target for implementation by an LLM coding agent
-following `PLAN.md`.
+**Status** (corrected 2026-09-19 — the previous line read "Skeleton only. Every
+public type and function signature has been written with doc comments describing
+intended behavior; bodies are `todo!()`", which was badly stale): the crate is
+**implemented and running in production**. The `agent-memory-rest` /
+`agent-memory-mcp` containers on lnx serve Hermes' memory today, and
+`cargo test --workspace` passes. The `todo!()` bodies are gone; the only
+remaining `todo!()` mentions are in *comments* describing what those bodies were.
+Do not treat this as a greenfield skeleton.
+
+Verified 2026-09-19:
+- `cargo test --workspace` — green (all suites pass; 1 ignored).
+- `cargo check --workspace` — green.
+- `cargo clippy --workspace --all-targets` — **29 warning lines**, all
+  pre-existing (20 of them promote to errors under `-D warnings`; 16 are
+  `result_large_err` in `consolidate.rs`). `cargo fmt --all -- --check` reports
+  **166 hunks across 34 files**. This clippy/fmt debt is the main outstanding
+  work — specs measure against these baselines rather than demanding a clean tree.
 
 Full architecture, staged implementation order, and verification checklist:
 see [`PLAN.md`](./PLAN.md). Detailed component/data-flow diagrams (mermaid):
 see [`ARCHITECTURE.md`](./ARCHITECTURE.md).
 
 Research documentation (motivation, references, experiment log, findings):
-see [`../../docs/agent-memory/README.md`](../../docs/agent-memory/README.md).
+see `/projects/docs/agent-memory/` if present, else the workspace docs tree —
+the old `../../docs/agent-memory/README.md` path was relative to the original
+`crates/agent-memory/` location and no longer resolves from here.
 
 ## Hard Constraint — Read This First
 
@@ -131,8 +146,19 @@ cd crates/agent-memory && cargo test --workspace && cargo clippy --workspace -- 
 ## Module READMEs
 
 Per workspace policy, every module under `src/` in each of the three crates
-must have its own `README.md` once implemented (`agent-memory-core/src/store/README.md`,
-`agent-memory-core/src/vector/README.md`, `agent-memory-server/src/routes/README.md`,
-etc). These do not exist yet in the skeleton — add them as each module is
-implemented, not before (an empty/placeholder README for an empty module is
-noise).
+must have its own `README.md` once implemented. **All of these now exist**
+(corrected 2026-09-19 — this section previously said they did not yet exist in
+the skeleton): `agent-memory-core/src/README.md`,
+`agent-memory-core/src/llm/README.md`, `agent-memory-core/src/store/README.md`,
+`agent-memory-core/src/vector/README.md`, `agent-memory-mcp/src/README.md`,
+`agent-memory-server/src/routes/README.md`. Add one when a *new* module appears.
+
+## graphify
+
+This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
+
+Rules:
+- For codebase questions, first run `graphify query "<question>"` when graphify-out/graph.json exists. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
+- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
+- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
+- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
