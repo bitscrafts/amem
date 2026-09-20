@@ -14,7 +14,16 @@ use agent_memory_core::{Result, StoreStats};
 
 /// Default directive installed when `RUST_LOG` is unset (or unusable):
 /// the identity line must emit with no logger env set (R13a).
-const DEFAULT_FILTER: &str = "info";
+///
+/// **Scoped deliberately to our own crates.** A bare `info` also switches on
+/// INFO for every third-party dependency, and measured 2026-09-20 that made
+/// the startup log **11 lines of `hnsw_rs`/`tantivy` internals for 1 line of
+/// ours** — with `tantivy` emitting ~6 lines per index commit, i.e. on every
+/// write. The point of R13 is that the identity is *visible*; burying it in
+/// dependency chatter defeats that, and it grows a log on a volume that is
+/// already 78% full. Unlisted targets therefore default to `warn`, and an
+/// operator who wants the firehose still gets it via `RUST_LOG=info`.
+const DEFAULT_FILTER: &str = "agent_memory_server=info,agent_memory_core=info,warn";
 
 /// The filter installed when `RUST_LOG` is unset or unusable (R13a).
 pub fn default_filter() -> tracing_subscriber::EnvFilter {
