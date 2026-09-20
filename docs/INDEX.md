@@ -10,6 +10,7 @@ link, don't duplicate.
 | **install or operate** the service | [`ops/USING-AMEM.md`](ops/USING-AMEM.md) |
 | **call it from a new container** | [`ops/USING-AMEM-FROM-A-NEW-CONTAINER.md`](ops/USING-AMEM-FROM-A-NEW-CONTAINER.md) |
 | know **what is running now** | [`ops/SINGLE-PROCESS-TOPOLOGY.md`](ops/SINGLE-PROCESS-TOPOLOGY.md) |
+| know **what the LLM costs / what is metered** | [`ops/OLLAMA-CLOUD-COST-AND-LIMITS.md`](ops/OLLAMA-CLOUD-COST-AND-LIMITS.md) |
 | avoid the **known traps** when deploying | [`ops/single-process-deploy-caveats.md`](ops/single-process-deploy-caveats.md) |
 | understand **what was retired and why** | [`ops/RETIRED-two-process-topology.md`](ops/RETIRED-two-process-topology.md) |
 | touch the **data** safely | [`ops/KNOWLEDGE-PRESERVATION.md`](ops/KNOWLEDGE-PRESERVATION.md) |
@@ -31,6 +32,7 @@ write/read/consolidation flows, redb schema), [`../HANDOFF.md`](../HANDOFF.md)
 | [`ops/lnx-native-migration-caveats.md`](ops/lnx-native-migration-caveats.md) | Caveats **C1–C14** for container → native: glibc, unit search precedence, store layout |
 | [`ops/LNX-NATIVE-CUTOVER.md`](ops/LNX-NATIVE-CUTOVER.md) | The container→native cutover sequence (historical; superseded by `USING-AMEM.md` for day-to-day) |
 | [`ops/KNOWLEDGE-PRESERVATION.md`](ops/KNOWLEDGE-PRESERVATION.md) | The pre/post gate for any operation that touches stored knowledge |
+| [`ops/OLLAMA-CLOUD-COST-AND-LIMITS.md`](ops/OLLAMA-CLOUD-COST-AND-LIMITS.md) | **Cost vs quota vs per-model metering** — how to tell whether a model counts against the allowance (`limits.*.models`), why the `-cloud` suffix is not the criterion, and how `think` can silently return empty verdicts |
 
 ## 04-development/ — analysis and developer notes
 
