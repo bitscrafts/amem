@@ -37,6 +37,7 @@ write/read/consolidation flows, redb schema), [`../HANDOFF.md`](../HANDOFF.md)
 | Doc | Covers |
 |---|---|
 | [`04-development/analysis-dreaming-and-pii-comparison.md`](04-development/analysis-dreaming-and-pii-comparison.md) | Idle-time condensation design, "dreaming" benchmark, comparison against the pii-memory implementation (analysis only) |
+| [`04-development/research-memory-synthesis-self-improvement-and-automation.md`](04-development/research-memory-synthesis-self-improvement-and-automation.md) | What "better memory synthesis" concretely means, what self-improvement requires, and how to automate the pipeline. Grounded in **75 real nightly runs** (the recovered legacy consolidation log) plus five external sources; separates tooling-for-our-work (Part A) from native product feature (Part B); 12 ranked recommendations; every decision fork logged with the options **not** taken |
 
 ## Rules for this tree
 
