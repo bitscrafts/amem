@@ -1,22 +1,59 @@
 # amem on lnx — caveats, and the path off the container
 
-**Status**: open work, recorded before the migration starts.
+**Status**: **CUTOVER DONE — 2026-09-20.** amem runs natively on lnx under
+`~/.local`; the container is retired; no knowledge was lost (verified by
+full-tree checksum comparison).
 **Verified**: 2026-09-20, against the live host and the live service.
-**Owner decision (2026-09-20, verbatim):** *"about running directly on lnx
+**Owner decisions (2026-09-20, verbatim):** *"about running directly on lnx
 server, thats the way to go, use ~/.local/bin on lnx and slowly remove it from
 the container (container is good when developing when the implementaion is
 stable, it could run directly on the lnx server! of course we need to make sure
-the knowledge also comes) not to loose what we learned so far!"*
+the knowledge also comes) not to loose what we learned so far!"* · *"also add
+entry in systemd to always run amen as system starts!"* · *"we will do the
+development in the container and copy the binary to the lnx server"* · *"its
+mandatory not to loose any knowledge from the memory!"* · *"move everything to
+~/.local premisses (65 GB is far than enough) and keep everything together"*
 
 The container was the right shape while the implementation was churning. The
-implementation is now stable (test suite green, gate met), so the target is a
-native install under `~/.local/bin` on lnx, with the container retired
-gradually — never in one step, and never at the cost of the accumulated
-knowledge.
+implementation is stable (test suite green, gate met), so amem now runs native
+under `~/.local`, started at boot by systemd, with the container kept as
+rollback.
+
+## Final layout (everything together under `~/.local`)
+
+```
+~/.local/
+├── bin/agent-memory-server, agent-memory-mcp      binaries
+├── share/systemd/user/*.service                   units (enabled at boot)
+├── share/amem/data/{rest,mcp,models}              LIVE store  (1.2 GB)
+├── share/amem/backups/                            2 verified snapshots (2.3 GB)
+├── share/amem/scratch/                            rehearsal copy (1.2 GB)
+└── state/amem/                                    state
+
+~/.config/systemd/user/default.target.wants/       boot symlinks -> the units
+~/.config/containers/systemd.retired/              retired quadlet definitions
+~/podman/PROJECTS/.../agent-memory/data/           FROZEN pre-move replica (rollback)
+```
+
+The live store is on the **root** volume (64 GB free), not the larger `/podman`
+volume — accepted deliberately by the owner.
+
+## Boot-start (verified)
+
+Two things, both confirmed on the host:
+
+1. **`Linger=yes`** for `mvcorrea` — `loginctl show-user mvcorrea`.
+2. **`enable`** created persistent symlinks in
+   `~/.config/systemd/user/default.target.wants/` pointing at the units in
+   `~/.local/share/systemd/user/`. These live in `~/.config` (not `/run`), so
+   they survive a reboot — unlike the container's, which the quadlet generator
+   regenerated each boot.
+
+`systemctl --user is-enabled agent-memory-rest.service` → `enabled`.
 
 ---
 
-## Caveats — read these before touching anything
+## Caveats — kept as the record of what was non-trivial
 
 ### C1. The knowledge must move, and most of it is not in redb
 
