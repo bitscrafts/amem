@@ -1,21 +1,70 @@
-//! `GET /v1/health` — liveness probe.
+//! `GET /v1/health` — liveness plus store identity (spec-01 Phase 2, R13b).
 
 use axum::Json;
-use serde_json::Value;
+use axum::extract::State;
+use serde_json::{Value, json};
+
+use crate::state::AppState;
 
 /// Handler for `GET /v1/health`.
 ///
-/// Trivial by design — deliberately takes no `State<AppState>` extractor
-/// and touches no `AgentMemory`/storage/vector/fulltext backend, so this
-/// route can never fail due to those subsystems being unavailable or
-/// unconstructed.
+/// Reports **store identity and content, not just liveness** (spec-01
+/// Phase 2, R13b/R13d): the resolved absolute data directory and the live
+/// item count are read from the live store via
+/// [`agent_memory_core::MemoryService::store_stats`] — never echoed back
+/// from configuration (an echoed config would report the wrong store as
+/// confidently as the right one) — together with the served route mounts.
 ///
-/// Per `PLAN.md`'s "REST API" section ("`GET /v1/health` — liveness,
-/// never requires auth") and [`crate::auth::bearer_auth`]'s doc comment,
-/// this route must **never** be layered with the `bearer_auth`
-/// middleware. That is enforced structurally by
-/// [`crate::routes::build_router`] (which must route `/v1/health` through
-/// a bare, unwrapped sub-router), not by any check inside this function.
-pub async fn health() -> Json<Value> {
-    Json(serde_json::json!({ "status": "ok" }))
+/// Still **structurally unable to fail** when storage is unavailable (its
+/// existing documented contract: see `PLAN.md`'s "REST API" section and
+/// the auth note in [`crate::routes::build_router`] keeping `/v1/health`
+/// out of the bearer-auth middleware): a store that cannot be queried is
+/// reported **as data** (`store.available == false` plus a remedy), never
+/// by failing the endpoint — this handler has no error path and returns a
+/// 200 JSON object unconditionally.
+///
+/// A store reporting **0 live items** is flagged with `store.note` (R13c's
+/// mismatch signal): an empty store while production memory was expected is
+/// exactly how the two-store defect (spec-01 P3 — an MCP-local store
+/// answering `[]` for every topic while REST held the real data)
+/// presented, so a wrong configuration is *detected*, not merely described.
+pub async fn health(State(state): State<AppState>) -> Json<Value> {
+    let store = match state.memory.store_stats().await {
+        Ok(stats) => {
+            let empty = stats.live_items == 0;
+            let mut store = json!({
+                "available": true,
+                "data_dir": stats.data_dir,
+                "db_file": stats.db_file,
+                "live_items": stats.live_items,
+                "empty": empty,
+            });
+            if empty {
+                store["note"] = json!(
+                    "0 live items in this store; if production memory was \
+                     expected here, verify AGENT_MEMORY_DATA_DIR and compare \
+                     store.data_dir across services (the two-store symptom)"
+                );
+            }
+            store
+        }
+        Err(error) => json!({
+            "available": false,
+            "error": error.to_string(),
+            "remedy": "the live store could not be queried; verify \
+                       AGENT_MEMORY_DATA_DIR and filesystem permissions, \
+                       then restart the amem service",
+        }),
+    };
+
+    // Served route mounts — must stay in sync with
+    // [`crate::routes::build_router`] (REST /v1/*, MCP /mcp). axum exposes
+    // no route inventory, so the merged-router tests assert that both
+    // mounts are actually served by this router.
+    Json(json!({
+        "status": "ok",
+        "service": "amem",
+        "mounts": { "rest": "/v1/*", "mcp": "/mcp" },
+        "store": store,
+    }))
 }

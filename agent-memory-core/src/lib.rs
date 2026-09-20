@@ -82,7 +82,7 @@ pub mod llm;
 pub use config::{MemoryConfig, VectorBackendKind};
 pub use consolidate::{ConsolidateOptions, ConsolidationReport};
 pub use error::{Error, Result};
-pub use memory::{AgentMemory, MemoryService};
+pub use memory::{AgentMemory, MemoryService, StoreStats};
 pub use types::{ConflictResolutionPlan, MemoryItem, MemoryScope, Metadata, ResolutionOption};
 
 #[cfg(feature = "client")]

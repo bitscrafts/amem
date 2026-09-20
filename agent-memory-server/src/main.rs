@@ -12,18 +12,24 @@ use std::sync::Arc;
 use clap::Parser;
 
 use agent_memory_server::config::ServerConfig;
+use agent_memory_server::logging;
 use agent_memory_server::routes;
 use agent_memory_server::state::AppState;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt::init();
+    logging::init_tracing();
 
     let config = ServerConfig::parse();
     // Coerce AgentMemory to Arc<dyn MemoryService> at the construction boundary —
     // every downstream module (routes, handlers) only sees the trait object.
     let memory: Arc<dyn agent_memory_core::MemoryService> =
         Arc::new(construct_memory(&config).await?);
+
+    // R13d: the identity this service announces is DERIVED from the live
+    // store — the open `redb` handle's own resolved directory and its live
+    // item count — never from config echoed back.
+    let store_stats = memory.store_stats().await;
 
     let state = AppState {
         memory,
@@ -33,10 +39,7 @@ async fn main() -> anyhow::Result<()> {
     let router = routes::build_router(state);
 
     let addr = format!("{}:{}", config.bind_addr, config.bind_port);
-    tracing::info!(
-        %addr,
-        "amem listening (one listener: REST /v1/* + MCP /mcp over one store)"
-    );
+    logging::log_identity(&addr, &store_stats);
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     axum::serve(listener, router).await?;

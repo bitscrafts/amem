@@ -47,6 +47,29 @@ const COMMIT_WINDOW: Duration = Duration::from_millis(500);
 // MemoryService — the public trait seam
 // ---------------------------------------------------------------------------
 
+/// Live-store identity and content snapshot (spec-01 Phase 2, R13b/R13d):
+/// the payload `GET /v1/health` reports. Every field is **derived from the
+/// live store** — the paths from the `redb` handle that was actually
+/// opened (canonicalised to an absolute, symlink-resolved form), the count
+/// from the live `ITEMS` table — never echoed back from configuration. An
+/// echoed config would report the wrong store as confidently as the right
+/// one, which is exactly the two-store defect this type exists to expose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreStats {
+    /// Canonical absolute path of the data directory the live store was
+    /// opened from. `None` when it cannot be resolved (reported as data
+    /// by `GET /v1/health`, never a failure).
+    pub data_dir: Option<String>,
+
+    /// Canonical absolute path of the `agent-memory.redb` file itself —
+    /// the file this handle has open.
+    pub db_file: Option<String>,
+
+    /// Number of live (non-archived) items: the row count of the live
+    /// store's `ITEMS` table.
+    pub live_items: u64,
+}
+
 /// Backend-agnostic memory service: the **only** interface that
 /// `agent-memory-server`, `agent-memory-mcp`, and
 /// `AgentMemoryClient` are permitted to depend on.
@@ -131,6 +154,24 @@ pub trait MemoryService: Send + Sync {
         k: usize,
         type_filter: Option<String>,
     ) -> Result<Vec<(MemoryItem, f64)>>;
+
+    /// Live-store identity and content snapshot for observability
+    /// (spec-01 Phase 2, R13b/R13d): `GET /v1/health` reports store
+    /// identity **derived from the live store** — the item count read from
+    /// the live `ITEMS` table and the directory from the handle that was
+    /// actually opened, canonicalised — never config echoed back.
+    ///
+    /// The default implementation reports
+    /// [`crate::error::Error::Unsupported`] so implementors without a
+    /// local store (proxies, test doubles) are not forced to fake one; the
+    /// health handler renders that as data (`store.available == false`)
+    /// and keeps the endpoint at 200 — health is structurally unable to
+    /// fail on storage unavailability.
+    async fn store_stats(&self) -> Result<StoreStats> {
+        Err(crate::error::Error::Unsupported(
+            "store_stats: this MemoryService has no local store to snapshot".to_string(),
+        ))
+    }
 }
 
 /// Embedded persistent memory service, combining `redb` storage, hybrid
@@ -610,6 +651,15 @@ impl AgentMemory {
         Ok(())
     }
 
+    /// Live-store identity and content snapshot (spec-01 Phase 2,
+    /// R13b/R13d). Delegates to [`crate::store::RedbStore::stats`]: the
+    /// count is read from this instance's live `ITEMS` table and the
+    /// directory from the handle that was actually opened — derived, not
+    /// echoed from `MemoryConfig`.
+    pub async fn store_stats(&self) -> Result<StoreStats> {
+        tokio::task::block_in_place(|| self.store.stats())
+    }
+
     /// Run one consolidation pass — see `crate::consolidate::consolidate`
     /// for the full algorithm. This method is the integration point
     /// between that free function (generic over `&dyn VectorBackend`) and
@@ -1066,5 +1116,9 @@ impl MemoryService for AgentMemory {
         type_filter: Option<String>,
     ) -> Result<Vec<(MemoryItem, f64)>> {
         AgentMemory::search_with_type(self, query, topic, k, type_filter).await
+    }
+
+    async fn store_stats(&self) -> Result<StoreStats> {
+        AgentMemory::store_stats(self).await
     }
 }

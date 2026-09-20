@@ -119,4 +119,14 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
+
+    /// The operation is not implemented by this
+    /// [`crate::memory::MemoryService`] implementation. Used by the trait's
+    /// default `store_stats` method: implementors without a local store
+    /// (e.g. the remote proxy client [`crate::client::AgentMemoryClient`],
+    /// or test doubles) have nothing to snapshot. `GET /v1/health` renders
+    /// this as data (`store.available == false`), never as a failed
+    /// endpoint (spec-01 Phase 2, R13b).
+    #[error("unsupported operation: {0}")]
+    Unsupported(String),
 }

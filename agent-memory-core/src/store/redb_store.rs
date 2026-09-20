@@ -13,7 +13,7 @@
 // a later stage. Suppress the lint here so Stage 1 can proceed.
 #![allow(clippy::result_large_err)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 
@@ -22,7 +22,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
 };
-use redb::ReadableTable;
+use redb::{ReadableTable, ReadableTableMetadata};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
@@ -52,6 +52,16 @@ pub struct RedbStore {
     /// (`MemoryConfig::data_dir`-relative — exact filename decided during
     /// implementation, e.g. `agent-memory.redb`).
     db: redb::Database,
+
+    /// Directory this handle was opened from, exactly as passed to
+    /// [`open`] — retained so the live store can report its own location
+    /// (spec-01 Phase 2, R13d: store identity is derived from the live
+    /// store, not echoed from config).
+    dir_path: PathBuf,
+
+    /// The database file this handle has open
+    /// (`dir_path`/`agent-memory.redb`).
+    db_path: PathBuf,
 
     /// Instrumentation counter: number of `list_all_keys()` calls made.
     /// Used by tests to verify single-scan optimization.
@@ -97,10 +107,40 @@ impl RedbStore {
 
         Ok(Self {
             db,
+            dir_path: path.to_path_buf(),
+            db_path: db_path.clone(),
             #[cfg(test)]
             list_all_keys_call_count: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             get_item_call_count: Arc::new(AtomicUsize::new(0)),
+        })
+    }
+
+    /// Live-store identity + content snapshot for `GET /v1/health`
+    /// (spec-01 Phase 2, R13b/R13d).
+    ///
+    /// `live_items` is the row count of the `ITEMS` table — the live,
+    /// non-archived items — read from THIS handle, never from config.
+    /// `db_file`/`data_dir` are [`std::fs::canonicalize`]d from the paths
+    /// this handle was opened with (absolute, symlinks resolved); `None`
+    /// when a path cannot be resolved (e.g. the directory vanished
+    /// mid-run) — the caller reports that as data, never as a failure.
+    pub fn stats(&self) -> Result<crate::memory::StoreStats> {
+        let live_items = {
+            let rtxn = self.db.begin_read()?;
+            let items = rtxn.open_table(ITEMS)?;
+            items.len()?
+        };
+        let db_file = std::fs::canonicalize(&self.db_path)
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned());
+        let data_dir = std::fs::canonicalize(&self.dir_path)
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned());
+        Ok(crate::memory::StoreStats {
+            data_dir,
+            db_file,
+            live_items,
         })
     }
 
