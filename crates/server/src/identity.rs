@@ -104,18 +104,23 @@ pub fn identity_json() -> serde_json::Value {
 /// Split out (and tested) because a pointer that does not name the concrete
 /// field, or that omits the dirty-tree consequence, is decoration rather than
 /// an instruction.
+///
+/// MODEL-PARSABLE (user directive 2026-09-20: *"all output must be model
+/// parsable!"*). One flat sentence, **no embedded newlines and no control
+/// characters** — a consumer that splits on whitespace, greps, or renders this
+/// into a prompt must not have to unwrap `\n` escapes inside a JSON string.
 pub fn identity_hint() -> &'static str {
     if git_dirty() {
         // A dirty build is the dangerous case: it claims a commit hash but does
         // not correspond to that commit, so saying so is the whole point.
-        "compare `build_id` against the build you expect; \n\
-         if it differs, a different binary is serving — install/restart the intended one. \n\
-         git_dirty=true: this build came from uncommitted changes, so it does NOT \n\
-         correspond to git_hash and cannot be reproduced from a commit."
+        "compare `build_id` against the build you expect; if it differs, a \
+         different binary is serving, so install and restart the intended one. \
+         git_dirty=true means this build came from uncommitted changes: it does \
+         not correspond to git_hash and cannot be reproduced from a commit."
     } else {
-        "compare `build_id` against the build you expect; \n\
-         if it differs, a different binary is serving — install/restart the intended one. \n\
-         git_dirty=false: this build corresponds exactly to git_hash."
+        "compare `build_id` against the build you expect; if it differs, a \
+         different binary is serving, so install and restart the intended one. \
+         git_dirty=false means this build corresponds exactly to git_hash."
     }
 }
 
@@ -251,5 +256,37 @@ mod tests {
                 "a clean build must say so: {hint}"
             );
         }
+    }
+
+    /// MODEL-PARSABLE OUTPUT (user directive: *"all output must be model
+    /// parsable!"*).
+    ///
+    /// Every string this module emits has to survive a consumer that splits on
+    /// whitespace, greps, or inlines it into a prompt. An embedded newline or
+    /// tab inside a JSON string is a parsing hazard that a model will silently
+    /// mis-read, so it is asserted against rather than reviewed by eye.
+    #[test]
+    fn no_output_string_contains_control_characters() {
+        let v = identity_json();
+        for (key, val) in v.as_object().expect("object") {
+            if let Some(s) = val.as_str() {
+                assert!(
+                    !s.contains(['\n', '\r', '\t']),
+                    "field {key:?} contains a newline/tab, which is not \
+                     model-parsable: {s:?}"
+                );
+                assert!(
+                    !s.chars().any(|c| c.is_control()),
+                    "field {key:?} contains a control character: {s:?}"
+                );
+            }
+        }
+        // And the JSONL form must be exactly ONE line.
+        let jsonl = identity_jsonl();
+        assert_eq!(
+            jsonl.lines().count(),
+            1,
+            "identity_jsonl must be a single line, got: {jsonl:?}"
+        );
     }
 }

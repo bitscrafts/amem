@@ -44,16 +44,16 @@ pub async fn health(State(state): State<AppState>) -> Json<Value> {
             // infer what "0 items" implies.
             if empty {
                 store["note"] = json!(
-                    "0 live items. check `store.data_dir` against the directory \
-                     you expect; if it differs, this process is serving a \
-                     DIFFERENT store than intended (the two-store symptom). \
-                     action: verify AGENT_MEMORY_DATA_DIR, then restart the amem \
-                     service so it opens the intended store."
+                    "0 live items. check `store.data_dir` against the directory you \
+                     expect; if it differs, this process is serving a different \
+                     store than intended (the two-store symptom). action: verify \
+                     AGENT_MEMORY_DATA_DIR, then restart the amem service so it \
+                     opens the intended store."
                 );
             } else {
                 store["note"] = json!(
-                    "store is populated. compare `store.data_dir` across services \
-                     to confirm they share one store."
+                    "store is populated. compare `store.data_dir` across services to \
+                     confirm they share one store."
                 );
             }
             store
