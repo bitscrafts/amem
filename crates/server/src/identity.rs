@@ -105,22 +105,22 @@ pub fn identity_json() -> serde_json::Value {
 /// field, or that omits the dirty-tree consequence, is decoration rather than
 /// an instruction.
 ///
-/// MODEL-PARSABLE (user directive 2026-09-20: *"all output must be model
-/// parsable!"*). One flat sentence, **no embedded newlines and no control
-/// characters** — a consumer that splits on whitespace, greps, or renders this
-/// into a prompt must not have to unwrap `\n` escapes inside a JSON string.
+/// Written as proper prose (user, 2026-09-20: *"i dont have no problem with a
+/// well written output!"*), while staying **one physical line per JSON object**
+/// so the output remains machine-parseable — the two goals are compatible: good
+/// English, no embedded newlines.
 pub fn identity_hint() -> &'static str {
     if git_dirty() {
         // A dirty build is the dangerous case: it claims a commit hash but does
         // not correspond to that commit, so saying so is the whole point.
         "compare `build_id` against the build you expect; if it differs, a \
-         different binary is serving, so install and restart the intended one. \
-         git_dirty=true means this build came from uncommitted changes: it does \
-         not correspond to git_hash and cannot be reproduced from a commit."
+         different binary is serving — install the intended one and restart the \
+         service. git_dirty=true: this build came from uncommitted changes, so it \
+         does not correspond to git_hash and cannot be reproduced from a commit."
     } else {
         "compare `build_id` against the build you expect; if it differs, a \
-         different binary is serving, so install and restart the intended one. \
-         git_dirty=false means this build corresponds exactly to git_hash."
+         different binary is serving — install the intended one and restart the \
+         service. git_dirty=false: this build corresponds exactly to git_hash."
     }
 }
 
@@ -246,8 +246,13 @@ mod tests {
                 hint.contains("git_dirty=true"),
                 "a dirty build must say so: {hint}"
             );
+            // Wording-agnostic: the hint must convey that the build does not
+            // correspond to the hash. Asserting the exact phrase made this test
+            // fail on a reword ("does NOT" -> "does not"), which is a test bug:
+            // the contract is the meaning, not the casing.
+            let lower = hint.to_lowercase();
             assert!(
-                hint.contains("does NOT"),
+                lower.contains("does not correspond") || lower.contains("not correspond"),
                 "a dirty build must warn it is not reproducible: {hint}"
             );
         } else {
