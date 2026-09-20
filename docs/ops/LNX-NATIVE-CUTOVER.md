@@ -1,0 +1,182 @@
+# LNX-NATIVE-CUTOVER.md — runnable procedure
+
+Executable companion to
+[`lnx-native-migration-caveats.md`](./lnx-native-migration-caveats.md). Read the
+caveats first; this file is the sequence with the exact commands.
+
+Every step below is **ordered** and **not combinable**. Steps 4–6 are the
+unavailability window: the service is down between them by design (see C2 —
+redb is single-writer, so there is no both-running overlap).
+
+Throughout, `$DATA` is the live data directory:
+
+```bash
+DATA=/home/mvcorrea/podman/PROJECTS/on-research/experiments/agent-memory/data
+LNX=mvcorrea@10.10.10.217
+```
+
+---
+
+## Step 1 — Baseline the knowledge (the "must not lose" reference)
+
+Run BEFORE touching anything. Record the output; every later step refers to it.
+
+```bash
+ssh $LNX '
+  set -e
+  DATA='$DATA'
+  echo "== inventory =="
+  find "$DATA" -type f -printf "%s\t%p\n" | sort -rn | head -20
+  echo "== totals =="
+  du -sh "$DATA"
+  echo "== item count (the number that must survive) =="
+  curl -sf "http://localhost:7420/v1/memory/workspace/catalog" | \
+    python3 -c "import sys,json; d=json.load(sys.stdin); print(len(d) if isinstance(d,list) else d)"
+'
+```
+
+**Completion criterion**: you have (a) a file inventory with sizes, (b) a total
+size, (c) an item count. Store them in the migration log.
+
+## Step 2 — Back up the WHOLE data directory
+
+Not the redb file alone (C1). The 1.1 GB concept graph and the fulltext index
+are part of the store.
+
+```bash
+ssh $LNX '
+  set -e
+  DATA='$DATA'
+  OUT="$DATA/../pre-native-backup-$(date -u +%Y%m%dT%H%M%SZ)"
+  mkdir -p "$OUT"
+  # Service may be running; a file copy is fine for a cold-ish backup, but the
+  # redb file is locked — copy it and verify the size matches step 1.
+  rsync -a --info=progress2 "$DATA/" "$OUT/"
+  echo "$OUT"
+  du -sh "$OUT"
+  find "$OUT" -type f | wc -l
+'
+```
+
+**Completion criterion**: file count and total size match step 1. If they do not,
+stop — do not proceed to step 3.
+
+## Step 3 — Build, and verify compatibility both ways
+
+Build in the dev container, then check the artifact's glibc requirement against
+lnx (C4). Do not skip the check on the assumption that it holds.
+
+```bash
+# in the dev container
+cd /projects/amem
+export PATH="/usr/local/cargo/bin:$PATH" CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup
+cargo build --release -p agent-memory-server -p agent-memory-mcp
+ls -la target/release/agent-memory-server target/release/agent-memory-mcp
+ldd --version | head -1                      # this side
+ssh $LNX 'ldd --version | head -1'           # target side
+```
+
+**Completion criterion**: both binaries exist, and the target glibc is **>=** the
+build-side glibc. If the target is older, build on lnx instead.
+
+## Step 4 — Stop the container and confirm the lock is released
+
+```bash
+ssh $LNX '
+  systemctl --user stop agent-memory-rest.service agent-memory-mcp.service
+  systemctl --user is-active agent-memory-rest.service || echo "stopped"
+  # Confirm nothing still holds the redb file:
+  podman ps --format "{{.Names}}" | grep -c agent-memory || echo "no amem containers running"
+'
+curl -s -m 5 -o /dev/null -w 'amem_http=%{http_code}\n' http://10.10.10.217:7420/v1/health
+```
+
+**Completion criterion**: units inactive, no amem containers, and
+`amem_http=000`. **The service is now down** — this is expected, do not "fix" it
+by restarting the container.
+
+## Step 5 — Install the binaries
+
+`~/.local/bin` already holds live tools — add, never overwrite (C5).
+
+```bash
+scp /projects/amem/target/release/agent-memory-server \
+    /projects/amem/target/release/agent-memory-mcp \
+    $LNX:~/.local/bin/
+ssh $LNX 'chmod +x ~/.local/bin/agent-memory-server ~/.local/bin/agent-memory-mcp; ls -la ~/.local/bin/agent-memory*'
+```
+
+**Completion criterion**: both binaries present and executable, and no
+pre-existing entry in `~/.local/bin` changed.
+
+## Step 6 — Start the native unit and verify parity
+
+The native unit must reproduce the container's interface **exactly** (C10).
+
+```bash
+ssh $LNX '
+  systemctl --user start agent-memory-rest.service   # the NEW native unit
+  sleep 5
+  curl -sf http://localhost:7420/v1/health
+  echo
+  systemctl --user is-active agent-memory-rest.service
+'
+# parity checks against step 1
+ssh $LNX 'curl -sf "http://localhost:7420/v1/memory/workspace/catalog" | python3 -c "import sys,json; d=json.load(sys.stdin); print(\"items:\", len(d) if isinstance(d,list) else d)"'
+```
+
+Required env on the native unit (same values as the container, paths rewritten
+to host locations):
+
+```
+AGENT_MEMORY_BIND_ADDR=0.0.0.0
+AGENT_MEMORY_BIND_PORT=7420
+AGENT_MEMORY_DATA_DIR=<DATA>/rest
+FASTEMBED_CACHE_DIR=<DATA>/models
+```
+
+**Completion criterion**: health 200; **item count identical to step 1**; a
+spot-check search returns the same top result as before the cutover.
+
+## Step 7 — Only now: cron and log rotation
+
+Two separate changes (C7, C6). Neither is part of the cutover.
+
+```bash
+ssh $LNX 'crontab -l | grep -n consolidat'   # inspect before editing
+ssh $LNX 'ls -la $DATA/consolidation.log'    # currently ~47.5 MB per run
+```
+
+## Step 8 — Retire the container LAST
+
+Do not delete the image. Keep it as the rollback until the native service has
+served the hooks cleanly for a sustained period.
+
+```bash
+ssh $LNX 'podman images localhost/agent-memory'
+# Only after: several days of clean operation, item count still matching step 1,
+# and the hooks reporting no failed gate.
+```
+
+---
+
+## Rollback (any step)
+
+The container path still works, and the data directory is untouched by the
+cutover, so rollback is: stop the native unit → start the container units →
+verify item count. Because both read the **same** data directory (C2), rollback
+restores service without re-copying anything.
+
+## Verification the hooks survived
+
+The hook chain depends only on port 7420 and the three endpoints (C8).
+
+```bash
+# in the dev container
+hermes hooks doctor
+curl -s -m 8 -o /dev/null -w 'health=%{http_code}\n' http://10.10.10.217:7420/v1/health
+ls -la /root/.hermes/state/amem-gate/          # no stale .query accumulation (C9)
+```
+
+Then run a throwaway session that makes one tool call and confirm all four
+records appear (gate / ledger / task-completion / mark cleared).

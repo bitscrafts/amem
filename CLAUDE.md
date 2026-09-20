@@ -153,6 +153,19 @@ the skeleton): `agent-memory-core/src/README.md`,
 `agent-memory-core/src/vector/README.md`, `agent-memory-mcp/src/README.md`,
 `agent-memory-server/src/routes/README.md`. Add one when a *new* module appears.
 
+## Operations
+
+Deployment and data-handling docs live in `docs/ops/`:
+
+- **`docs/ops/KNOWLEDGE-PRESERVATION.md`** — **hard rule**: no knowledge may be
+  lost. Any change touching the data directory needs a checksum-verified backup
+  before, and a verified read-back after. Contains the complete inventory (the
+  store is 1.2 GB, and the `.redb` file is only 9 MB of it) and the exact
+  verification commands. Read before any data operation.
+- `docs/ops/lnx-native-migration-caveats.md` — moving amem off the container to
+  a native install on lnx, with the ten caveats that make it non-trivial.
+- `docs/ops/LNX-NATIVE-CUTOVER.md` — the runnable step-by-step procedure.
+
 ## graphify
 
 This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
