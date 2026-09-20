@@ -86,6 +86,22 @@ ssh mvcorrea@10.10.10.217 '
 If any of the three fails, **stop and roll back** — do not "investigate forward"
 on a store that may already be degraded.
 
+## 2026-09-20 addendum — Phase 2 retires the MCP process, NOT the data
+
+Spec-01 Phase 2 merged the MCP tool surface into the single REST process
+(see `SINGLE-PROCESS-TOPOLOGY.md`). Consequences for this gate:
+
+- **`mcp/` (the retired store) is NOT deleted, moved, or truncated.** It
+  stays on disk exactly as inventoried above (1,589,248-byte
+  `mcp/agent-memory.redb`, 3-file fulltext, 258-byte llm-config). No process
+  writes to it any more, but the preservation rule still applies to it until
+  a deliberate, gate-checked deletion is approved.
+- The live data directory used by the (single) amem process is unchanged:
+  `rest/` keeps its role; the inventory numbers above remain the
+  before/after baseline for any future operation.
+- No migration was performed by Phase 2 (N5): the redb schema, both stores,
+  and the concept graph are byte-identical to their Phase-1 state.
+
 ## Note on the one excludable file
 
 `consolidation.log` (47.5 MB per run) is a debug artifact, not knowledge, and is

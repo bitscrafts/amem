@@ -60,6 +60,7 @@ name = "agent-memory-server"
 version = "0.1.0"
 dependencies = [
  "agent-memory-core",
+ "agent-memory-mcp",
  "anyhow",
  "axum 0.7.9",
  "chrono",

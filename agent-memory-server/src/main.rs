@@ -1,10 +1,11 @@
-//! Binary entry point for `agent-memory-server`: the REST (`axum`) shell
-//! around `agent_memory_core::AgentMemory`. This is wiring only — see
-//! `PLAN.md`'s "REST API" section and `ARCHITECTURE.md` §1 (process
-//! topology) for the authoritative spec. Almost all logic lives in the
-//! `agent-memory-server` library (`src/lib.rs` and its modules) and in
-//! `agent-memory-core`; this file just parses config, constructs
-//! `AgentMemory`, builds the router, and binds a listener.
+//! Binary entry point for `amem` (crate `agent-memory-server`): the single
+//! process of spec-01 Phase 2. One listener serves BOTH the REST (`axum`,
+//! `/v1/*`) routes and the MCP tool surface (rmcp, `/mcp`) over ONE
+//! `Arc<dyn MemoryService>` and ONE store — the router merge happens in
+//! `routes::build_router`. This file is wiring only: it parses config,
+//! constructs `AgentMemory`, builds the merged router, and binds the one
+//! listener. (The former standalone `agent-memory-mcp` binary — second
+//! process, port 7421, separate redb — was removed with its mode fork.)
 
 use std::sync::Arc;
 
@@ -32,7 +33,10 @@ async fn main() -> anyhow::Result<()> {
     let router = routes::build_router(state);
 
     let addr = format!("{}:{}", config.bind_addr, config.bind_port);
-    tracing::info!(%addr, "agent-memory-server listening");
+    tracing::info!(
+        %addr,
+        "amem listening (one listener: REST /v1/* + MCP /mcp over one store)"
+    );
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     axum::serve(listener, router).await?;

@@ -1,5 +1,8 @@
-//! CLI/environment configuration for the `agent-memory-mcp` binary,
-//! parsed via `clap::Parser`.
+//! CLI/environment configuration for the former standalone
+//! `agent-memory-mcp` binary, parsed via `clap::Parser`. Retained as
+//! library API after spec-01 Phase 2 removed that binary (the single
+//! `amem` binary now mounts this crate's router at `/mcp`); nothing in
+//! the merged server constructs it.
 //!
 //! Every field can also be set via the corresponding environment variable
 //! (`clap`'s `env` feature, already enabled on the workspace `clap`
@@ -12,11 +15,12 @@ use std::path::PathBuf;
 
 use clap::Parser;
 
-/// Runtime configuration for the `agent-memory-mcp` binary.
+/// Runtime configuration for the former standalone `agent-memory-mcp`
+/// binary (now library-only; kept so existing consumers and tests keep
+/// compiling — see the module doc).
 ///
-/// Constructed in `main.rs` via [`McpConfig::parse`] (or
-/// [`McpConfig::parse_from`] in tests that need to override
-/// environment/argv).
+/// Built via [`McpConfig::parse`] (or [`McpConfig::parse_from`] in tests
+/// that need to override environment/argv).
 #[derive(Debug, Clone, Parser)]
 #[command(
     name = "agent-memory-mcp",

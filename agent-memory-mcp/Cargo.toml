@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "MCP server (rmcp, Streamable HTTP transport) exposing agent-memory-core operations as tools for LLM agents."
+description = "MCP tool surface + router library (rmcp, Streamable HTTP transport) exposing agent-memory-core operations; mounted by the amem binary at /mcp."
 
 [dependencies]
 agent-memory-core = { workspace = true, features = ["fastembed-onnx", "client"] }
@@ -26,10 +26,15 @@ tokio = { workspace = true, features = ["test-util"] }
 tower = { workspace = true, features = ["util"] }
 tempfile = "3"
 
+[features]
+# `llm` forwards to agent-memory-core/llm so the consolidate tool input can
+# carry the cfg-gated `llm_config` / `disable_llm` options (spec-01 Phase 2,
+# R11 / G10). It is part of the default feature set so `cargo test -p
+# agent-memory-mcp` exercises the full option set; agent-memory-server also
+# enables it explicitly per R11.
+default = ["llm"]
+llm = ["agent-memory-core/llm"]
+
 [lib]
 name = "agent_memory_mcp"
 path = "src/lib.rs"
-
-[[bin]]
-name = "agent-memory-mcp"
-path = "src/main.rs"

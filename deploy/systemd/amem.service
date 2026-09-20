@@ -1,0 +1,50 @@
+[Unit]
+# amem — the single agent-memory process (spec-01 Phase 2).
+#
+# One listener, one port (7420), one store: the REST routes (/v1/*) and the
+# MCP tool surface (/mcp) are served by ONE binary over ONE
+# Arc<dyn MemoryService>. There is no separate MCP unit any more: the
+# former agent-memory-mcp.service (port 7421, its own empty redb under
+# data/mcp) is retired. See docs/ops/SINGLE-PROCESS-TOPOLOGY.md.
+#
+# Replaces deploy/systemd/agent-memory-rest.service (+ the retired
+# agent-memory-mcp.service).
+#
+# INSTALL LOCATION — deliberately ~/.local/share/systemd/user, NOT
+# ~/.config/systemd/user. See the precedence explanation in the phase-1
+# notes (docs/ops/LNX-NATIVE-CUTOVER.md): the ~/.local path sits BELOW the
+# quadlet generator, so a unit here does not shadow the container's unit
+# and the cutover stays explicit.
+Description=amem — agent memory, one process (REST + MCP)
+
+# A native process does not need the podman network; it does need DNS for
+# the optional LLM (Ollama) Layer 3 calls.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/amem
+
+# Same interface as the previous REST unit. Paths are rewritten from the
+# in-container /data mount to their host locations. The retired MCP store
+# (data/mcp) is intentionally NOT pointed at: the single process owns
+# data/rest only, and data/mcp stays on disk untouched (N5/G8).
+Environment=AGENT_MEMORY_BIND_ADDR=0.0.0.0
+Environment=AGENT_MEMORY_BIND_PORT=7420
+Environment=AGENT_MEMORY_DATA_DIR=%h/.local/share/amem/data/rest
+Environment=FASTEMBED_CACHE_DIR=%h/.local/share/amem/data/models
+
+# The concept graph is ~1.1 GB and is loaded at start; the container used a
+# 60s health start period for the ONNX model. Give startup the same headroom.
+TimeoutStartSec=90
+
+# Always come back, including after a crash or a host reboot.
+Restart=always
+RestartSec=5
+
+# Keep it in its own cgroup so a restart cannot take the session down with it.
+KillMode=mixed
+
+[Install]
+WantedBy=default.target

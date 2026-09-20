@@ -4,10 +4,11 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "REST API (axum) for agent-memory-core, bound 0.0.0.0, optional bearer-token auth."
+description = "amem: one process serving the REST API (axum, /v1/*) and the MCP tool surface (rmcp, /mcp) over one store, optional bearer-token auth."
 
 [dependencies]
 agent-memory-core = { workspace = true, features = ["fastembed-onnx", "llm"] }
+agent-memory-mcp = { workspace = true, features = ["llm"] }
 tokio = { workspace = true }
 axum = { workspace = true }
 chrono = { workspace = true }
@@ -27,5 +28,8 @@ tower = { workspace = true, features = ["util"] }
 tempfile = "3"
 
 [[bin]]
-name = "agent-memory-server"
+# Single workspace binary (spec-01 Phase 2, R10): one process serves the REST
+# routes and the MCP router on one port (7420). No second bin target — a
+# leftover binary is how a consumer silently returns to the local-mode fork.
+name = "amem"
 path = "src/main.rs"

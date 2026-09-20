@@ -91,6 +91,7 @@ async-trait = "0.1"
 
 # Workspace crates
 agent-memory-core = { path = "agent-memory-core" }
+agent-memory-mcp = { path = "agent-memory-mcp" }
 
 [profile.dev]
 # Keep debug builds reasonably fast; this machine's release builds are already

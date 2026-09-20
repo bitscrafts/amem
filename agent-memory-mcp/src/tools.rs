@@ -42,7 +42,7 @@ use rmcp::{
     schemars,
     tool, tool_handler, tool_router,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use agent_memory_core::MemoryService;
 
@@ -172,7 +172,16 @@ pub struct UpsertInsightInput {
 ///
 /// All fields are optional; omitted fields take the defaults from
 /// [`agent_memory_core::ConsolidateOptions`].
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+///
+/// This is ALSO the REST request-body DTO for `POST /v1/memory/consolidate`
+/// (`agent-memory-server` re-exports this type as `ConsolidateOptionsDto`),
+/// and [`ConsolidateMemoryInput::into_core_options`] is the single shared
+/// mapping both surfaces convert through (spec-01 Phase 2, R12). Adding a
+/// field to `ConsolidateOptions` cannot land on one surface only: the
+/// exhaustive struct literal in `into_core_options` stops compiling until
+/// the field is added here, and this struct is the only input type either
+/// surface uses.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ConsolidateMemoryInput {
     /// Half-life in days for importance decay (default `29.5`).
     #[serde(default)]
@@ -189,6 +198,123 @@ pub struct ConsolidateMemoryInput {
     /// Whether to refit the HNSW quantization codebook (default `false`).
     #[serde(default)]
     pub recalibrate_quantizer: Option<bool>,
+    /// Cosine-similarity threshold for Layer 2 semantic near-duplicate
+    /// merging (default `0.92`).
+    #[serde(default)]
+    pub cosine_merge_threshold: Option<f64>,
+    /// Cosine lower bound for Layer 3 LLM validation (default `0.75`).
+    #[serde(default)]
+    pub cosine_llm_threshold: Option<f64>,
+    /// Include the LLM-free importance re-scoring pass in this run
+    /// (default `false`).
+    #[serde(default)]
+    pub rescore_importance: Option<bool>,
+    /// Optional per-request LLM configuration override. When provided,
+    /// overrides any `llm-config.json` loaded at startup for this run only.
+    /// Gated on the `llm` feature (part of this crate's default feature
+    /// set) — dropping it silently would re-create the P5 option-parity
+    /// defect (spec-01 Phase 2, G10).
+    #[cfg(feature = "llm")]
+    #[serde(default)]
+    pub llm_config: Option<LlmConfigInput>,
+    /// When `true`, disables LLM Layer 3 for this single request only
+    /// (default `false`). Gated on the `llm` feature like `llm_config`.
+    #[cfg(feature = "llm")]
+    #[serde(default)]
+    pub disable_llm: Option<bool>,
+}
+
+/// Wire-format input for a per-request LLM configuration override,
+/// mirroring `agent_memory_core::llm::LlmConfig` field-for-field (the core
+/// type does not derive `schemars::JsonSchema`, which the MCP tool schemas
+/// require). Shared by the MCP `consolidate_memory` tool and the REST
+/// `POST /v1/memory/consolidate` body via [`ConsolidateMemoryInput`].
+#[cfg(feature = "llm")]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct LlmConfigInput {
+    /// Base URL of the Ollama-compatible server, e.g. `http://localhost:11434`.
+    pub base_url: String,
+    /// Model tag, e.g. `llama3` or `mistral`.
+    pub model: String,
+    /// Optional bearer token for cloud/authenticated endpoints.
+    #[serde(default)]
+    pub api_key: Option<String>,
+    /// HTTP timeout per LLM call in seconds (default `60`).
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+    /// Maximum retries on transient errors (default `3`).
+    #[serde(default)]
+    pub max_retries: Option<u32>,
+    /// Maximum concurrent LLM calls in flight (default `2`).
+    #[serde(default)]
+    pub max_concurrent: Option<usize>,
+    /// Max tokens generated per response, `num_predict` (default `512`).
+    #[serde(default)]
+    pub num_predict: Option<u32>,
+    /// `Some(false)` disables chain-of-thought in the Ollama options block.
+    #[serde(default)]
+    pub think: Option<bool>,
+}
+
+#[cfg(feature = "llm")]
+impl LlmConfigInput {
+    /// Convert to the core [`agent_memory_core::llm::LlmConfig`], applying
+    /// the same per-field fallbacks the REST DTO previously applied
+    /// (`timeout_secs` 60, `max_retries` 3, `max_concurrent` 2,
+    /// `num_predict` 512) so the wire contract is unchanged.
+    pub fn into_core(self) -> agent_memory_core::llm::LlmConfig {
+        agent_memory_core::llm::LlmConfig {
+            base_url: self.base_url,
+            model: self.model,
+            api_key: self.api_key,
+            timeout_secs: self.timeout_secs.unwrap_or(60),
+            max_retries: self.max_retries.unwrap_or(3),
+            max_concurrent: self.max_concurrent.unwrap_or(2),
+            num_predict: self.num_predict.unwrap_or(512),
+            think: self.think,
+        }
+    }
+}
+
+impl ConsolidateMemoryInput {
+    /// The single shared mapping from the wire option set to
+    /// [`agent_memory_core::ConsolidateOptions`] (spec-01 Phase 2, R12).
+    ///
+    /// Both the MCP `consolidate_memory` tool and the REST
+    /// `POST /v1/memory/consolidate` handler convert through this function,
+    /// so the two surfaces cannot drift: the struct literal below is
+    /// exhaustive over `ConsolidateOptions`'s fields, so adding a field to
+    /// the core options stops compiling until it is added to this shared
+    /// input type — which both surfaces then accept at once. There is
+    /// deliberately no `..default` catch-all spread here: a catch-all
+    /// would let a new core option land on neither surface silently.
+    pub fn into_core_options(self) -> agent_memory_core::ConsolidateOptions {
+        let d = agent_memory_core::ConsolidateOptions::default();
+        #[cfg(feature = "llm")]
+        let llm_config_override = self.llm_config.map(LlmConfigInput::into_core);
+        agent_memory_core::ConsolidateOptions {
+            half_life_days: self.half_life_days.unwrap_or(d.half_life_days),
+            decay_floor: self.decay_floor.unwrap_or(d.decay_floor),
+            archive_grace_days: self.archive_grace_days.unwrap_or(d.archive_grace_days),
+            merge_similarity_threshold: self
+                .merge_similarity_threshold
+                .unwrap_or(d.merge_similarity_threshold),
+            recalibrate_quantizer: self
+                .recalibrate_quantizer
+                .unwrap_or(d.recalibrate_quantizer),
+            cosine_merge_threshold: self
+                .cosine_merge_threshold
+                .unwrap_or(d.cosine_merge_threshold),
+            cosine_llm_threshold: self
+                .cosine_llm_threshold
+                .unwrap_or(d.cosine_llm_threshold),
+            rescore_importance: self.rescore_importance.unwrap_or(d.rescore_importance),
+            #[cfg(feature = "llm")]
+            llm_config: llm_config_override,
+            #[cfg(feature = "llm")]
+            disable_llm: self.disable_llm.unwrap_or(false),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -568,22 +694,10 @@ impl AgentMemoryTools {
             }
         }
 
-        let defaults = agent_memory_core::ConsolidateOptions::default();
-        let opts = agent_memory_core::ConsolidateOptions {
-            half_life_days: input.half_life_days.unwrap_or(defaults.half_life_days),
-            decay_floor: input.decay_floor.unwrap_or(defaults.decay_floor),
-            archive_grace_days: input.archive_grace_days.unwrap_or(defaults.archive_grace_days),
-            merge_similarity_threshold: input
-                .merge_similarity_threshold
-                .unwrap_or(defaults.merge_similarity_threshold),
-            recalibrate_quantizer: input
-                .recalibrate_quantizer
-                .unwrap_or(defaults.recalibrate_quantizer),
-            // Fill all remaining fields (cosine thresholds, optional llm_config)
-            // from defaults so this literal compiles regardless of which optional
-            // features are active on agent-memory-core.
-            ..defaults
-        };
+        // Convert through the shared mapping (spec-01 Phase 2, R12) — the
+        // same `into_core_options` the REST `POST /v1/memory/consolidate`
+        // handler uses, so the two surfaces cannot drift.
+        let opts = input.into_core_options();
         match self.memory.consolidate(opts).await {
             Ok(report) => serde_json::to_string(&report)
                 .unwrap_or_else(|e| serde_json::json!({"error": e.to_string()}).to_string()),

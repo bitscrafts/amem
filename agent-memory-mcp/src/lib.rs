@@ -1,10 +1,15 @@
 //! Library target for `agent-memory-mcp`.
 //!
-//! Exposes the public modules so integration tests (under `tests/`) can import
-//! `AgentMemoryTools` and its input types directly without going through the
-//! binary entry point (`main.rs`), plus [`build_router`] — the single place
-//! where the rmcp `StreamableHttpService` transport is configured. Both
-//! `main.rs` and the HTTP-level smoke tests use it, so tests exercise the
+//! Since spec-01 Phase 2 this crate is library-only: the standalone MCP
+//! binary was removed and the single `amem` binary (`agent-memory-server`)
+//! mounts the router built here at `/mcp` over its own `Arc<dyn
+//! MemoryService>` — one process, one store (R8/R9/R10).
+//!
+//! Exposes the public modules so integration tests (under `tests/`) and the
+//! amem server can import `AgentMemoryTools` and its input types directly,
+//! plus [`build_router`] — the single place where the rmcp
+//! `StreamableHttpService` transport is configured. Both the server's route
+//! composition and the HTTP-level smoke tests use it, so tests exercise the
 //! exact production transport configuration.
 
 pub mod tools;

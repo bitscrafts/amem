@@ -4,9 +4,16 @@
 always run amen as system starts!"* — plus *"try to keep everything under the
 ~/.local folder"*.
 
-Unit files in this directory:
-- `agent-memory-rest.service`
-- `agent-memory-mcp.service`
+**Topology since spec-01 Phase 2 (2026-09-20):** amem is ONE process. The
+single binary `~/.local/bin/amem` serves the REST routes (`/v1/*`) and the
+MCP tool surface (`/mcp`) on the one listener — port 7420 — over one store
+(`data/rest`). The former second unit/second process
+(`agent-memory-mcp.service`, port 7421, own redb under `data/mcp`) is
+retired; its store was left on disk untouched. See
+`docs/ops/SINGLE-PROCESS-TOPOLOGY.md`.
+
+Unit file in this directory:
+- `amem.service`
 
 ---
 
@@ -53,26 +60,40 @@ The container units rely on exactly this already.
 
 ```bash
 LNX=mvcorrea@10.10.10.217
-scp deploy/systemd/agent-memory-rest.service \
-    deploy/systemd/agent-memory-mcp.service  $LNX:/tmp/
+scp deploy/systemd/amem.service  $LNX:/tmp/
 ssh $LNX 'mkdir -p ~/.local/share/systemd/user && \
-          cp /tmp/agent-memory-*.service ~/.local/share/systemd/user/ && \
+          cp /tmp/amem.service ~/.local/share/systemd/user/ && \
           systemctl --user daemon-reload'
 ```
+
+**Retiring the old units** (after installing `amem.service`): stop and disable
+the two phase-1 units and remove their files, then enable the single one —
+
+```bash
+ssh $LNX 'systemctl --user stop agent-memory-rest.service agent-memory-mcp.service 2>/dev/null; \
+          systemctl --user disable agent-memory-rest.service agent-memory-mcp.service 2>/dev/null; \
+          rm -f ~/.local/share/systemd/user/agent-memory-rest.service \
+                ~/.local/share/systemd/user/agent-memory-mcp.service; \
+          systemctl --user daemon-reload && \
+          systemctl --user enable --now amem.service'
+```
+
 
 Verify no shadowing occurred — this must print the **generator** path while the
 container is still the intended runtime:
 
 ```bash
-ssh $LNX 'systemctl --user show agent-memory-rest.service -p FragmentPath --value'
-# expect: /run/user/1000/systemd/generator/agent-memory-rest.service
+ssh $LNX 'systemctl --user show amem.service -p FragmentPath --value'
+# expect: /run/user/1000/systemd/generator/...container unit... (or nothing
+# once the quadlet is gone) — i.e. NOT ~/.local/share/systemd/user/amem.service
+# until you deliberately remove the container unit.
 ```
 
 ## Enable and start (at cutover)
 
 ```bash
-ssh $LNX 'systemctl --user enable --now agent-memory-rest.service agent-memory-mcp.service'
-ssh $LNX 'systemctl --user is-enabled agent-memory-rest.service'      # -> enabled
+ssh $LNX 'systemctl --user enable --now amem.service'
+ssh $LNX 'systemctl --user is-enabled amem.service'      # -> enabled
 ```
 
 **What `enable` actually does here — verified 2026-09-20.** Because the unit
@@ -80,8 +101,8 @@ lives in `~/.local/share/systemd/user`, enabling creates a symlink in
 `~/.config/systemd/user/default.target.wants/` pointing back at it:
 
 ```
-Created symlink ~/.config/systemd/user/default.target.wants/agent-memory-rest.service
-   → ~/.local/share/systemd/user/agent-memory-rest.service
+Created symlink ~/.config/systemd/user/default.target.wants/amem.service
+   → ~/.local/share/systemd/user/amem.service
 ```
 
 That symlink is **persistent** (it is in `~/.config`, not `/run`), which is what
@@ -98,17 +119,31 @@ it, the user manager would not start until someone logged in.
 ## Verify
 
 ```bash
-ssh $LNX 'systemctl --user is-active agent-memory-rest.service
+ssh $LNX 'systemctl --user is-active amem.service
           curl -sf http://localhost:7420/v1/health; echo
-          systemctl --user show agent-memory-rest.service -p WantedBy,Restart,FragmentPath'
+          systemctl --user show amem.service -p WantedBy,Restart,FragmentPath'
 ```
+
+Also verify BOTH surfaces answer on the one port:
+
+```bash
+ssh $LNX 'curl -sf http://localhost:7420/v1/health; echo          # REST liveness
+          curl -s -X POST http://localhost:7420/mcp \
+               -H "content-type: application/json" \
+               -H "accept: application/json, text/event-stream" \
+               -d "{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}" | head -c 200; echo'
+```
+
+Nothing listens on 7421 any more — the MCP surface moved inside the 7420
+process (`POST http://10.10.10.217:7420/mcp`).
+
 
 Expected: active, `{"status":"ok"}`, `WantedBy=default.target`,
 `Restart=always`, and `FragmentPath` now under `~/.local/share/systemd/user/`.
 
 ## Restart behaviour
 
-Both units carry `Restart=always`, `RestartSec=5`, `TimeoutStartSec=90`.
+The single unit carries `Restart=always`, `RestartSec=5`, `TimeoutStartSec=90`.
 The 90 s start timeout exists because the REST service loads a ~1.1 GB concept
 graph (plus the ONNX model cache on first use); the container used a 60 s health
 start period for the same reason.
@@ -131,11 +166,12 @@ which cannot move while the container bind-mounts it:
 
 | what | path |
 |---|---|
-| binaries | `~/.local/bin/agent-memory-server`, `~/.local/bin/agent-memory-mcp` |
+| binaries | `~/.local/bin/amem` (the only binary since Phase 2) |
 | units (this dir) | `~/.local/share/systemd/user/` |
 | verified backup | `~/.local/share/amem/backups/pre-native-<ts>/` |
 | rehearsal copy | `~/.local/share/amem/scratch/` |
 | **live data (do not move yet)** | `~/podman/PROJECTS/on-research/experiments/agent-memory/data/` |
+| **retired store (left in place)** | `~/.local/share/amem/data/mcp/` — no process writes it since Phase 2; do not delete until a review says so |
 
 The live data path is referenced by the running container
 (`Volume=/podman/.../data:/data`) and by the amem REST/MCP units. Relocating it
@@ -144,7 +180,14 @@ tidy-up.
 
 ## Rollback
 
-Stop and disable the native units, remove the files from
-`~/.local/share/systemd/user/`, `daemon-reload`, then start the container units.
-Both read the **same** data directory, so nothing is re-copied — but only one
-may run at a time (redb is single-writer).
+Stop and disable the native unit, remove the file from
+`~/.local/share/systemd/user/`, `daemon-reload`, then start the container unit.
+The container reads the **same** data directory, so nothing is re-copied — but
+only one may run at a time (redb is single-writer).
+
+Rollback to the pre-Phase-2 two-process topology additionally needs the old
+`agent-memory-mcp` binary rebuilt (`cargo build --release -p agent-memory-mcp`
+no longer produces it — the crate is library-only) and the old
+`agent-memory-mcp.service` restored from git history. That is deliberate: the
+second process existed only to lose writes into its own empty store (spec-01
+P1–P4).
