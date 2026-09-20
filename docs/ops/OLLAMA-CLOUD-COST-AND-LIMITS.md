@@ -46,6 +46,42 @@ own Hermes traffic, and it is the control: the counter mechanism *is* live and
 does update promptly. So the null result for nemotron is a real null, not a
 frozen endpoint.
 
+## Two light models measured
+
+| Model | burst | its own count | usage bar | verdict |
+|---|---|---|---|---|
+| `nemotron-3-nano:30b` | 30 | **+30 exactly** | **0.003 / 0.995 → unchanged** (immediate *and* after 120 s) | recorded, **not billed** |
+| `gpt-oss:20b` | 25 | **+25 exactly** | **unchanged** at the time of that run | recorded, **not billed** |
+
+Both are MoE-light (nemotron ~3B active of 30B; `gpt-oss:20b` a 20B) and both sit
+in Ollama's lighter usage levels, consistent with the published scheme.
+
+**A note on `gpt-oss:20b` in particular:** on its first run it did **not appear in
+the per-model lists at all** — zero tracked keys — and the bar did not move. It
+only surfaced in the lists on a later run. So "absent from the lists" is not
+evidence of anything either; it may simply be reporting lag. Only the pair
+(count grew **and** bar unmoved) is informative.
+
+## The limit of this measurement (read before quoting it)
+
+**The bar is reported to three decimals, and it lags.** Two consequences:
+
+1. **`0.001` = 0.1% of the whole allowance.** A burst of tens of calls cannot
+   distinguish "consumes nothing" from "consumes less than 0.001". To rule out a
+   small true cost you must scale the burst up — while accepting that if the model
+   *is* metered, those calls spend real quota.
+2. **Other traffic on this machine is constant** (our own agent sessions use
+   `deepseek-v4.1-flash`), so a bar movement cannot be attributed to the model
+   under test unless the ambient control is still. An earlier version of the
+   check script reported "**DOES consume quota**" for `gpt-oss:20b` on exactly
+   this confound — the bar had moved 0.001, but so had the control. It now says
+   **inconclusive** unless the control is quiet.
+
+So the precise, defensible claim is: **at the resolution the API reports, these
+models do not move the bar, and no dollar cost is recorded.** That is enough to
+justify using them freely, and not enough to claim a rigorous zero. `deploy/check-ollama-usage.py`
+implements the measurement and states its own limits in the output.
+
 ## Why (published tiering)
 
 Ollama Cloud meters the free tier by **GPU time / infrastructure utilisation**,
