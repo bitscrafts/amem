@@ -38,7 +38,7 @@ rollback.
 The live store is on the **root** volume (64 GB free), not the larger `/podman`
 volume — accepted deliberately by the owner.
 
-## Boot-start (verified)
+## Boot-start (verified by test, not by inspection)
 
 Two things, both confirmed on the host:
 
@@ -50,6 +50,39 @@ Two things, both confirmed on the host:
    regenerated each boot.
 
 `systemctl --user is-enabled agent-memory-rest.service` → `enabled`.
+
+**The boot path was tested end to end on 2026-09-20:**
+
+```bash
+systemctl --user stop agent-memory-rest.service agent-memory-mcp.service
+#   -> inactive / inactive, health 000
+systemctl --user start default.target          # what systemd does at boot
+#   -> active / active, health 200 (after ~14s: the graph load)
+```
+
+Starting `default.target` is precisely what a lingering user manager does at
+boot, so this verifies the wiring rather than merely describing it. Note that a
+first attempt was a **weak proxy** — starting `default.target` while the
+services were already active proves nothing; the check is only meaningful after
+stopping them first.
+
+After the cycle: `hermes hooks doctor` healthy, knowledge intact (437 items, same
+top item), and a fresh session's ledger record landed in the store — the whole
+read/write loop works through the native service after a restart.
+
+## Both services are native
+
+```
+7420  agent-memory-server   pid 1031658   data: ~/.local/share/amem/data/rest
+7421  agent-memory-mcp      pid 1031659   data: ~/.local/share/amem/data/mcp
+```
+
+Both listen as ordinary host processes (previously via *rootlessport* for the
+containers).
+
+**Do not conflate the two MCPs.** The Hermes agent-memory integration is a
+separate Python bridge (`/root/.hermes/hooks/agent-memory-mcp.py`, wired in
+`config.yaml`); it is *not* the `agent-memory-mcp` binary on 7421.
 
 ---
 
