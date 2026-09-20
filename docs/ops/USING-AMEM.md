@@ -69,27 +69,40 @@ amem --help          # full list, with defaults
 amem --version       # which build is installed
 ```
 
-## 4. THE THING THAT WILL BITE YOU: a relative `--data-dir`
+## 4. `--data-dir` is REQUIRED and must be ABSOLUTE
 
-`--data-dir` defaults to **`./data`** — *relative*. Run the binary by hand from
-an arbitrary directory and it will create, and happily serve, an **empty store
-there**, reporting `{"status":"ok"}` the whole time. Measured:
+There is **no default**. Omitting it is refused:
 
 ```
-$ cd /tmp/somewhere && amem --bind-port 7455
-$ ls                       → data/          (created here, empty)
-$ curl .../v1/health       → status ok, store.empty true, live_items 0
+$ amem
+error: the following required arguments were not provided:
+  --data-dir <DATA_DIR>
 ```
 
-Two guards now exist, and you should use both:
+This is deliberate, and it replaced a real defect. `--data-dir` used to default
+to the **relative** `./data`, so running the binary by hand from a home
+directory created and served an **empty store** there while reporting
+`{"status":"ok"}`. Observed live on 2026-09-20: a bare `amem` from `~` made
+`~/data` (0 items, 1.6 MB) and announced "ok" — the two-store failure mode,
+reproduced by one keystroke. A startup **warning** was tried first and was not
+enough: the junk store still got created and the service still looked healthy.
 
-1. **A startup warning** when the path is relative — it names the resolved
-   location and says the store may be empty.
-2. **`store.data_dir` in the health body** — the authoritative answer to "which
-   store is this?"
+A **relative** path is now refused too, before any store is opened — so a
+rejected run leaves nothing behind:
 
-**Rule: always pass an absolute `--data-dir` when running by hand.** The systemd
-unit always does.
+```
+$ amem --data-dir ./data
+Error: AGENT_MEMORY_DATA_DIR / --data-dir must be an ABSOLUTE path, got "./data".
+A relative path resolves against the current directory, so it silently creates
+and serves an EMPTY store — and reports healthy while doing it. ...
+```
+
+Every legitimate caller already passes it: the systemd unit sets
+`AGENT_MEMORY_DATA_DIR`, `deploy/cron/amem-consolidate-cron.sh` and
+`deploy/install.sh` export it.
+
+**Rule: pass an absolute `--data-dir` (or set `AGENT_MEMORY_DATA_DIR`) whenever
+you run this by hand.**
 
 ## 5. Verify — assert identity, never just "it replied"
 

@@ -44,6 +44,33 @@ async fn main() -> anyhow::Result<()> {
     logging::init_tracing();
 
     let config = ServerConfig::parse();
+
+    // Refuse a relative data dir BEFORE anything touches the filesystem.
+    //
+    // Order matters and was learned the hard way: this check used to sit after
+    // the store was constructed, so the run was rejected but had ALREADY created
+    // the redb, the concept-graph JSON and the tantivy index in the junk
+    // location. "Refused" must mean "left nothing behind", otherwise the next
+    // run of the right command finds a stray empty store and cannot tell it
+    // from a real one.
+    //
+    // Why a refusal rather than the warning that used to live here: the warning
+    // still let the empty store be created and the service come up looking
+    // healthy — the two-store failure mode (spec-01 P3 / register C14) reached
+    // by one keystroke. Observed live on 2026-09-20: a bare `amem` run from a
+    // home directory made `~/data` with 0 items and announced "ok".
+    if !config.data_dir.is_absolute() {
+        anyhow::bail!(
+            "AGENT_MEMORY_DATA_DIR / --data-dir must be an ABSOLUTE path, got {:?}.\n\
+             A relative path resolves against the current directory, so it silently \
+             creates and serves an EMPTY store — and reports healthy while doing it. \
+             Pass an absolute path, e.g.\n  \
+             amem --data-dir /home/<you>/.local/share/amem/data/rest\n\
+             (the systemd unit sets AGENT_MEMORY_DATA_DIR for the service).",
+            config.data_dir
+        );
+    }
+
     // Coerce AgentMemory to Arc<dyn MemoryService> at the construction boundary —
     // every downstream module (routes, handlers) only sees the trait object.
     let memory: Arc<dyn agent_memory_core::MemoryService> =
@@ -63,30 +90,6 @@ async fn main() -> anyhow::Result<()> {
 
     let addr = format!("{}:{}", config.bind_addr, config.bind_port);
     logging::log_identity(&addr, &store_stats);
-
-    // Install-time / use-time hazard (spec-01 Phase 2 install caveats): the
-    // `--data-dir` default is RELATIVE ("./data"). Running this binary by hand
-    // from an arbitrary directory therefore creates and serves an EMPTY store
-    // *there*, and it looks completely healthy — the same failure shape as the
-    // two-store defect this phase removed. The reported `store.data_dir` makes
-    // it visible, but only to someone who looks. Say it out loud instead.
-    //
-    // Warn (never refuse): a relative path is legitimate for a throwaway
-    // development run, and the systemd unit always sets an absolute one.
-    if !config.data_dir.is_absolute() {
-        tracing::warn!(
-            data_dir = %config.data_dir.display(),
-            resolved = %store_stats
-                .as_ref()
-                .ok()
-                .and_then(|s| s.data_dir.clone())
-                .unwrap_or_else(|| "<unresolved>".to_string()),
-            "AGENT_MEMORY_DATA_DIR is RELATIVE — this store is at a location that \
-             depends on the current directory. If you expected the production store, \
-             you are serving an EMPTY one and this service will look healthy. Pass an \
-             absolute path."
-        );
-    }
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     axum::serve(listener, router).await?;

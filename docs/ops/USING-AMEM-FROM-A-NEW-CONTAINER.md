@@ -104,9 +104,12 @@ def search(q, topic="workspace", k=5):
 ## 4. What a new container must NOT do
 
 - **Do not run the amem binary locally** expecting the shared store. It opens
-  whatever `AGENT_MEMORY_DATA_DIR` points at — the default is `./data`, so a
-  local run creates an **empty** store in the working directory and looks
-  perfectly healthy. Only the host service holds the real store.
+  whatever `AGENT_MEMORY_DATA_DIR` points at, and since 2026-09-20 that argument
+  is **required** with no default — a bare `amem` is refused outright, and a
+  relative path is rejected before any store is opened. (Before that, it
+  defaulted to `./data` and a local run silently created an **empty** store in
+  the working directory that looked perfectly healthy.) Only the host service
+  holds the real store.
 - **Do not use port 7421.** It no longer exists. Any snippet you find with it is
   pre-2026-09-20.
 - **Do not assume `scope` is a string.** It is an object: `{"type":"global"}`;

@@ -97,15 +97,18 @@ All configuration is via environment variables (or CLI flags via clap):
 |----------|---------|-------------|
 | `AGENT_MEMORY_BIND_ADDR` | `0.0.0.0` | Bind address |
 | `AGENT_MEMORY_BIND_PORT` | `7420` | Port — serves REST **and** MCP |
-| `AGENT_MEMORY_DATA_DIR` | `./data` | **The store** (redb, tantivy index, concept graph) |
+| `AGENT_MEMORY_DATA_DIR` | **required** | **The store** (redb, tantivy index, concept graph) — no default |
 | `AGENT_MEMORY_BEARER_TOKEN` | _(none)_ | Optional bearer token (all routes except health) |
 | `FASTEMBED_CACHE_DIR` | `.fastembed_cache` | AllMiniLML6V2 ONNX model weights (~23 MB) |
 
-> **`AGENT_MEMORY_DATA_DIR` defaults to a RELATIVE path.** Running the binary by
-> hand therefore creates and serves an **empty store in the current directory**,
-> and the service still reports `{"status":"ok"}`. A startup warning now fires
-> for a relative path, and `GET /v1/health` reports `store.data_dir` — always
-> check it. Pass an absolute path when running by hand; the systemd unit does.
+> **`AGENT_MEMORY_DATA_DIR` has NO default, and must be ABSOLUTE.** It used to
+> default to the relative `./data`, so a bare invocation created and served an
+> **empty store in the current directory** while reporting `{"status":"ok"}` —
+> observed live: a bare `amem` run from `~` made `~/data` with 0 items and
+> announced "ok". A warning was tried first and was not enough, so the argument
+> is now **required** and a relative path is **refused before any store is
+> opened**, leaving nothing behind. `amem --version` prints the build identity
+> and `GET /v1/health` reports `store.data_dir` and `build` — check both.
 
 > **Historical note, kept because it caused a real defect:** this table used to
 > list `AGENT_MEMORY_MCP_BIND_PORT=7421` and carried the advice *"each service

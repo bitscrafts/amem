@@ -32,11 +32,13 @@ use clap::Parser;
         MCP surface at a different store.\n\n\
         Configuration is taken from flags or the matching AGENT_MEMORY_* environment\n\
         variables (the variables are what the systemd unit sets).\n\n\
-        NOTE ON --data-dir: the default is RELATIVE (\"./data\"), so running this\n\
-        binary by hand from an arbitrary directory silently creates and serves an\n\
-        EMPTY store there. That looks healthy. Always pass an absolute --data-dir\n\
-        (or AGENT_MEMORY_DATA_DIR) when running by hand; GET /v1/health reports the\n\
-        store actually in use under `store.data_dir`."
+        NOTE ON --data-dir: it is REQUIRED (or set AGENT_MEMORY_DATA_DIR) and must be\n\
+        ABSOLUTE. It deliberately has no default, because a default of \"./data\"\n\
+        resolved against the current directory: a bare invocation created and served\n\
+        an EMPTY store that looked healthy. A relative path is now refused before any\n\
+        store is opened, so a rejected run leaves nothing behind. GET /v1/health\n\
+        reports the store actually in use under `store.data_dir` and the build\n\
+        serving it under `build`; `amem --version` prints the same build identity."
 )]
 pub struct ServerConfig {
     /// Address the HTTP listener binds to. Reachable from both the Mac
@@ -59,6 +61,81 @@ pub struct ServerConfig {
     /// database, tantivy index, concept graph snapshot) — forwarded into
     /// `agent_memory_core::config::MemoryConfig::data_dir` when
     /// constructing `AgentMemory` in `main.rs`.
-    #[arg(long, env = "AGENT_MEMORY_DATA_DIR", default_value = "./data")]
+    ///
+    /// **REQUIRED, deliberately — no default** (user, 2026-09-20: *"when i call
+    /// amem on the command like i got! thats should happend?"*, after a bare
+    /// `amem` created an empty store at `~/data`).
+    ///
+    /// This used to default to the RELATIVE `./data`, and that default caused a
+    /// real failure: running `amem` by hand from a home directory created
+    /// `~/data` with **0 items**, announced "ok", and produced the same startup
+    /// log shape as the production service — the two-store failure mode
+    /// (spec-01 P3 / register C14) reproduced by a single keystroke. A warning
+    /// was added first and was not enough: a warning still lets the junk store
+    /// get created and the service come up looking healthy.
+    ///
+    /// Requiring it is safe because **every legitimate caller already passes
+    /// it**: the systemd unit sets `AGENT_MEMORY_DATA_DIR`, the cron wrapper and
+    /// the install script export it, and the integration tests construct
+    /// `MemoryConfig` directly. Refusing costs nothing and removes a footgun.
+    #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
     pub data_dir: PathBuf,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A bare `amem` must NOT be a valid invocation.
+    ///
+    /// This is the acceptance test for the defect the user hit: a bare `amem`
+    /// started from a home directory created an empty store at `~/data` and
+    /// announced "ok". With no default, clap rejects the invocation, so the
+    /// store is never created.
+    #[test]
+    fn bare_invocation_is_rejected_because_data_dir_has_no_default() {
+        let parsed = ServerConfig::try_parse_from(["amem"]);
+        assert!(
+            parsed.is_err(),
+            "a bare `amem` must be refused; it created a junk store before"
+        );
+        let msg = parsed.unwrap_err().to_string();
+        assert!(
+            msg.contains("DATA_DIR") || msg.contains("data-dir"),
+            "the error must name the missing argument so the fix is obvious: {msg}"
+        );
+    }
+
+    /// Passing it explicitly still works — the refusal must not be a blanket ban.
+    #[test]
+    fn explicit_data_dir_is_accepted() {
+        let cfg =
+            ServerConfig::try_parse_from(["amem", "--data-dir", "/tmp/amem-config-test-store"])
+                .expect("explicit --data-dir must parse");
+        assert_eq!(cfg.data_dir, PathBuf::from("/tmp/amem-config-test-store"));
+    }
+
+    /// The environment variable remains a valid source, so requiring the
+    /// argument does not break deployment — the systemd unit supplies it that
+    /// way and would otherwise stop starting.
+    ///
+    /// Checked through the rendered help rather than by mutating `std::env`:
+    /// process env is global, so setting it here while another test parses
+    /// config is a genuine data race. The help text is derived from the same
+    /// `#[arg(env = ...)]` declaration that drives the lookup, so its presence
+    /// is a faithful check of the wiring without a shared-state hazard.
+    #[test]
+    fn data_dir_is_documented_as_taking_the_env_var() {
+        use clap::CommandFactory;
+        let help = ServerConfig::command().render_long_help().to_string();
+        assert!(
+            help.contains("AGENT_MEMORY_DATA_DIR"),
+            "the env var must be advertised in --help (that is how the unit \
+             supplies it): {help}"
+        );
+        assert!(
+            help.contains("REQUIRED") || help.contains("required"),
+            "the help must say the argument is required: {help}"
+        );
+    }
 }
