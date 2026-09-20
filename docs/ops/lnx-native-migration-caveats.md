@@ -55,15 +55,43 @@ writers shared one. That is the only safe way to rehearse.
 containers. A native rehearsal must therefore bind a free port (7430 was used).
 A `404` from `/v1/health` means wrong route or port — not a broken binary.
 
-### C12. Installing a same-named unit file shadows the container's unit
+### C12. Unit install location decides whether the cutover is safe or accidental
 
-A user unit at `~/.config/systemd/user/agent-memory-rest.service` overrides the
-quadlet-generated `/run/user/1000/systemd/generator/agent-memory-rest.service`.
-`FragmentPath` flips immediately while the running container is untouched — so
-the definition becomes native while production is still the container, and a
-later routine `systemctl --user restart` would silently start the native
-service. **Install the native units only at cutover.** See
-`deploy/systemd/README.md`.
+A user unit at `~/.config/systemd/user/agent-memory-rest.service` **overrides**
+the quadlet-generated unit. Observed live: `FragmentPath` flips immediately,
+while the already-running container process is unaffected. The definition
+becomes native while production is still the container, so a later routine
+`systemctl --user restart` would start the native service with no deliberate
+cutover.
+
+**The fix — install to `~/.local/share/systemd/user/` instead.** Search-path
+precedence (earlier wins), measured with `systemd-analyze --user unit-paths`:
+
+```
+ 5  ~/.config/systemd/user              <- would shadow the container
+ 9  /run/user/1000/systemd/generator    <- the container's quadlet units
+10  ~/.local/share/systemd/user         <- loses to the generator
+```
+
+Because the `~/.local` path sits **below** the generator, units there do not
+shadow the container: verified after install that `FragmentPath` still resolves
+to the generator. They stay inert until the quadlet `.container` files are
+removed, which makes the cutover explicit. This also satisfies the user's
+preference to keep everything under `~/.local`. See `deploy/systemd/README.md`.
+
+### C14. Everything amem-owned lives under `~/.local`, except the live data
+
+Per the user's instruction to keep things under `~/.local`, these were moved
+there on 2026-09-20: binaries (`~/.local/bin/`), the verified backup
+(`~/.local/share/amem/backups/`), the rehearsal copy
+(`~/.local/share/amem/scratch/`), and the units
+(`~/.local/share/systemd/user/`). The backup was **re-verified after the move**
+— 49/49 checksums OK — because a move is a filesystem operation worth confirming.
+
+The **live data directory** (`~/podman/PROJECTS/on-research/experiments/
+agent-memory/data/`) is the exception, and deliberately so: the running container
+bind-mounts it (`Volume=/podman/.../data:/data`). Moving it would break the
+mount. Relocating it is a separate step, after the container is retired.
 
 ### C13. Boot-start prerequisites are already satisfied
 

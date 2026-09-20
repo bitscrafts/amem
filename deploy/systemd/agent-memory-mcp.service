@@ -3,6 +3,11 @@
 #
 # Replaces ~/.config/containers/systemd/agent-memory-mcp.container.
 #
+# INSTALL LOCATION — deliberately ~/.local/share/systemd/user, NOT
+# ~/.config/systemd/user. See agent-memory-rest.service for the full precedence
+# explanation: the ~/.local path sits BELOW the quadlet generator, so a unit
+# here does not shadow the container's unit and the cutover stays explicit.
+#
 # The MCP process has its OWN data directory (data/mcp) — a separate redb file
 # and fulltext index from the REST service. Both stores must be migrated; see
 # docs/ops/KNOWLEDGE-PRESERVATION.md.
@@ -17,10 +22,10 @@ After=agent-memory-rest.service
 
 [Service]
 Type=simple
-ExecStart=/home/mvcorrea/.local/bin/agent-memory-mcp
+ExecStart=%h/.local/bin/agent-memory-mcp
 
-Environment=AGENT_MEMORY_DATA_DIR=/home/mvcorrea/podman/PROJECTS/on-research/experiments/agent-memory/data/mcp
-Environment=FASTEMBED_CACHE_DIR=/home/mvcorrea/podman/PROJECTS/on-research/experiments/agent-memory/data/models
+Environment=AGENT_MEMORY_DATA_DIR=%h/podman/PROJECTS/on-research/experiments/agent-memory/data/mcp
+Environment=FASTEMBED_CACHE_DIR=%h/podman/PROJECTS/on-research/experiments/agent-memory/data/models
 
 TimeoutStartSec=90
 Restart=always

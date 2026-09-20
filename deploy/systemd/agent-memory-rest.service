@@ -5,6 +5,19 @@
 #   ~/.config/containers/systemd/agent-memory-rest.container
 # which is generated into agent-memory-rest.service by podman-user-generator.
 #
+# INSTALL LOCATION — deliberately ~/.local/share/systemd/user, NOT
+# ~/.config/systemd/user. Verified with `systemd-analyze --user unit-paths`
+# (earlier in the list wins):
+#     5  ~/.config/systemd/user
+#     9  /run/user/1000/systemd/generator      <- the container's quadlet unit
+#    10  ~/.local/share/systemd/user
+# Because this path sits BELOW the generator, a unit here does NOT shadow the
+# container unit. Installing into ~/.config/systemd/user DOES shadow it
+# immediately (observed live), which would make a later routine
+# `systemctl --user restart` silently start the native service. Placing the
+# units here makes them inert until the quadlet file is removed — the cutover
+# becomes explicit instead of accidental, and everything stays under ~/.local.
+#
 # WHY A PLAIN USER UNIT WORKS AT BOOT: mvcorrea has `Linger=yes`
 # (verify: `loginctl show-user mvcorrea | grep Linger`). With linger enabled,
 # systemd starts the user's default.target at boot without anyone logging in, so
@@ -22,14 +35,14 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/home/mvcorrea/.local/bin/agent-memory-server
+ExecStart=%h/.local/bin/agent-memory-server
 
 # Same interface as the container it replaces. Paths are rewritten from the
 # in-container /data mount to their host locations.
 Environment=AGENT_MEMORY_BIND_ADDR=0.0.0.0
 Environment=AGENT_MEMORY_BIND_PORT=7420
-Environment=AGENT_MEMORY_DATA_DIR=/home/mvcorrea/podman/PROJECTS/on-research/experiments/agent-memory/data/rest
-Environment=FASTEMBED_CACHE_DIR=/home/mvcorrea/podman/PROJECTS/on-research/experiments/agent-memory/data/models
+Environment=AGENT_MEMORY_DATA_DIR=%h/podman/PROJECTS/on-research/experiments/agent-memory/data/rest
+Environment=FASTEMBED_CACHE_DIR=%h/podman/PROJECTS/on-research/experiments/agent-memory/data/models
 
 # The concept graph is ~1.1 GB and is loaded at start; the container used a 60s
 # health start period for the ONNX model. Give startup the same headroom.
