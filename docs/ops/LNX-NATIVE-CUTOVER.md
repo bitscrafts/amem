@@ -81,19 +81,66 @@ build-side glibc. If the target is older, build on lnx instead.
 
 ## Step 4 — Stop the container and confirm the lock is released
 
+amem runs under **quadlet/systemd**, not podman-compose (verified: the
+containers carry no compose-project label). So `systemctl --user stop` is the
+correct control — and the generated unit has a proper stop path
+(`ExecStop=/usr/bin/podman rm -v -f -i --cidfile=…`), so the container is removed
+and the redb lock released.
+
 ```bash
 ssh $LNX '
   systemctl --user stop agent-memory-rest.service agent-memory-mcp.service
   systemctl --user is-active agent-memory-rest.service || echo "stopped"
-  # Confirm nothing still holds the redb file:
-  podman ps --format "{{.Names}}" | grep -c agent-memory || echo "no amem containers running"
+  podman ps --format "{{.Names}}" | grep agent-memory || echo "no amem containers running"
+  # The real check: nothing may still hold the database file.
+  fuser -v ~/podman/PROJECTS/on-research/experiments/agent-memory/data/rest/agent-memory.redb 2>&1 || echo "lock released"
 '
 curl -s -m 5 -o /dev/null -w 'amem_http=%{http_code}\n' http://10.10.10.217:7420/v1/health
 ```
 
-**Completion criterion**: units inactive, no amem containers, and
-`amem_http=000`. **The service is now down** — this is expected, do not "fix" it
-by restarting the container.
+**Completion criterion**: units inactive, no amem containers, `fuser` shows no
+holder, and `amem_http=000`. **The service is now down** — expected; do not
+"fix" it by restarting the container.
+
+**On `Restart=always`:** the container units set it, so it is worth being precise
+— a *manual* `systemctl stop` moves the unit to `inactive`, and `Restart=` only
+applies to unexpected exits, so it will not fight the stop. Confirmed available:
+`CanStop=yes`, `RefuseManualStop=no`. If a unit ever does come back on its own,
+that is a signal to stop and re-read rather than to retry the stop harder.
+
+## Step 4b — Remove the container definition (this IS the cutover)
+
+This is the act that actually hands over. Until now the native units are inert:
+they sit at `~/.local/share/systemd/user`, which is **below** the quadlet
+generator in systemd's search order, so the container's generated unit still
+wins. Removing the quadlet `.container` files is what makes the native unit
+authoritative (see C12 and `deploy/systemd/README.md`).
+
+```bash
+ssh $LNX '
+  mkdir -p ~/.config/containers/systemd.retired
+  mv ~/.config/containers/systemd/agent-memory-rest.container \
+     ~/.config/containers/systemd/agent-memory-mcp.container \
+     ~/.config/containers/systemd.retired/
+  # If a compose-style network unit exists for amem, retire it too:
+  [ -f ~/.config/containers/systemd/agent-memory.network ] && \
+     mv ~/.config/containers/systemd/agent-memory.network \
+        ~/.config/containers/systemd.retired/ || true
+  systemctl --user daemon-reload
+  systemctl --user reset-failed 2>/dev/null || true
+'
+```
+
+Move aside, never delete — the retired files are the rollback.
+
+**Completion criterion**: the generator no longer produces an amem unit, and the
+native unit is what systemd resolves:
+
+```bash
+ssh $LNX 'systemctl --user show agent-memory-rest.service -p FragmentPath --value'
+# expect ~/.local/share/systemd/user/agent-memory-rest.service
+```
+
 
 ## Step 5 — Install the binaries
 

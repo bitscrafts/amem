@@ -73,8 +73,27 @@ ssh $LNX 'systemctl --user show agent-memory-rest.service -p FragmentPath --valu
 ```bash
 ssh $LNX 'systemctl --user enable --now agent-memory-rest.service agent-memory-mcp.service'
 ssh $LNX 'systemctl --user is-enabled agent-memory-rest.service'      # -> enabled
-ssh $LNX 'ls -la ~/.local/share/systemd/user/default.target.wants/ | grep memory'
 ```
+
+**What `enable` actually does here — verified 2026-09-20.** Because the unit
+lives in `~/.local/share/systemd/user`, enabling creates a symlink in
+`~/.config/systemd/user/default.target.wants/` pointing back at it:
+
+```
+Created symlink ~/.config/systemd/user/default.target.wants/agent-memory-rest.service
+   → ~/.local/share/systemd/user/agent-memory-rest.service
+```
+
+That symlink is **persistent** (it is in `~/.config`, not `/run`), which is what
+makes the service come back after a reboot. Contrast the container's units: they
+resolve to `generated` and their `default.target.wants` symlink lives under
+`/run/user/1000/systemd/generator/`, so it is **regenerated at boot** rather than
+stored — the container gets boot-start from the quadlet generator, not from an
+enabled unit. The native units need the real `enable` shown above.
+
+Boot-start also depends on `Linger=yes` (already set for this account); without
+it, the user manager would not start until someone logged in.
+
 
 ## Verify
 
