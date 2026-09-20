@@ -757,7 +757,8 @@ mod tests {
 
     fn make_config(subdir: &str) -> MemoryConfig {
         let data_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..") // agent-memory workspace root
+            .join("..") // crates/
+            .join("..") // workspace root
             .join("_tmp")
             .join(subdir);
         if data_dir.exists() {

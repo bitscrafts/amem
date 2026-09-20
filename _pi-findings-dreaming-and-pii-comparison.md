@@ -1,6 +1,6 @@
 # amem — idle-time condensation, pii-memory comparison, and a dreaming benchmark
 
-Analysis-only note. Sources: `agent-memory-core/src/{consolidate,conflict}.rs`, `agent-memory-core/src/llm/mod.rs`, and `/projects/pi-improved/crates/pii-memory/src/{lib,decay,consolidate,rrf,doc}.rs`. Verified facts from `_PI-BRIEF.md` are taken as given.
+Analysis-only note. Sources: `crates/core/src/{consolidate,conflict}.rs`, `crates/core/src/llm/mod.rs`, and `/projects/pi-improved/crates/pii-memory/src/{lib,decay,consolidate,rrf,doc}.rs`. Verified facts from `_PI-BRIEF.md` are taken as given.
 
 ---
 
@@ -20,7 +20,7 @@ Proposal: `score = 0.5·min(1, ln(1+ref)/ln(21)) + 0.3·min(1, ln(1+fresh_ref)/l
 
 **Cost and blow-up avoidance.** Re-scoring: 0 LLM calls, one O(n) CPU pass. Summarising: ≤10. Any remaining conflict validation: bounded by pii-style caps (Q2). Nothing scans 3800 pairs to feed the LLM.
 
-**Model and trigger.** The model is a pure config swap: point a second `llm-config.json` (`LlmConfig`, llm/mod.rs:33–73, `load_from_dir` :94–107) at `nemotron-3-nano:30b` with `num_predict` 512 default. The sole trigger today is `POST /v1/memory/consolidate` (routes/mod.rs:73); the "nightly cron" exists only in doc comments (client.rs:16, :417; agent-memory-mcp/src/README.md:33). Smallest trigger: an OS cron/systemd timer curl-POSTing with the bearer token at a fixed low-activity hour — zero new Rust code. ("Idle" detection beyond a fixed hour is server code; don't build it yet.)
+**Model and trigger.** The model is a pure config swap: point a second `llm-config.json` (`LlmConfig`, llm/mod.rs:33–73, `load_from_dir` :94–107) at `nemotron-3-nano:30b` with `num_predict` 512 default. The sole trigger today is `POST /v1/memory/consolidate` (routes/mod.rs:73); the "nightly cron" exists only in doc comments (client.rs:16, :417; crates/mcp/src/README.md:33). Smallest trigger: an OS cron/systemd timer curl-POSTing with the bearer token at a fixed low-activity hour — zero new Rust code. ("Idle" detection beyond a fixed hour is server code; don't build it yet.)
 
 **Do NOT do in v1:** LLM re-scoring of every item (the 3800 mistake with a different prompt), summarise-everything, or new delete paths beyond the existing decay floor (consolidate.rs:883–884).
 

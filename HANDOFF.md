@@ -90,10 +90,10 @@ service.
 | `docs/ops/lnx-native-migration-caveats.md` | C1–C14: native migration record |
 | `docs/ops/KNOWLEDGE-PRESERVATION.md` | the gate for any data operation |
 | `deploy/systemd/amem.service` | the single unit |
-| `agent-memory-server/src/logging.rs` | subscriber + startup identity line |
-| `agent-memory-server/src/routes/{mod,health}.rs` | merged router; enriched health |
-| `agent-memory-core/src/store/redb_store.rs` | `stats()` — live count + canonical paths |
-| `agent-memory-mcp/src/tools.rs` | MCP tools; shared `into_core_options()` mapping |
+| `crates/server/src/logging.rs` | subscriber + startup identity line |
+| `crates/server/src/routes/{mod,health}.rs` | merged router; enriched health |
+| `crates/core/src/store/redb_store.rs` | `stats()` — live count + canonical paths |
+| `crates/mcp/src/tools.rs` | MCP tools; shared `into_core_options()` mapping |
 | `/root/.hermes/hooks/agent-memory-restart.sh` | recovery — **unit names now discovered, not hardcoded** |
 
 ## Guardrails carried forward

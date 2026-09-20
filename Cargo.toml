@@ -1,14 +1,18 @@
 [workspace]
 resolver = "2"
 members = [
-    "agent-memory-core",
-    "agent-memory-server",
-    "agent-memory-mcp",
+    "crates/core",
+    "crates/mcp",
+    "crates/server",
 ]
 
-# NOTE: this is a standalone Cargo workspace (like crates/orki/), deliberately
-# NOT a member of the root on-research Cargo.toml workspace. Build with:
-#   cd crates/agent-memory && cargo check --workspace
+# NOTE: this is a standalone Cargo workspace, deliberately NOT a member of any
+# parent workspace. Standard multi-crate layout: every crate lives under
+# `crates/` and the *crate directory name* is the short role (`core`, `mcp`,
+# `server`) while the package name keeps the full `agent-memory-*` prefix, so
+# `cargo -p agent-memory-core` and directory listing both stay meaningful.
+# Build with:
+#   cargo check --workspace
 
 [workspace.package]
 version = "0.1.0"
@@ -90,8 +94,8 @@ rmcp = { version = "2.2", features = ["server", "transport-streamable-http-serve
 async-trait = "0.1"
 
 # Workspace crates
-agent-memory-core = { path = "agent-memory-core" }
-agent-memory-mcp = { path = "agent-memory-mcp" }
+agent-memory-core = { path = "crates/core" }
+agent-memory-mcp = { path = "crates/mcp" }
 
 [profile.dev]
 # Keep debug builds reasonably fast; this machine's release builds are already

@@ -21,9 +21,9 @@ BEFORE (two processes, two stores)        AFTER (one process, one store)
   **same** `Arc<dyn MemoryService>` the REST handlers use. There is no
   configuration that can point the MCP surface at a different store — the
   mode fork (the `AGENT_MEMORY_REST_URL` proxy/local branch of the old
-  standalone binary) was deleted with `agent-memory-mcp/src/main.rs`.
+  standalone binary) was deleted with `crates/mcp/src/main.rs`.
 - The workspace builds exactly one binary, named **`amem`**
-  (`agent-memory-server/Cargo.toml [[bin]]`). `agent-memory-mcp` is
+  (`crates/server/Cargo.toml [[bin]]`). `agent-memory-mcp` is
   library-only: its `[[bin]]` and `src/main.rs` were removed (G9 — a leftover
   binary is how a consumer silently returns to the local-mode fork).
 - The MCP `consolidate_memory` tool now accepts the full `ConsolidateOptions`

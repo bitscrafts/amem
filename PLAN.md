@@ -36,11 +36,11 @@
 | 2026-07-04 | Stage 5 — Consolidation engine: `RedbStore::list_all_keys` (ITEMS table scan for consolidation passes); `ConflictDetector::detect` (concept intersection non-empty AND XOR negation-cue presence) + `ConflictDetector::scan` (O(n^2) pairwise); `consolidate()` free function (4-step: Jaccard duplicate merge + concept intersection grouping, conflict scan per topic, decay-floor archival + vector.remove, grace-period hard-delete eviction); `AgentMemory::consolidate` (delegates to free function + optional HnswBackend quantizer recalibration via re-embed + rebuild); `more_permissive_scope` helper; 3 integration tests un-ignored and passing (decay archival, grace-period eviction two-pass, near-duplicate merge) | done — 27 tests pass, clippy clean |
 | 2026-07-04 | Stage 6 — REST server routes: `bearer_auth` middleware (None=passthrough, Some=Authorization:Bearer check); `ApiError::into_response` (NotFound→404, InvalidConfig/BadRequest→400, else→500, JSON body); `build_router` (axum 0.7 `:param` syntax, authenticated sub-router + bare health route merged); all 5 handlers (`store_insight`, `search`, `by_tag`, `trigger_consolidate`, `health`); `construct_memory` (MockEmbedder interim, MemoryConfig from ServerConfig.data_dir); `chrono` dep added to server Cargo.toml; 2 http_smoke tests un-ignored and passing (`test_health_never_requires_auth`, `test_insights_roundtrip_via_oneshot`); port-bind test kept `#[ignore]` | done — 29 tests pass, clippy clean |
 | 2026-07-04 | Stage 7 — MCP tool bodies: `store_insight` (scope→MemoryScope, build Metadata + Utc::now, store_insight→JSON); `search_memory` (retrieve_semantic→JSON array with key/content/score/metadata); `retrieve_by_tag` (retrieve_by_tag→JSON array); `consolidate_memory` (build ConsolidateOptions from optional DTO, consolidate→JSON report); `construct_memory` in main.rs (MockEmbedder interim, MemoryConfig from McpConfig.data_dir); unit test `test_health_check_tool` in tools.rs #[cfg(test)] (health_check returns ok + RFC3339 timestamp) | done — 30 tests pass, clippy clean |
-| 2026-07-04 | Real embeddings — `FastEmbedEmbedder::new` (fastembed 4.x `TextEmbedding::try_new`, blocking constructor); `FastEmbedEmbedder::default_model` (AllMiniLML6V2, 384-dim, no fastembed dep required by callers); `FastEmbedEmbedder::embed` (`block_in_place` bridge for ONNX sync→async); `#[allow(clippy::result_large_err)]` on impl block; `fastembed-onnx` feature enabled in `agent-memory-server/Cargo.toml` + `agent-memory-mcp/Cargo.toml`; `construct_memory` updated in both binaries (`block_in_place` → `default_model()`); `#[ignore]` fastembed integration test in `embedder.rs` (determinism + 384-dim assertion) | done — 30 tests pass (31 with new #[ignore] fastembed test), clippy clean |
-| 2026-07-04 | MCP smoke tests — bearer auth in tool bodies: `exts: rmcp::model::Extensions` parameter added to `store_insight`, `search_memory`, `retrieve_by_tag`, `consolidate_memory`; bearer check via `exts.get::<axum::http::request::Parts>()` (None when called directly in tests → unauthorized when bearer_token is Some); `health_check` unchanged; `agent-memory-mcp/src/lib.rs` + `[lib]` target added for integration test visibility; all 3 `mcp_smoke.rs` tests un-ignored and passing (`test_health_check_tool`, `test_store_and_search_roundtrip`, `test_bearer_token_rejects_unauthorized`) | done — 34 tests pass, 2 ignored (fastembed model download + bind-addr socket), clippy clean |
+| 2026-07-04 | Real embeddings — `FastEmbedEmbedder::new` (fastembed 4.x `TextEmbedding::try_new`, blocking constructor); `FastEmbedEmbedder::default_model` (AllMiniLML6V2, 384-dim, no fastembed dep required by callers); `FastEmbedEmbedder::embed` (`block_in_place` bridge for ONNX sync→async); `#[allow(clippy::result_large_err)]` on impl block; `fastembed-onnx` feature enabled in `crates/server/Cargo.toml` + `crates/mcp/Cargo.toml`; `construct_memory` updated in both binaries (`block_in_place` → `default_model()`); `#[ignore]` fastembed integration test in `embedder.rs` (determinism + 384-dim assertion) | done — 30 tests pass (31 with new #[ignore] fastembed test), clippy clean |
+| 2026-07-04 | MCP smoke tests — bearer auth in tool bodies: `exts: rmcp::model::Extensions` parameter added to `store_insight`, `search_memory`, `retrieve_by_tag`, `consolidate_memory`; bearer check via `exts.get::<axum::http::request::Parts>()` (None when called directly in tests → unauthorized when bearer_token is Some); `health_check` unchanged; `crates/mcp/src/lib.rs` + `[lib]` target added for integration test visibility; all 3 `mcp_smoke.rs` tests un-ignored and passing (`test_health_check_tool`, `test_store_and_search_roundtrip`, `test_bearer_token_rejects_unauthorized`) | done — 34 tests pass, 2 ignored (fastembed model download + bind-addr socket), clippy clean |
 | 2026-07-04 | REST bind-addr/port test — `test_bind_addr_and_port_from_env` un-ignored; binds `127.0.0.1:0` (OS-assigned ephemeral port), reads `local_addr()`, spawns `axum::serve`, sends raw HTTP GET to `/v1/health` via `tokio::net::TcpStream`, asserts `HTTP/1.1 200` status line | done — 35 tests pass, 1 ignored (fastembed ONNX model download only), clippy clean |
 | 2026-07-04 | Deployed to lnx — Containerfile: `rust:1.88-slim` builder (edition 2024 + transitive dep MSRVs), `g++` for ort/ONNX `libstdc++.so`, `curl` for healthcheck probes in runtime stage, `FASTEMBED_CACHE_DIR=/data/models`; stub lib.rs fix + `touch` for cargo fingerprint refresh after COPY; `depends_on qdrant` removed (podman-compose 1.3.0 doesn't support `required: false`); `CMD-SHELL` healthchecks (podman-compose double-wraps `CMD`); isolated data dirs (`/data/rest`, `/data/mcp`) to avoid redb lock contention; `start_period: 60s` for ONNX model download; both services `healthy` on lnx, end-to-end store+search verified | done — `agent-memory-rest` :7420 healthy, `agent-memory-mcp` :7421 healthy, semantic search returning correct results |
-| 2026-07-06 | `client` feature — `AgentMemoryClient` REST client (`client.rs`): all 5 methods (`store_insight`, `search`, `retrieve_by_tag`, `consolidate`, `health`) implemented with `reqwest` 0.11; `Error::Http(String)` variant added to `error.rs` gated on `#[cfg(feature = "client")]`; verified `cargo check --features agent-memory-core/client` + clippy clean; 35 tests / 1 ignored unchanged | done |
+| 2026-07-06 | `client` feature — `AgentMemoryClient` REST client (`client.rs`): all 5 methods (`store_insight`, `search`, `retrieve_by_tag`, `consolidate`, `health`) implemented with `reqwest` 0.11; `Error::Http(String)` variant added to `error.rs` gated on `#[cfg(feature = "client")]`; verified `cargo check --features crates/core/client` + clippy clean; 35 tests / 1 ignored unchanged | done |
 | 2026-07-06 | Fixed `sync-to-remote.sh` rsync `--delete` wipe bug — added `--exclude 'data/'` and `--exclude '_tmp/'` to protect runtime storage (tantivy index, redb files, FASTEMBED model cache) from deletion on sync; re-deployed and re-verified both services on lnx: all 5 REST routes confirmed working (health, store, search, tag, consolidate); MCP initialize handshake confirmed (protocolVersion 2024-11-05, rmcp 2.1.0) | done |
 
 ## Goal
@@ -143,7 +143,7 @@ crates/agent-memory/                          # own local Cargo workspace (like 
 ├── .dockerignore
 ├── README.md
 │
-├── agent-memory-core/
+├── crates/core/
 │   ├── Cargo.toml                                # [features] qdrant = ["dep:qdrant-client"]
 │   ├── README.md
 │   └── src/
@@ -175,13 +175,13 @@ crates/agent-memory/                          # own local Cargo workspace (like 
 │       ├── integration_hybrid_search.rs
 │       └── integration_consolidate.rs
 │
-├── agent-memory-server/                          # REST (axum)
+├── crates/server/                          # REST (axum)
 │   ├── Cargo.toml
 │   ├── README.md
 │   └── src/{main.rs,config.rs,state.rs,auth.rs,error.rs,routes/{mod,insights,search,tags,consolidate,health}.rs}
 │   └── tests/http_smoke.rs
 │
-└── agent-memory-mcp/                             # MCP (Streamable HTTP, via rmcp)
+└── crates/mcp/                             # MCP (Streamable HTTP, via rmcp)
     ├── Cargo.toml
     ├── README.md
     └── src/{main.rs,config.rs,tools.rs}          # exposes store_insight/search/tag/consolidate/health as MCP tools
@@ -200,7 +200,7 @@ docs/agent-memory/
     └── smoke-test.json    # build -> start server+mcp -> curl/tool-call round trip -> teardown
 ```
 
-## Core Data Model (`agent-memory-core/src/types.rs`)
+## Core Data Model (`crates/core/src/types.rs`)
 
 ```rust
 pub enum MemoryScope { Topic(String), Global, Shared(Vec<String>) } // custom (de)serialize
@@ -349,16 +349,16 @@ Both ports must be exposed on the tailnet/firewall for Mac reachability
 
 ## Critical Files
 
-- `crates/agent-memory/agent-memory-core/src/memory.rs` — public contract,
+- `crates/agent-memory/crates/core/src/memory.rs` — public contract,
   wires every module together
-- `crates/agent-memory/agent-memory-core/src/store/schema.rs` — redb table
+- `crates/agent-memory/crates/core/src/store/schema.rs` — redb table
   definitions
-- `crates/agent-memory/agent-memory-core/src/quantize.rs` — the one
+- `crates/agent-memory/crates/core/src/quantize.rs` — the one
   genuinely novel algorithm, needs round-trip error unit tests
-- `crates/agent-memory/agent-memory-core/src/vector/backend.rs` — the
+- `crates/agent-memory/crates/core/src/vector/backend.rs` — the
   qdrant-ready seam; never bypass this trait from outside `vector/`
-- `crates/agent-memory/agent-memory-server/src/routes/*.rs` — REST contract
-- `crates/agent-memory/agent-memory-mcp/src/tools.rs` — MCP tool
+- `crates/agent-memory/crates/server/src/routes/*.rs` — REST contract
+- `crates/agent-memory/crates/mcp/src/tools.rs` — MCP tool
   definitions/descriptions
 - `crates/agent-memory/Containerfile` — deployment artifact
 - `docs/agent-memory/prior-art/*.reference` — **read-only** reference

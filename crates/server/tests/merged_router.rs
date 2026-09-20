@@ -29,7 +29,8 @@ use tower::ServiceExt;
 /// (test artefacts under `_tmp/`, never system `/tmp` — G5).
 fn make_config(subdir: &str) -> MemoryConfig {
     let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..") // agent-memory workspace root
+        .join("..") // crates/
+        .join("..") // workspace root
         .join("_tmp")
         .join(subdir);
     // Clean any previous run's data so tests are hermetic.
@@ -298,7 +299,7 @@ async fn rest_write_is_visible_to_mcp_catalog() {
 
 /// R9: with `AGENT_MEMORY_REST_URL` set to a bogus URL, the merged router
 /// build must still use the shared in-process store — the env-var mode fork
-/// is gone (removed with `agent-memory-mcp/src/main.rs`), so no proxy
+/// is gone (removed with `crates/mcp/src/main.rs`), so no proxy
 /// client is constructed and no second redb is opened. A proxy-mode
 /// implementation would fail here: the MCP tool call would be forwarded to
 /// the unreachable bogus URL instead of storing into the shared store.
@@ -371,7 +372,8 @@ async fn no_env_var_selects_a_second_store() {
 /// the workspace, and its name must be `amem`.
 #[test]
 fn workspace_builds_exactly_one_bin_named_amem() {
-    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    // crates/<crate> -> crates -> workspace root
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     let out = std::process::Command::new("cargo")
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .current_dir(&workspace_root)

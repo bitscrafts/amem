@@ -1,6 +1,6 @@
 //! [`QdrantBackend`]: remote [`crate::vector::VectorBackend`]
 //! implementation, compiled only with the `qdrant` Cargo feature (see
-//! `agent-memory-core/Cargo.toml`'s `qdrant = ["dep:qdrant-client"]`
+//! `crates/core/Cargo.toml`'s `qdrant = ["dep:qdrant-client"]`
 //! feature and `PLAN.md`'s "Qdrant-ready vector backend" section).
 //!
 //! Unlike [`crate::vector::hnsw_backend::HnswBackend`], this backend does

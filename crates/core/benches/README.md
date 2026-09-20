@@ -130,7 +130,7 @@ All benchmarks use [`MockEmbedder`](../src/embedder.rs) (deterministic hash-base
 Each benchmark iteration creates its own isolated workspace under:
 
 ```
-agent-memory-core/_tmp/bench-<name>-run-<id>/
+crates/core/_tmp/bench-<name>-run-<id>/
   ├── memory.redb          (redb database)
   ├── tantivy_index/       (full-text search index)
   └── concept_graph.json   (persisted graph)

@@ -72,7 +72,7 @@ Verify at any point with `git status crates/orki/` — it must always be clean.
 
 ### Qdrant-ready design
 
-`VectorBackend` (`agent-memory-core/src/vector/backend.rs`) is the seam. Two
+`VectorBackend` (`crates/core/src/vector/backend.rs`) is the seam. Two
 implementations exist from the start:
 
 - `HnswBackend` (`vector/hnsw_backend.rs`) — always compiled, embedded `hnsw_rs`
@@ -116,7 +116,7 @@ Three member crates:
 
 - All test workspaces/data dirs go under `_tmp/` inside this crate
   (`crates/agent-memory/_tmp/...`), never system `/tmp`. Use
-  `agent-memory-core/tests/test_support.rs` to construct these paths.
+  `crates/core/tests/test_support.rs` to construct these paths.
 - Use `MockEmbedder` (deterministic, in `embedder.rs`) in all tests to avoid
   downloading ONNX models in CI. Exactly one `#[ignore]` test should exercise
   the real `FastEmbedEmbedder`.
@@ -148,10 +148,10 @@ cd crates/agent-memory && cargo test --workspace && cargo clippy --workspace -- 
 Per workspace policy, every module under `src/` in each of the three crates
 must have its own `README.md` once implemented. **All of these now exist**
 (corrected 2026-09-19 — this section previously said they did not yet exist in
-the skeleton): `agent-memory-core/src/README.md`,
-`agent-memory-core/src/llm/README.md`, `agent-memory-core/src/store/README.md`,
-`agent-memory-core/src/vector/README.md`, `agent-memory-mcp/src/README.md`,
-`agent-memory-server/src/routes/README.md`. Add one when a *new* module appears.
+the skeleton): `crates/core/src/README.md`,
+`crates/core/src/llm/README.md`, `crates/core/src/store/README.md`,
+`crates/core/src/vector/README.md`, `crates/mcp/src/README.md`,
+`crates/server/src/routes/README.md`. Add one when a *new* module appears.
 
 ## Operations
 

@@ -49,12 +49,12 @@ One `#[ignore]` test (`test_fastembed_embedder_produces_correct_dimension`) exer
 
 | Test file | Tests | What they cover |
 |-----------|-------|-----------------|
-| `agent-memory-core/tests/` | 14 | CRUD round-trip, tag filtering, overwrite atomicity, vector search ranking, topic scoping, empty index, graph cross-topic retrieval, decay archival, grace-period eviction, duplicate merge |
-| `agent-memory-core/src/search.rs` | 7 | RRF fusion correctness, temporal decay values |
-| `agent-memory-core/src/quantize.rs` | 4 | Codebook fit/quantize/dequantize, refit stability |
-| `agent-memory-core/src/graph.rs` | 5 | Concept extraction, co-occurrence edges, BFS expansion, atomic snapshot |
-| `agent-memory-server/tests/http_smoke.rs` | 3 | Health auth exemption, oneshot route round-trip, ephemeral-port bind |
-| `agent-memory-mcp/tests/mcp_smoke.rs` | 3 | Tool health, store+search round-trip, bearer rejection |
+| `crates/core/tests/` | 14 | CRUD round-trip, tag filtering, overwrite atomicity, vector search ranking, topic scoping, empty index, graph cross-topic retrieval, decay archival, grace-period eviction, duplicate merge |
+| `crates/core/src/search.rs` | 7 | RRF fusion correctness, temporal decay values |
+| `crates/core/src/quantize.rs` | 4 | Codebook fit/quantize/dequantize, refit stability |
+| `crates/core/src/graph.rs` | 5 | Concept extraction, co-occurrence edges, BFS expansion, atomic snapshot |
+| `crates/server/tests/http_smoke.rs` | 3 | Health auth exemption, oneshot route round-trip, ephemeral-port bind |
+| `crates/mcp/tests/mcp_smoke.rs` | 3 | Tool health, store+search round-trip, bearer rejection |
 
 ## Features
 

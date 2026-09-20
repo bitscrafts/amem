@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 /// Create (and return) a fresh, uniquely-named directory under
-/// `agent-memory-core/_tmp/tests/<name>-<uuid>/` for a single test's
+/// `crates/core/_tmp/tests/<name>-<uuid>/` for a single test's
 /// isolated workspace (redb file, tantivy index dir, concept graph
 /// snapshot, etc).
 ///

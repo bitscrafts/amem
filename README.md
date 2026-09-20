@@ -16,9 +16,9 @@ no external services required for local development.
 
 | Crate | Description | Port |
 |-------|-------------|------|
-| [`agent-memory-core`](agent-memory-core/) | Library: storage, retrieval, consolidation | — |
-| [`agent-memory-server`](agent-memory-server/) | The one binary (`amem`): REST + MCP | **7420** |
-| [`agent-memory-mcp`](agent-memory-mcp/) | MCP tool surface — **library only**, mounted by the server | (none) |
+| [`agent-memory-core`](crates/core/) | Library: storage, retrieval, consolidation | — |
+| [`agent-memory-server`](crates/server/) | The one binary (`amem`): REST + MCP | **7420** |
+| [`agent-memory-mcp`](crates/mcp/) | MCP tool surface — **library only**, mounted by the server | (none) |
 
 ## Install and use
 
@@ -58,9 +58,9 @@ cargo test --workspace
 cargo clippy --workspace -- -D warnings
 
 # Optional features
-cargo check --workspace --features agent-memory-core/qdrant
-cargo check --workspace --features agent-memory-core/fastembed-onnx
-cargo check --workspace --features agent-memory-core/client
+cargo check --workspace --features crates/core/qdrant
+cargo check --workspace --features crates/core/fastembed-onnx
+cargo check --workspace --features crates/core/client
 ```
 
 **Do not run `cargo build --release` during development** — use `cargo check` for

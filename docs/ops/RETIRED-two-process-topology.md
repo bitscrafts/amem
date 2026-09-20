@@ -46,7 +46,7 @@ client needed it. Those are real benefits, and they are why the shape was chosen
 — they are not being dismissed.
 
 **The critical fact: `agent-memory-mcp` had TWO modes**, selected at startup by
-one environment variable (`agent-memory-mcp/src/main.rs:42`):
+one environment variable (`crates/mcp/src/main.rs:42`):
 
 - **`AGENT_MEMORY_REST_URL` SET → proxy mode.** The process forwards every tool
   call to the REST service over HTTP (`AgentMemoryClient`). Both surfaces then

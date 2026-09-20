@@ -26,7 +26,8 @@ use tower::ServiceExt;
 /// `_tmp/`, never system `/tmp` — G5; `_tmp/` is gitignored).
 fn workspace_tmp(subdir: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..") // agent-memory workspace root
+        .join("..") // crates/
+        .join("..") // workspace root
         .join("_tmp")
         .join(subdir)
 }

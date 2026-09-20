@@ -108,7 +108,7 @@ impl Embedder for MockEmbedder {
 
 /// Real local ONNX embedder backed by
 /// [`fastembed`](https://docs.rs/fastembed), only compiled with the
-/// `fastembed-onnx` feature (see `agent-memory-core/Cargo.toml`). Per
+/// `fastembed-onnx` feature (see `crates/core/Cargo.toml`). Per
 /// `PLAN.md`'s "Embeddings" row: fully local, no network call at
 /// inference time, no API key — model weights are downloaded once and
 /// cached on disk by the `fastembed` crate itself.

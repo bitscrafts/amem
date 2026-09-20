@@ -2,7 +2,7 @@
 //! commits, cached tantivy reader, explicit `flush()` read-after-write
 //! consistency, and `Embedder::embed_batch`.
 //!
-//! Consistency contract under test (see `agent-memory-core/src/README.md`):
+//! Consistency contract under test (see `crates/core/src/README.md`):
 //! redb is the source of truth and is durable per `store_insight`; fulltext
 //! (tantivy) and concept-graph visibility is deferred to a background commit
 //! task (batch of 64 docs or 500 ms, whichever first). `flush()` forces a

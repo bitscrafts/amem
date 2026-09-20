@@ -1,6 +1,6 @@
 //! [`AgentMemoryClient`]: `reqwest`-based REST client for
 //! `agent-memory-server`, only compiled with the `client` feature (see
-//! `agent-memory-core/Cargo.toml`'s `client = ["dep:reqwest"]`).
+//! `crates/core/Cargo.toml`'s `client = ["dep:reqwest"]`).
 //!
 //! Lets other in-workspace Rust code (per the workspace `CLAUDE.md`'s
 //! cross-research knowledge-sharing principle) consume a running
@@ -22,12 +22,12 @@ use crate::error::{Error, Result};
 use crate::types::{MemoryItem, MemoryScope, Metadata};
 
 // ── wire request / response DTOs ─────────────────────────────────────────────
-// These mirror the route-handler structs in `agent-memory-server/src/routes/`
+// These mirror the route-handler structs in `crates/server/src/routes/`
 // exactly, duplicated here so that `agent-memory-core` carries no dependency
 // on `agent-memory-server`.
 
 /// POST body for `/v1/memory/{topic}/insights` — see
-/// `agent-memory-server/src/routes/insights.rs::StoreInsightRequest`.
+/// `crates/server/src/routes/insights.rs::StoreInsightRequest`.
 #[derive(Serialize)]
 struct StoreInsightBody<'a> {
     key: &'a str,

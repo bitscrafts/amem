@@ -31,32 +31,32 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Copy workspace manifests first for Docker layer-cache friendliness.
 COPY Cargo.toml Cargo.lock ./
-COPY agent-memory-core/Cargo.toml ./agent-memory-core/
-COPY agent-memory-server/Cargo.toml ./agent-memory-server/
-COPY agent-memory-mcp/Cargo.toml ./agent-memory-mcp/
+COPY crates/core/Cargo.toml ./crates/core/
+COPY crates/server/Cargo.toml ./crates/server/
+COPY crates/mcp/Cargo.toml ./crates/mcp/
 
 # Stub source files so cargo can resolve the dependency graph and cache
 # dependency compilation before copying the full source tree.
-RUN mkdir -p agent-memory-core/src \
-             agent-memory-server/src \
-             agent-memory-mcp/src && \
-    echo "fn main() {}" > agent-memory-server/src/main.rs && \
-    echo "fn main() {}" > agent-memory-mcp/src/main.rs && \
-    echo "" > agent-memory-core/src/lib.rs && \
-    echo "" > agent-memory-mcp/src/lib.rs && \
+RUN mkdir -p crates/core/src \
+             crates/server/src \
+             crates/mcp/src && \
+    echo "fn main() {}" > crates/server/src/main.rs && \
+    echo "fn main() {}" > crates/mcp/src/main.rs && \
+    echo "" > crates/core/src/lib.rs && \
+    echo "" > crates/mcp/src/lib.rs && \
     cargo build --release --workspace 2>/dev/null || true && \
-    rm -rf agent-memory-core/src agent-memory-server/src agent-memory-mcp/src
+    rm -rf crates/core/src crates/server/src crates/mcp/src
 
 # Copy actual source and rebuild (only the crates' own code recompiles).
-COPY agent-memory-core/ ./agent-memory-core/
-COPY agent-memory-server/ ./agent-memory-server/
-COPY agent-memory-mcp/ ./agent-memory-mcp/
+COPY crates/core/ ./crates/core/
+COPY crates/server/ ./crates/server/
+COPY crates/mcp/ ./crates/mcp/
 
 # COPY preserves Mac local timestamps which are older than the stub artifacts
 # compiled in the previous layer.  Touch all .rs files so cargo's mtime-based
 # fingerprint sees the source as newer than the cached stub artifacts and
 # recompiles the workspace crates (not their dependencies).
-RUN find agent-memory-core/src agent-memory-server/src agent-memory-mcp/src \
+RUN find crates/core/src crates/server/src crates/mcp/src \
         -name "*.rs" -exec touch {} +
 
 RUN cargo build --release --workspace

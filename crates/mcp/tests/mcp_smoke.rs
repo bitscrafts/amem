@@ -30,7 +30,8 @@ use tower::ServiceExt;
 /// The data dir is created fresh for each test to ensure isolation.
 fn make_config(subdir: &str) -> MemoryConfig {
     let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..") // agent-memory workspace root
+        .join("..") // crates/
+        .join("..") // workspace root
         .join("_tmp")
         .join(subdir);
     // Clean up any previous run's data so tests are hermetic.
