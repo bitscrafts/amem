@@ -10,11 +10,11 @@
 //! - `GET /v1/health` (a monitoring script, or an agent checking a remote host)
 //! - the startup log line (the journal, after the fact)
 //!
-//! ONE SHAPE, ONE IMPLEMENTATION (user directive 2026-09-20: *"all command
-//! line like the '--version' should return jsonl far simpler implementation"*).
-//! `identity_json()` is the single source of truth; `--version` prints it as
-//! one compact JSON line and `/v1/health` embeds the same object. There is no
-//! second hand-rolled formatting path that can drift from this one.
+//! ONE SHAPE, ONE IMPLEMENTATION. `identity_json()` is the single source of
+//! truth: `/v1/health` embeds that object under `build`, and `--version`
+//! renders the *same* object as tab-separated `key<TAB>value` lines (with
+//! `--json` for the raw object). The renderings differ; the data cannot, which
+//! is asserted by tests comparing them field for field.
 //!
 //! DESIGN CONSTRAINT — only *bare* `option_env!` values are compile-time
 //! constants here. Transforming them in a `const` (comparing `str`, or
@@ -22,6 +22,8 @@
 //! `match` on `str` in const context (`E0658`) and `concat!` requires literal
 //! arguments. So the constants are exactly what `build.rs` emitted, and
 //! anything derived is a runtime function.
+
+use serde_json::json;
 
 /// Semantic version from `Cargo.toml`.
 pub const VERSION: &str = match option_env!("AMEM_VERSION") {
@@ -85,6 +87,18 @@ fn ordered_identity() -> Vec<(&'static str, serde_json::Value)> {
     ]
 }
 
+/// Build a JSON object from ordered pairs.
+///
+/// `serde_json::Map` collects `(String, Value)` — not `(&str, Value)` — so the
+/// keys are converted here rather than at every call site.
+fn to_object(pairs: Vec<(&'static str, serde_json::Value)>) -> serde_json::Value {
+    let mut map = serde_json::Map::with_capacity(pairs.len());
+    for (k, v) in pairs {
+        map.insert(k.to_string(), v);
+    }
+    serde_json::Value::Object(map)
+}
+
 /// The tool's name, as reported in every identity surface.
 pub const VERSION_NAME: &str = "amem";
 
@@ -108,7 +122,7 @@ pub const VERSION_NAME: &str = "amem";
 /// reports a remedy rather than only a state — the same pointedness one level
 /// down, where an empty store says what to check.
 pub fn identity_json() -> serde_json::Value {
-    serde_json::Value::Object(ordered_identity().into_iter().collect())
+    to_object(ordered_identity())
 }
 
 /// The identity as one compact JSON object on a single line — for machines.
@@ -210,15 +224,6 @@ pub fn identity_hint() -> &'static str {
 pub fn identity_line() -> String {
     let dirty = if git_dirty() { " [dirty tree]" } else { "" };
     format!("amem {BUILD_ID} (built {BUILD_TIME}){dirty}")
-}
-
-/// The identity as a single compact JSON line — what `amem --version` prints.
-///
-/// JSONL rather than a formatted block: it is one line, trivially parseable
-/// (`amem --version | jq -r .git_hash`), and identical in shape to the `build`
-/// object inside `/v1/health`.
-pub fn identity_jsonl() -> String {
-    identity_json().to_string()
 }
 
 #[cfg(test)]
@@ -411,11 +416,26 @@ mod tests {
         // Every fact a caller needs must be present, and the pointers must be
         // the last two fields so a human reads "what is this" before "what to do".
         for required in [
-            "name", "version", "build_id", "identity", "git_hash", "git_dirty", "build_time", "check", "hint",
+            "name",
+            "version",
+            "build_id",
+            "identity",
+            "git_hash",
+            "git_dirty",
+            "build_time",
+            "check",
+            "hint",
         ] {
-            assert!(seen.contains(&required), "missing field {required:?} in {seen:?}");
+            assert!(
+                seen.contains(&required),
+                "missing field {required:?} in {seen:?}"
+            );
         }
-        assert_eq!(seen.last().copied(), Some("hint"), "hint reads last: {seen:?}");
+        assert_eq!(
+            seen.last().copied(),
+            Some("hint"),
+            "hint reads last: {seen:?}"
+        );
 
         // And the fields must be DERIVED from the same object the JSON surface
         // uses — otherwise the two formats could disagree about the build.
