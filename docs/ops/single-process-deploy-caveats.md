@@ -1,53 +1,76 @@
 # Caveats — deploying the single-process `amem` (spec-01 Phase 2)
 
-**Status**: written 2026-09-20, before the host cutover. Implementation is
-committed (`d9fe2d6` R8–R12 · `54b4d3c` R13 · `dcd34e2` filter scoping) and
-verified in-process; the host still runs the **old two-service pair**.
-**Verified against**: the live host, the live hooks, and the repo at `a9f22fa`.
+**Status**: **CUTOVER DONE — 2026-09-20, verified on the host.** The single
+process `amem` serves `:7420` (REST `/v1/*` + MCP `/mcp` over one store);
+`:7421` is gone; `amem.service` is enabled and active; the old pair is retired
+(moved aside, not deleted). The caveats below are kept as the record of what was
+non-trivial — K1 in particular was a live hazard that had to be fixed *before*
+the cutover, and K8/K11 record the verification method and a count-semantics
+gotcha that looks like a bug and is not.
+**Verified against**: the live host, the live hooks, and the repo at `ec2ab6b`.
 
 Read this before touching lnx. The steps are in
 `docs/ops/SINGLE-PROCESS-TOPOLOGY.md`; this file is the *why it is not obvious*.
 
 ---
 
-## K1. The Hermes hooks reference the OLD unit names — self-heal will silently die
+## K1. The Hermes hooks referenced the OLD unit names — self-heal would have silently died
 
-**This is the one that will bite if it is missed, and it has already bitten once.**
+**This was the hazard that mattered, and it has already bitten once. FIXED
+before the cutover — see "Resolution" below.**
 
-`/root/.hermes/hooks/agent-memory-restart.sh:28`:
-
-```bash
-UNITS="agent-memory-rest.service agent-memory-mcp.service"
-```
-
-and it restarts them by name (`:54`). `agent-memory-gate.sh` calls that helper
-as its auto-recovery (`:128`) and its failure message tells a human to run
-`systemctl --user status agent-memory-rest.service` (`:154`).
+`/root/.hermes/hooks/agent-memory-restart.sh` had
+`UNITS="agent-memory-rest.service agent-memory-mcp.service"` hardcoded, and
+`agent-memory-gate.sh` calls that helper as its auto-recovery (`:128`); its
+failure message told a human to run `systemctl --user status
+agent-memory-rest.service` and read `podman logs` (`:154`).
 
 After the cutover those two units **cease to exist** — one unit, `amem.service`,
-replaces them. So:
+replaces them. So the helper would run `systemctl --user start
+agent-memory-rest.service`, get *"Unit not found"*, report that recovery failed,
+and the **fail-closed gate would refuse tool use while amem is perfectly
+healthy**.
 
-- the helper would run `systemctl --user start agent-memory-rest.service`
-  and get *"Unit not found"*;
-- self-heal would report failure to recover;
-- the **fail-closed gate would refuse tool use** while amem is in fact perfectly
-  healthy.
+This is exactly the **C13 defect class** from the register: a restart helper
+that targeted podman-compose container names which had been dead since the
+quadlet migration, and would have silently done nothing. A stale restart path is
+*worse* than none, because the gate trusts it.
 
-This is exactly the **C13 defect class** already recorded in the register: a
-restart helper that targeted podman-compose container names which had been dead
-since the quadlet migration, and would have silently done nothing. A stale
-restart path is *worse* than no restart path, because the gate trusts it.
+**Resolution (done, verified):** rather than swap one era's names for another,
+the helper now **discovers** which units the host actually has — candidates
+newest-topology-first (`amem.service`, then the old pair) — and aborts loudly if
+it recognises none. It therefore works before, during and after the cutover with
+no further edit. The gate's failure hint was updated to list units and read the
+**user journal** instead of podman logs. Verified by *doing*, not reading:
 
-**Required, in the same change as the deploy** (not after):
+```
+stop amem.service            -> health 000
+run the recovery helper      -> "using: amem.service" -> restarted
+health                       -> 200 after 2 probes, no manual intervention
+```
 
-1. `agent-memory-restart.sh`: `UNITS="amem.service"`.
-2. `agent-memory-gate.sh:154`: the human-facing `systemctl --user status` /
-   `podman logs` hint → `amem.service` and `journalctl --user -u amem`.
-3. Any `podman logs agent-memory-rest` advice is now wrong: the process is
-   native, so its output is in the user journal, not podman's.
-4. **Verify by actually stopping the service and watching self-heal bring it
-   back** — do not verify by reading the script. The whole point of C13 is that
-   the script *reads* fine.
+## K1b. The count in `store.live_items` is not the catalog count (and that is correct)
+
+`health` reports `store.live_items` from the `ITEMS` table row count. The
+per-topic **catalog** is *topic-visible* (topic-scoped + global + shared), so
+globals appear under every topic: summing the 9 topic catalogs gives **2771**
+against **934** live rows. Both are right; they measure different things.
+`archive_item` **removes** rows from `ITEMS` (`store/schema.rs:29`), so the
+health number genuinely is the live count.
+
+This looks like a bug on first contact (it did during verification). It is not,
+and it is written down so the next person does not chase it.
+
+## K1c. `hermes hooks doctor` warns "modified since approval" — advisory, not blocking
+
+Editing the gate script makes doctor report `⚠ script modified since approval`.
+Checked in `agent/shell_hooks.py`: the **runtime** approval check keys on
+`event` + `command` **presence** in the allowlist only; `script_mtime_at_approval`
+is compared *for the warning* and does not block execution (doctor lines
+391–398, and `hermes hooks test pre_tool_call` exits 0 with the hook firing).
+So the gate still fires — but the consent entry should be refreshed via a TTY
+prompt. **Do not hand-edit `script_mtime_at_approval`**: that field is a consent
+record, and falsifying its timestamp destroys the audit trail it exists to keep.
 
 ## K2. What does NOT break (checked, so nobody re-checks)
 
@@ -62,22 +85,18 @@ restart path is *worse* than no restart path, because the gate trusts it.
 - The route set is unchanged: `/v1/*` and `/mcp` both still exist, just on one
   listener now.
 
-## K3. Port 7421 disappears — and `pi`'s prompt still documents it as live
+## K3. Port 7421 disappears — and `pi`'s prompt still advertised it as live
 
-`/root/.pi/agent/prompts/memory.md:43-44` advertises:
+`/root/.pi/agent/prompts/memory.md` advertised `http://10.10.10.217:7421/mcp`.
+After the cutover the MCP surface is on **`:7420/mcp`** and `:7421` is gone, so
+the prompt was *wrong in the direction that misleads*: a reader would try
+`:7421`, find nothing, and conclude amem has no MCP.
 
-```
-| MCP | `http://host.containers.internal:7421/mcp` |
-| MCP (cross-network) | `http://10.10.10.217:7421/mcp` |
-```
-
-After the cutover the MCP surface is on **`:7420/mcp`**, and `:7421` is gone.
-The prompt is then *wrong in the direction that misleads*: a reader would try
-`:7421` and conclude amem has no MCP. Update those two rows to `:7420/mcp`.
-
-This is the same defect class as the stale `chromecast-tv-mirror/AGENTS.md`
-claim (register D3) and the stale spec `Status` fields (C6): a document that
-keeps asserting a topology that no longer exists.
+**FIXED in the same change** — both rows now point at `:7420/mcp`, with a note
+that there is one port and one store, and that `/v1/health` reports which store
+it serves. Same defect class as the stale `chromecast-tv-mirror/AGENTS.md` claim
+(register D3) and the stale spec `Status` fields (C6): a document asserting a
+topology that no longer exists.
 
 ## K4. Ordering: the old units must be retired, or both will try to bind :7420
 
@@ -132,7 +151,8 @@ curl -s http://10.10.10.217:7420/v1/health | python3 -m json.tool
 
 Expect `service: "amem"`, `mounts.rest`/`mounts.mcp`, and
 `store.data_dir` = `/home/mvcorrea/.local/share/amem/data/rest` with
-`store.live_items` matching the real count (~444). A body that says
+`store.live_items` matching the real count (**934** at cutover, and the catalog
+for a topic is a *different, smaller* number — see K1b). A body that says
 `status: ok` but shows the *wrong* `data_dir` is precisely the defect this
 guards, so **compare the path**, do not merely look for `ok`.
 
@@ -170,16 +190,19 @@ either host (checked), so there is nothing to shadow — but the old
 ever run by mistake it will fail to bind 7420 (the new service holds it) —
 loudly, which is the desired failure.
 
-## K12. Rollback
+## K12. Rollback (available; nothing was deleted)
 
-Reversible at every step, because nothing is deleted:
+Reversible at every step, because nothing is deleted. The retired unit files are
+on the host at `~/.local/share/systemd/user.retired/`:
 
-1. `systemctl --user stop amem.service && disable amem.service`
-2. Restore `agent-memory-rest.service` + `agent-memory-mcp.service` from
-   `~/.config/containers/systemd.retired/` history / the repo's git history
-   (`d9fe2d6` deletes them; `git show d9fe2d6^:deploy/systemd/agent-memory-rest.service`).
-3. `daemon-reload && enable --now` the old pair.
-4. The old binaries are still in `~/.local/bin/`.
+1. `systemctl --user stop amem.service && systemctl --user disable amem.service`
+2. `mv ~/.local/share/systemd/user.retired/agent-memory-{rest,mcp}.service ~/.local/share/systemd/user/`
+3. `systemctl --user daemon-reload && systemctl --user enable --now agent-memory-rest.service agent-memory-mcp.service`
+4. The old binaries are still in `~/.local/bin/` (`agent-memory-server`,
+   `agent-memory-mcp`) — but note the cutover ran them from `amem`; the old pair
+   reads the **same** store, so no data step is needed.
 
-The **repo** copies of the old units were deleted in `d9fe2d6`, so rollback on a
-fresh clone needs git history — that is the one non-obvious rollback cost.
+In the **repo** the old units were deleted in `d9fe2d6`, so a fresh clone
+recovers them from git history
+(`git show d9fe2d6^:deploy/systemd/agent-memory-rest.service`) — that is the one
+non-obvious rollback cost.
