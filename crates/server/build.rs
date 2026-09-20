@@ -83,11 +83,37 @@ fn main() {
 
     // Re-run when the commit or the working tree changes, so the embedded
     // identity cannot silently go stale.
-    println!("cargo:rerun-if-changed=../../.git/HEAD");
+    //
+    // WATCHING `.git/HEAD` ALONE IS NOT ENOUGH — and getting this wrong is the
+    // exact defect this feature exists to prevent (an identity that looks
+    // authoritative but is stale). `.git/HEAD` normally contains
+    // `ref: refs/heads/<branch>` and does NOT change when you commit; the new
+    // commit lands in `.git/refs/heads/<branch>` (or `.git/packed-refs`). So a
+    // commit would leave `git_dirty: true` and the old hash baked into the
+    // binary. Resolve the ref HEAD points at and watch that too.
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-env-changed=AMEM_BUILD_EPOCH");
-    // Allow a reproducible stamp via AMEM_BUILD_EPOCH (seconds), useful for
-    // byte-identical rebuilds; unset means "now".
+    if let Some(git_dir) = git(&["rev-parse", "--git-dir"]) {
+        let head = std::path::Path::new(&git_dir).join("HEAD");
+        println!("cargo:rerun-if-changed={}", head.display());
+        // Resolve `ref: refs/heads/x` -> .git/refs/heads/x
+        if let Ok(raw) = std::fs::read_to_string(&head) {
+            if let Some(reference) = raw.trim().strip_prefix("ref: ") {
+                let ref_path = std::path::Path::new(&git_dir).join(reference);
+                println!("cargo:rerun-if-changed={}", ref_path.display());
+            }
+        }
+        // A packed ref changes when branches are packed, which also moves HEAD.
+        println!(
+            "cargo:rerun-if-changed={}",
+            std::path::Path::new(&git_dir).join("packed-refs").display()
+        );
+        // The index changes when files are staged (`git add`), which is what
+        // makes a tree dirty or clean — so the flag refreshes accordingly.
+        println!(
+            "cargo:rerun-if-changed={}",
+            std::path::Path::new(&git_dir).join("index").display()
+        );
+    }
     println!("cargo:rerun-if-env-changed=AMEM_SOURCE_DATE_EPOCH");
 }
 

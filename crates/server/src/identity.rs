@@ -67,6 +67,21 @@ pub fn git_dirty() -> bool {
 ///
 /// Every consumer reads this same structure, so the CLI and the HTTP surface
 /// cannot disagree about which build is running.
+///
+/// POINTED OUTPUT (user directive 2026-09-20: *"amem is a tool to be used by
+/// models! so the output must have a pointed target!"*). A model reading this
+/// does not want a description of a build — it wants to know **which field to
+/// compare and what to do if it differs**. So the object carries, alongside the
+/// facts, exactly two pointers:
+///
+/// - `check` — the one field a caller should compare against its expectation
+///   (`build_id`), so a model does not have to guess among six fields.
+/// - `hint` — the action, stated conditionally, including what `git_dirty`
+///   means for trust. No inference required.
+///
+/// This mirrors the existing `store.note` convention (spec-01 R13c), which
+/// reports a remedy rather than only a state — the same pointedness one level
+/// down, where an empty store says what to check.
 pub fn identity_json() -> serde_json::Value {
     serde_json::json!({
         "name": "amem",
@@ -78,7 +93,30 @@ pub fn identity_json() -> serde_json::Value {
         // Single-string form, for a caller that wants one field to compare
         // against a pinned expected build (or to paste into a bug report).
         "identity": identity_line(),
+        // --- pointers: what to compare, and what to do about it ---
+        "check": "build_id",
+        "hint": identity_hint(),
     })
+}
+
+/// The actionable pointer that accompanies the identity facts.
+///
+/// Split out (and tested) because a pointer that does not name the concrete
+/// field, or that omits the dirty-tree consequence, is decoration rather than
+/// an instruction.
+pub fn identity_hint() -> &'static str {
+    if git_dirty() {
+        // A dirty build is the dangerous case: it claims a commit hash but does
+        // not correspond to that commit, so saying so is the whole point.
+        "compare `build_id` against the build you expect; \n\
+         if it differs, a different binary is serving — install/restart the intended one. \n\
+         git_dirty=true: this build came from uncommitted changes, so it does NOT \n\
+         correspond to git_hash and cannot be reproduced from a commit."
+    } else {
+        "compare `build_id` against the build you expect; \n\
+         if it differs, a different binary is serving — install/restart the intended one. \n\
+         git_dirty=false: this build corresponds exactly to git_hash."
+    }
 }
 
 /// One-line, self-describing identity — the "both in a single string" form.
@@ -165,6 +203,53 @@ mod tests {
             assert!(identity_line().contains("dirty tree"));
         } else {
             assert!(!BUILD_ID.ends_with(".dirty"), "clean build id: {BUILD_ID}");
+        }
+    }
+
+    /// THE POINTED-OUTPUT CONTRACT (user directive: *"amem is a tool to be used
+    /// by models! so the output must have a pointed target!"*).
+    ///
+    /// A model must not have to guess which of six identity fields to compare,
+    /// nor infer what a mismatch means. The object therefore has to name the
+    /// field explicitly and state the action — and the hint must actually
+    /// *match the state it is describing*: a dirty build that omits the dirty
+    /// caveat, or a clean build that claims one, is worse than no hint.
+    #[test]
+    fn identity_points_the_reader_at_a_field_and_an_action() {
+        let v = identity_json();
+
+        // It must name the field to compare, and that field must exist.
+        let check = v["check"].as_str().expect("`check` names the field");
+        assert_eq!(check, "build_id", "the pointed field is build_id");
+        assert!(
+            !v[check].is_null(),
+            "`check` names {check:?} but that field is absent from the object"
+        );
+
+        // And it must state what to do, not merely describe.
+        let hint = v["hint"].as_str().expect("`hint` is present");
+        assert!(hint.contains(check), "the hint must name the field: {hint}");
+        assert!(
+            hint.contains("restart") || hint.contains("install"),
+            "the hint must name an action: {hint}"
+        );
+
+        // The hint must agree with the actual state. This is the assertion that
+        // catches a hardcoded hint that has drifted from git_dirty().
+        if git_dirty() {
+            assert!(
+                hint.contains("git_dirty=true"),
+                "a dirty build must say so: {hint}"
+            );
+            assert!(
+                hint.contains("does NOT"),
+                "a dirty build must warn it is not reproducible: {hint}"
+            );
+        } else {
+            assert!(
+                hint.contains("git_dirty=false"),
+                "a clean build must say so: {hint}"
+            );
         }
     }
 }

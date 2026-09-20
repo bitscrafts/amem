@@ -39,11 +39,21 @@ pub async fn health(State(state): State<AppState>) -> Json<Value> {
                 "live_items": stats.live_items,
                 "empty": empty,
             });
+            // Pointed note (same contract as `build.hint`): name the field to
+            // check and the action, so a model reading this does not have to
+            // infer what "0 items" implies.
             if empty {
                 store["note"] = json!(
-                    "0 live items in this store; if production memory was \
-                     expected here, verify AGENT_MEMORY_DATA_DIR and compare \
-                     store.data_dir across services (the two-store symptom)"
+                    "0 live items. check `store.data_dir` against the directory \
+                     you expect; if it differs, this process is serving a \
+                     DIFFERENT store than intended (the two-store symptom). \
+                     action: verify AGENT_MEMORY_DATA_DIR, then restart the amem \
+                     service so it opens the intended store."
+                );
+            } else {
+                store["note"] = json!(
+                    "store is populated. compare `store.data_dir` across services \
+                     to confirm they share one store."
                 );
             }
             store
