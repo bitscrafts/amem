@@ -1,99 +1,104 @@
-# Ollama Cloud: cost, quota, and per-model limits
+# Ollama Cloud: cost, quota, and per-model usage
 
-**Written**: 2026-09-20 · **Status**: measured, verified against the live API
-**Why it exists**: the working assumption was wrong in one specific way, and the
-correction is only visible if you know which field to read.
+**Written**: 2026-09-20 · **Status**: measured against the live API
+**Corrected**: 2026-09-20 — an earlier version of this note asserted that
+`nemotron-3-nano:30b` consumes the quota bar. **That was wrong**, and the
+measurement below disproves it. The user challenged the inference; the test
+settled it.
 
 ## The short answer
 
-**No, `nemotron-3-nano:30b` is not free to run** — it is metered and counts
-toward the weekly quota. But it *is* usable, and it records no dollar cost. Those
-are three different statements, and the gap between them is the whole point of
-this note.
+**`nemotron-3-nano:30b` is recorded but does NOT consume the usage bar.** Its
+requests are visible in the usage payload, and they do not move
+`limits.session.usage` / `limits.weekly.usage`. So it is free to use while you
+have an account.
 
-| Question | Answer | Where that lives in the API |
+| Question | Answer | Evidence |
 |---|---|---|
-| Does it work? | yes — it is the configured consolidation model | `llm-config.json` → `model` |
-| Is it billed in dollars? | **no** — `cost: "0.00000"`, no models listed, over 4 weeks | `activity.cost`, `activity.models` |
-| Does it consume quota? | **yes**, ~2,559 requests/week | `limits.weekly.models[]` |
+| Does it work? | yes | it is the configured consolidation model |
+| Is it billed in dollars? | no | `activity.cost: "0.00000"` |
+| Does it move the usage bar? | **no** | 30 calls → bar delta **0.0** |
+| Is it recorded? | yes | its own `request_count` grew by exactly 30 |
 
-## The detection trick worth keeping
+## The measurement that settles it
 
-`limits.weekly.models` and `limits.session.models` are the **list of models being
-metered** — with a per-model `request_count`. That list is the answer to "does
-this model count against my quota?", and it is not obvious from anywhere else in
-the payload.
-
-Measured 2026-09-20:
+Method matters here, because the naive before/after delta is defeated by
+**reporting lag** (a control call to the known-billed `glm-5.2` also moved
+nothing). The reliable signal is the burst-versus-bar comparison:
 
 ```
-limits.session.usage = 0.592      limits.weekly.usage = 0.991
-limits.session.models:            limits.weekly.models:
-  deepseek-v4.1-flash   1077        glm-5.3-flash           3887
-  glm-5.3-flash          245        deepseek-v4.1-flash     3889
-  nemotron-3-nano:30b   1094        nemotron-3-nano:30b     2559
-  glm-5.2                  2        glm-5.3                   11
-                                    deepseek-v4-flash:0731    28
-                                    glm-5.2                    2
+A. baseline      session.usage=0.003  weekly.usage=0.995
+                 nemotron weekly request_count = 2563
+B. burst: 30 calls to nemotron-3-nano:30b-cloud (think=false, num_predict=8)
+                 all 30 succeeded
+C. immediate     session.usage=0.003  weekly.usage=0.995   <- bar unchanged
+                 nemotron request_count = 2593             <- +30 exactly
+D. +120s wait    session.usage=0.003  weekly.usage=0.995   <- still unchanged
+                 nemotron request_count = 2593
 ```
 
-**Check this list from time to time.** A model appearing here is metered; a model
-*absent* here while others are present is not.
+**`nemotron`'s count grew by exactly the number of calls while the usage bar did
+not move at all, and stayed unmoved after a 120-second settle.** The calls landed
+and were logged; they were not billed against the allowance.
 
-### The trap: the `-cloud` suffix is NOT the criterion
+The ambient `deepseek-v4.1-flash` count grew by 1 during the window — that is our
+own Hermes traffic, and it is the control: the counter mechanism *is* live and
+does update promptly. So the null result for nemotron is a real null, not a
+frozen endpoint.
 
-We call `nemotron-3-nano:30b-cloud`, and the usage list names
-`nemotron-3-nano:30b` — no suffix. Those are **the same model**. The suffix is a
-transport detail (route this request to the hosted runtime); it is not a billing
-marker, and its absence in the usage list is not evidence of anything.
+## Why (published tiering)
 
-The rule that actually holds: **the criterion is presence in
-`limits.*.models`.** Read that field; ignore the suffix.
+Ollama Cloud meters the free tier by **GPU time / infrastructure utilisation**,
+not tokens, and groups models into **usage levels 1–4** — heavier models burn
+quota faster, and lighter ones (level 1–2, e.g. `gpt-oss:20b`) are the ones you
+stay on to stretch a free allowance. `nemotron-3-nano` is a hybrid MoE with **~3B
+active parameters out of 30B**, which makes it a light model on that scale, and
+it is a small "starter" model in Ollama's own free-tier wording. Consistent with
+the measurement: light enough to be recorded without being charged.
+
+## The trap I fell into, and the field to read
+
+`limits.weekly.models` / `limits.session.models` give `{name, request_count}` per
+model. **This is a LOG of requests seen, not a billing statement.** Presence in
+that list does **not** by itself mean the model consumes quota — I inferred that
+it did, and the burst test disproved it. The list is still the right place to
+*look* (it names which models are in play, and its counts move promptly), but the
+verdict comes from comparing the count's growth against the **usage bar**.
+
+The `-cloud` suffix is likewise not a billing marker — just a transport detail
+(route this request to the hosted runtime).
 
 ### A method that does NOT work
 
-Comparing `usage` before and after a call is inconclusive — **reporting is
-lagged**. Measured: identical counters (`session=0.591, weekly=0.99, cost=0`) both
-before and after a call to `nemotron-3-nano:30b-cloud` *and* a control call to
-`glm-5.2:cloud`, a model we know is billed. When a known-billed model moves
-nothing, the delta method cannot decide anything. Do not use it; read the model
-lists instead.
+Comparing `usage` before and after a single call is inconclusive because
+reporting lags. Measured: identical counters before/after calls to both
+`nemotron-3-nano:30b-cloud` and the billed `glm-5.2:cloud`. Use a burst and watch
+the bar, or read the model counts.
 
-## Cost and quota are different axes
+## Practical consequences
 
-This is the framing that makes all of the above coherent:
-
-- **Cost** is dollars, and here it is zero — Ollama lists no per-model dollar
-  spend on this account (`activity.models: []`).
-- **Quota** is a rate allowance, and it is nearly exhausted (`weekly.usage 0.991`).
-
-A model can therefore be *unbilled* and still be *limited*. `nemotron` is exactly
-that: no dollar cost, ~2,559 requests/week of quota consumption. "Free" and
-"unlimited" are not the same claim, and neither is "no cost".
-
-Practical consequence: **`nemotron` is not an escape hatch from a spent quota.**
-When the weekly allowance is gone, a metered model is unavailable regardless of
-its dollar cost. The only real lever is fewer requests — see
-`docs/04-development/research-memory-synthesis-self-improvement-and-automation.md`,
-where a measured night made **278 calls to serve 26 candidates**.
+- **Use `nemotron-3-nano:30b-cloud` freely for consolidation and synthesis** —
+  it does not consume the allowance, so idle-time memory work does not have to
+  wait for a quota reset.
+- The quota bar is spent by the heavier models we route work through
+  (`deepseek-v4.1-flash`, `glm-5.3-flash`, `glm-5.3`). Keep heavy work on those
+  deliberate.
+- **Caveat**: this is the state at the time of measurement, and Ollama's tiers can
+  change. Re-run the burst test periodically; the numbers to compare are
+  `limits.*.usage` versus a model's own `request_count`.
+- **Reset clocks**: session ~5 hours, weekly ~7 days.
 
 ## Operational notes
 
 - **Where to look**: `curl -s -H "Authorization: Bearer $KEY" https://ollama.com/api/usage`.
-  The key is in `~/.config/amem/llm-key.env` (mode 600) on lnx — never print it.
-- **Reset**: weekly allowance resets ~Sunday 21:00 local.
-- **Reporting lag**: expect the counters to trail reality; do not conclude
-  "nothing was spent" from an unchanged reading, and do not conclude "free"
-  either.
-- **Anthropic is different**: the Claude Code subscription has **no** equivalent
-  API. Its usage is dashboard-only. See `hermes/rules/ollama-usage-api-vs-anthropic-subscription-no-api`.
+  Key in `~/.config/amem/llm-key.env` (mode 600) on lnx — never print it.
+- **Anthropic is different**: the Claude Code subscription has no equivalent API;
+  usage is dashboard-only. See `hermes/rules/ollama-usage-api-vs-anthropic-subscription-no-api`.
 
 ## Related finding: `think` can produce empty verdicts
 
-Testing `nemotron` surfaced a separate mechanism worth recording here because it
-affects any Ollama Cloud model used for structured output.
-
-Measured, prompt `Reply with exactly one word: ok`:
+Separate from billing, and it affects **any** Ollama model used for structured
+output. Measured, prompt `Reply with exactly one word: ok`:
 
 | `think` | `num_predict` | result |
 |---|---|---|
@@ -101,16 +106,13 @@ Measured, prompt `Reply with exactly one word: ok`:
 | `true` | 256 | works (`eval=56`, `ok`) |
 | `false` | 24 or 256 | clean (`eval=2`, `ok`, no thinking) |
 
-With `think=true` and a small budget, the model spends the budget on internal
-reasoning (which lands in the separate `thinking` field) and returns an **empty
-`response`** — with `eval_count > 0`, so a caller checking only the token count
-sees a successful call.
+With thinking on and a small budget, the reasoning lands in the separate
+`thinking` field and **`response` comes back empty while `eval_count > 0`** — so a
+caller checking only the token count sees success.
 
-That is the same shape as the amem silent-failure nights (register **C22**:
-`llm_calls ≈ detected + 27`, `validated = 0`, HTTP 200, exit 0). An empty body is
-treated as "unparseable JSON" → `None` → no verdict, silently.
-
-Production sets `think=false` (and did on the worst night too), so this is *a*
-mechanism rather than proven to be *the* cause — but it is a concrete lever for
-the C22 fix: **count empty/unparseable responses as errors**, and do not let a
-correctness property depend on a config value nobody re-checks.
+That matches the amem silent-failure nights (register **C22**: `llm_calls ≈
+detected + 27`, `validated = 0`, HTTP 200, exit 0): an empty body is treated as
+"unparseable JSON" → `None` → no verdict, silently. Production sets
+`think=false` (and did on the worst night), so this is *a* mechanism rather than
+proven to be *the* cause — but it is a concrete lever: **count empty/unparseable
+responses as errors.**
