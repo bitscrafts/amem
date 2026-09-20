@@ -1,0 +1,46 @@
+[Unit]
+# agent-memory REST server, native (no container).
+#
+# Replaces the quadlet unit at
+#   ~/.config/containers/systemd/agent-memory-rest.container
+# which is generated into agent-memory-rest.service by podman-user-generator.
+#
+# WHY A PLAIN USER UNIT WORKS AT BOOT: mvcorrea has `Linger=yes`
+# (verify: `loginctl show-user mvcorrea | grep Linger`). With linger enabled,
+# systemd starts the user's default.target at boot without anyone logging in, so
+# a unit with `WantedBy=default.target` is automatically started.
+#
+# Port 7420 is LOAD-BEARING: the Hermes hook chain (pre_llm_call,
+# pre_tool_call fail-closed, post_tool_call, on_session_end) talks to
+# http://10.10.10.217:7420 and refuses to let work proceed when it cannot reach
+# it. Do not change the port without changing that URL first.
+Description=agent-memory REST server (native)
+
+# The podman variant required the amem network; a native process does not.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/home/mvcorrea/.local/bin/agent-memory-server
+
+# Same interface as the container it replaces. Paths are rewritten from the
+# in-container /data mount to their host locations.
+Environment=AGENT_MEMORY_BIND_ADDR=0.0.0.0
+Environment=AGENT_MEMORY_BIND_PORT=7420
+Environment=AGENT_MEMORY_DATA_DIR=/home/mvcorrea/podman/PROJECTS/on-research/experiments/agent-memory/data/rest
+Environment=FASTEMBED_CACHE_DIR=/home/mvcorrea/podman/PROJECTS/on-research/experiments/agent-memory/data/models
+
+# The concept graph is ~1.1 GB and is loaded at start; the container used a 60s
+# health start period for the ONNX model. Give startup the same headroom.
+TimeoutStartSec=90
+
+# Always come back, including after a crash or a host reboot.
+Restart=always
+RestartSec=5
+
+# Keep it in its own cgroup so a restart cannot take the session down with it.
+KillMode=mixed
+
+[Install]
+WantedBy=default.target

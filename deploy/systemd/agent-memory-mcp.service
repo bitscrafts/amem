@@ -1,0 +1,31 @@
+[Unit]
+# agent-memory MCP server, native (no container).
+#
+# Replaces ~/.config/containers/systemd/agent-memory-mcp.container.
+#
+# The MCP process has its OWN data directory (data/mcp) — a separate redb file
+# and fulltext index from the REST service. Both stores must be migrated; see
+# docs/ops/KNOWLEDGE-PRESERVATION.md.
+Description=agent-memory MCP server (native)
+
+After=network-online.target
+Wants=network-online.target
+
+# The MCP server exists to serve clients; the REST service is its sibling and
+# they must not contend for the same data directory (redb is single-writer).
+After=agent-memory-rest.service
+
+[Service]
+Type=simple
+ExecStart=/home/mvcorrea/.local/bin/agent-memory-mcp
+
+Environment=AGENT_MEMORY_DATA_DIR=/home/mvcorrea/podman/PROJECTS/on-research/experiments/agent-memory/data/mcp
+Environment=FASTEMBED_CACHE_DIR=/home/mvcorrea/podman/PROJECTS/on-research/experiments/agent-memory/data/models
+
+TimeoutStartSec=90
+Restart=always
+RestartSec=5
+KillMode=mixed
+
+[Install]
+WantedBy=default.target

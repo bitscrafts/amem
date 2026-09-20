@@ -44,17 +44,52 @@ released → start the native service on the same data directory → verify. Any
 plan that assumes an overlap window is wrong, and a stuck container holding the
 lock produces a "database already open" error that looks like corruption.
 
-### C3. lnx has no Rust toolchain, but does have a compiler
+**Corollary, observed live 2026-09-20:** the native binary *was* run safely
+against a **copy** of the data on a scratch port while the container kept
+serving production — because it used a different directory, not because two
+writers shared one. That is the only safe way to rehearse.
 
-- `~/.cargo` exists but is **empty** — no cargo, no rustc, no
-  `~/.rustup/toolchains`. `cargo` is not on PATH.
+### C11. Two ports are already occupied
+
+`7420` (REST) and `7421` (MCP) are both held by *rootlessport* for the running
+containers. A native rehearsal must therefore bind a free port (7430 was used).
+A `404` from `/v1/health` means wrong route or port — not a broken binary.
+
+### C12. Installing a same-named unit file shadows the container's unit
+
+A user unit at `~/.config/systemd/user/agent-memory-rest.service` overrides the
+quadlet-generated `/run/user/1000/systemd/generator/agent-memory-rest.service`.
+`FragmentPath` flips immediately while the running container is untouched — so
+the definition becomes native while production is still the container, and a
+later routine `systemctl --user restart` would silently start the native
+service. **Install the native units only at cutover.** See
+`deploy/systemd/README.md`.
+
+### C13. Boot-start prerequisites are already satisfied
+
+`mvcorrea` has `Linger=yes` and the existing units use
+`[Install] WantedBy=default.target`, so a native unit with the same `[Install]`
+section starts at boot with no login. Verified with
+`loginctl show-user mvcorrea`. Nothing new needs enabling at the system level.
+
+### C3. Build in the container, copy the binary — settled policy
+
+**User directive (2026-09-20, verbatim):** *"we will do the development in the
+container and copy the binary to the lnx server"*.
+
+This is the chosen workflow, and it is proven to work:
+
+- lnx has **no** Rust toolchain — `~/.cargo` exists but is empty (no cargo, no
+  rustc, no `~/.rustup/toolchains`), and `cargo` is not on PATH.
 - `cc` and `gcc` **are** present (`/usr/bin/cc`, `/usr/bin/gcc`), so a toolchain
-  could be installed there if a build-on-host is ever preferred.
-- Host is `x86_64`, Debian *forky/sid*, glibc **2.42**, 68 GB free on `/`.
+  *could* be installed there — but that is not the plan.
+- Host is `x86_64`, Debian *forky/sid*, glibc **2.42**, 125 GB RAM (103 GB
+  available), 32 CPUs, 68 GB free on `/`.
 
-The cheap path is therefore: **build the release binary in this container and
-copy the artifact** — which C4 shows is compatible. Installing a toolchain on
-lnx is the fallback, not the default.
+**Rehearsed and confirmed 2026-09-20:** the container-built binary was copied to
+`~/.local/bin/` on lnx and ran natively against a copy of the data — health 200,
+listening, 1.6 GB RSS with the concept graph loaded, and item parity with the
+container. See the C4 table for the compatibility numbers.
 
 ### C4. glibc skew — measured, and in our favour
 
