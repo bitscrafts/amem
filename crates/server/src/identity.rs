@@ -63,6 +63,31 @@ pub fn git_dirty() -> bool {
     GIT_DIRTY_RAW == "true"
 }
 
+/// The identity object, with keys in a deliberate reading order.
+///
+/// `serde_json`'s `Map` is a BTreeMap by default (alphabetical), which is fine
+/// for machines but reads badly on screen: `build_id` before `name`, `hint`
+/// buried between `git_hash` and `identity`. Emitting an explicitly ordered
+/// object means the human-facing output leads with what the tool is, then what
+/// it is running, then what to check — while remaining an ordinary JSON object
+/// that a model or `jq` parses unchanged.
+fn ordered_identity() -> Vec<(&'static str, serde_json::Value)> {
+    vec![
+        ("name", json!(VERSION_NAME)),
+        ("version", json!(VERSION)),
+        ("build_id", json!(BUILD_ID)),
+        ("identity", json!(identity_line())),
+        ("git_hash", json!(GIT_HASH)),
+        ("git_dirty", json!(git_dirty())),
+        ("build_time", json!(BUILD_TIME)),
+        ("check", json!("build_id")),
+        ("hint", json!(identity_hint())),
+    ]
+}
+
+/// The tool's name, as reported in every identity surface.
+pub const VERSION_NAME: &str = "amem";
+
 /// **The** identity object — one shape for `/v1/health` and for `--version`.
 ///
 /// Every consumer reads this same structure, so the CLI and the HTTP surface
@@ -83,20 +108,74 @@ pub fn git_dirty() -> bool {
 /// reports a remedy rather than only a state — the same pointedness one level
 /// down, where an empty store says what to check.
 pub fn identity_json() -> serde_json::Value {
-    serde_json::json!({
-        "name": "amem",
-        "version": VERSION,
-        "git_hash": GIT_HASH,
-        "git_dirty": git_dirty(),
-        "build_time": BUILD_TIME,
-        "build_id": BUILD_ID,
-        // Single-string form, for a caller that wants one field to compare
-        // against a pinned expected build (or to paste into a bug report).
-        "identity": identity_line(),
-        // --- pointers: what to compare, and what to do about it ---
-        "check": "build_id",
-        "hint": identity_hint(),
-    })
+    serde_json::Value::Object(ordered_identity().into_iter().collect())
+}
+
+/// The identity as one compact JSON object on a single line — for machines.
+///
+/// This is what `/v1/health` embeds and what a script compares; `--version`
+/// prints the pretty form of the *same* object (user directive: *"well written
+/// jsonl on the screen is a must"*), so screen readability does not cost
+/// machine-parseability.
+pub fn identity_jsonl() -> String {
+    identity_json().to_string()
+}
+
+/// The identity pretty-printed for a terminal — still exactly one JSON value,
+/// so `amem --version | jq .git_hash` works unchanged.
+///
+/// Pretty rather than compact because this is the one surface a human reads on
+/// screen; the ordering from [`ordered_identity`] keeps it legible top to
+/// bottom instead of alphabetical.
+pub fn identity_pretty() -> String {
+    serde_json::to_string_pretty(&identity_json()).unwrap_or_else(|_| identity_jsonl())
+}
+
+/// The identity as **tab-separated `key<TAB>value` fields, one per line** — the
+/// form `amem --version` prints.
+///
+/// Chosen deliberately (user directives 2026-09-20: *"well written jsonl on the
+/// screen is a must"* · *"tabbed fields"* · *"all output must be model
+/// parsable"*): tab-separated fields read cleanly as a column on screen AND are
+/// unambiguous to parse — split each line on the first tab, no quoting rules, no
+/// escaping, no nesting.
+///
+/// Why not JSON for this surface: a compact JSON object is one long line that
+/// wraps badly in a terminal, and a pretty-printed one spends most of its
+/// characters on braces and quotes. Tab-separated fields put every value in the
+/// same column and lose nothing a consumer needs. The JSON form still exists —
+/// `/v1/health` embeds `identity_json()`, and `identity_jsonl()` serves any
+/// caller that prefers it.
+///
+/// Values are guaranteed free of tabs and newlines (asserted in the tests), so
+/// `cut -f2` and `awk -F'\t'` are safe.
+pub fn identity_fields() -> String {
+    let mut out = String::new();
+    for (key, value) in ordered_identity() {
+        // Flatten any non-string/non-bool value, and strip anything that would
+        // break the one-line-one-field contract. Values here are strings,
+        // booleans and numbers, but the guard keeps the format honest if that
+        // ever changes.
+        let rendered = match value {
+            serde_json::Value::String(s) => s,
+            other => other.to_string(),
+        };
+        let clean: String = rendered
+            .chars()
+            .map(|c| {
+                if c == '\t' || c == '\n' || c == '\r' {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect();
+        out.push_str(key);
+        out.push('\t');
+        out.push_str(clean.trim());
+        out.push('\n');
+    }
+    out
 }
 
 /// The actionable pointer that accompanies the identity facts.
@@ -293,5 +372,65 @@ mod tests {
             1,
             "identity_jsonl must be a single line, got: {jsonl:?}"
         );
+    }
+
+    /// THE TERMINAL FORMAT CONTRACT (user directives: *"well written jsonl on the
+    /// screen is a must"* · *"tabbed fields"*).
+    ///
+    /// `--version` prints tab-separated fields. The whole value of that choice is
+    /// that each line splits into exactly two parts on the FIRST tab, with no
+    /// quoting rules — so a consumer can use `cut -f2` or `awk -F'\t'` without a
+    /// parser. A value containing a tab would silently shift every later column,
+    /// so it is asserted here rather than trusted.
+    #[test]
+    fn version_fields_are_tab_separated_and_unambiguous() {
+        let out = identity_fields();
+
+        // One field per line, every line has exactly ONE tab.
+        let mut seen = Vec::new();
+        for line in out.lines() {
+            if line.is_empty() {
+                continue;
+            }
+            assert_eq!(
+                line.matches('\t').count(),
+                1,
+                "each field line needs exactly one tab (key<TAB>value): {line:?}"
+            );
+            let (key, value) = line.split_once('\t').expect("split on the first tab");
+            assert!(!key.is_empty(), "empty key in {line:?}");
+            assert!(!value.trim().is_empty(), "empty value for {key:?}");
+            // The whole point: no control characters inside a value.
+            assert!(
+                !value.chars().any(|c| c.is_control()),
+                "value for {key:?} contains a control character: {value:?}"
+            );
+            seen.push(key);
+        }
+
+        // Every fact a caller needs must be present, and the pointers must be
+        // the last two fields so a human reads "what is this" before "what to do".
+        for required in [
+            "name", "version", "build_id", "identity", "git_hash", "git_dirty", "build_time", "check", "hint",
+        ] {
+            assert!(seen.contains(&required), "missing field {required:?} in {seen:?}");
+        }
+        assert_eq!(seen.last().copied(), Some("hint"), "hint reads last: {seen:?}");
+
+        // And the fields must be DERIVED from the same object the JSON surface
+        // uses — otherwise the two formats could disagree about the build.
+        let from_json = identity_json();
+        for line in out.lines().filter(|l| !l.is_empty()) {
+            let (key, value) = line.split_once('\t').unwrap();
+            let expected = match &from_json[key] {
+                serde_json::Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            assert_eq!(
+                value.trim(),
+                expected,
+                "field {key:?} disagrees between the tabbed and JSON forms"
+            );
+        }
     }
 }

@@ -23,13 +23,21 @@ async fn main() -> anyhow::Result<()> {
     // directory, a listener, or a logger. (It also means the answer cannot be
     // perturbed by a bad config file.)
     //
-    // Output is one compact JSON line (user directive 2026-09-20: *"all command
-    // line like the '--version' should return jsonl far simpler
-    // implementation"*), and it is the SAME `identity_json` object that
-    // `/v1/health` embeds under `build` — so the CLI and the HTTP surface
-    // cannot drift apart.
+    // Output is tab-separated `key<TAB>value` fields, one per line (user
+    // directives 2026-09-20: *"well written jsonl on the screen is a must"* ·
+    // *"tabbed fields"* · *"all output must be model parsable"*). That reads as
+    // an aligned column on screen and needs no quoting rules to parse.
+    //
+    // The fields come from the SAME `identity_json` object that `/v1/health`
+    // embeds under `build`, so the CLI and the HTTP surface cannot drift apart.
+    // `--json` is available for a caller that wants the JSON object verbatim.
     if std::env::args().any(|a| a == "--version" || a == "-V") {
-        println!("{}", agent_memory_server::identity::identity_jsonl());
+        let want_json = std::env::args().any(|a| a == "--json");
+        if want_json {
+            println!("{}", agent_memory_server::identity::identity_jsonl());
+        } else {
+            print!("{}", agent_memory_server::identity::identity_fields());
+        }
         return Ok(());
     }
 
