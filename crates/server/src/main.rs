@@ -18,6 +18,21 @@ use agent_memory_server::state::AppState;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // `--version` / `-V` is handled BEFORE tracing and before any config or
+    // store work: asking a binary what it is must not require a data
+    // directory, a listener, or a logger. (It also means the answer cannot be
+    // perturbed by a bad config file.)
+    //
+    // Output is one compact JSON line (user directive 2026-09-20: *"all command
+    // line like the '--version' should return jsonl far simpler
+    // implementation"*), and it is the SAME `identity_json` object that
+    // `/v1/health` embeds under `build` — so the CLI and the HTTP surface
+    // cannot drift apart.
+    if std::env::args().any(|a| a == "--version" || a == "-V") {
+        println!("{}", agent_memory_server::identity::identity_jsonl());
+        return Ok(());
+    }
+
     logging::init_tracing();
 
     let config = ServerConfig::parse();

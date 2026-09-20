@@ -879,18 +879,44 @@ impl AgentMemory {
         //   2. `opts.llm_config` (per-request override) → construct enhancer.
         //   3. `self.llm_config` (startup file) → construct enhancer.
         //   4. Neither → no enhancer.
+        //
+        // Every branch announces which one was taken. Without this, "the LLM
+        // was never configured" and "the LLM ran and found nothing" are
+        // indistinguishable in the report — a plan-application counter of 0
+        // looks the same either way.
         #[cfg(feature = "llm")]
         let enhancer_opt: Option<crate::llm::validator::LlmEnhancer> = if opts.disable_llm {
+            tracing::info!("consolidation: LLM enhancer disabled by request (disable_llm)");
             None
         } else {
-            opts.llm_config
-                .as_ref()
-                .or(self.llm_config.as_ref())
-                .and_then(|cfg| {
-                    crate::llm::validator::LlmEnhancer::new(cfg.clone())
-                        .map_err(|e| tracing::warn!("LLM enhancer init failed: {e}"))
-                        .ok()
-                })
+            let chosen = opts.llm_config.as_ref().or(self.llm_config.as_ref());
+            match chosen {
+                None => {
+                    tracing::info!(
+                        "consolidation: no LLM configured (no request override and no \
+                         llm-config.json in the data dir) — Layer 3 validation and plan \
+                         application will not run"
+                    );
+                    None
+                }
+                Some(cfg) => {
+                    // Log identity, never the credential.
+                    let summary = cfg.redacted_summary();
+                    match crate::llm::validator::LlmEnhancer::new(cfg.clone()) {
+                        Ok(e) => {
+                            tracing::info!("consolidation: LLM enhancer active ({summary})");
+                            Some(e)
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                "consolidation: LLM enhancer init FAILED ({summary}): {e} — \
+                                 Layer 3 validation and plan application will not run"
+                            );
+                            None
+                        }
+                    }
+                }
+            }
         };
 
         // Steps 1-4: delegate to the free function.

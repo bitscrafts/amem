@@ -290,3 +290,97 @@ async fn health_reports_data_dir_that_is_absolute_and_resolved() {
         "the reported dir must be fully resolved: {reported}"
     );
 }
+
+/// R13 follow-up (user directive 2026-09-20: *"cant we return the binary hash
+/// when ask for the health? … version? or both in a single string? date/time
+/// build?"*).
+///
+/// The health body must answer **which build is serving**, not only whether
+/// something is listening. Before this, a stale binary and the current one
+/// were indistinguishable here — the exact defect class R13 exists to close,
+/// one level up: first "which store?", now "which build?".
+///
+/// The acceptance check is that the build fingerprint is *present and
+/// non-degenerate*: a version that is blank, a commit that is `unknown`, or an
+/// `identity` string that does not actually concatenate the parts would all be
+/// appearances of identity without the substance.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn health_reports_the_build_identity() {
+    let dir = workspace_tmp("r13-build-identity");
+    let state = make_state_at(dir).await;
+    let router = build_router(state);
+
+    let (status, body) = get_health(&router).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let build = &body["build"];
+    assert!(
+        build.is_object(),
+        "health must carry a `build` object; got: {body}"
+    );
+
+    let version = build["version"].as_str().expect("build.version is a string");
+    assert!(!version.is_empty(), "build.version must not be empty");
+
+    let hash = build["git_hash"].as_str().expect("build.git_hash is a string");
+    assert!(
+        !hash.is_empty(),
+        "build.git_hash must not be empty (got {hash:?})"
+    );
+    // A git hash is hex; `unknown` means build.rs could not read the repo, in
+    // which case the value is honest but the criterion is not met.
+    assert!(
+        hash.chars().all(|c| c.is_ascii_hexdigit()),
+        "build.git_hash should be a hex commit hash, got {hash:?}"
+    );
+
+    assert!(
+        build["git_dirty"].is_boolean(),
+        "build.git_dirty must be a real boolean for machine consumption"
+    );
+
+    let built = build["build_time"]
+        .as_str()
+        .expect("build.build_time is a string");
+    assert!(
+        built.ends_with('Z') && built.contains('T'),
+        "build.build_time should be an RFC-3339 UTC stamp, got {built:?}"
+    );
+
+    // The single-string form the user asked for, and it must actually contain
+    // the parts — not be a separate hardcoded literal that can drift.
+    let identity = build["identity"]
+        .as_str()
+        .expect("build.identity is a single string");
+    assert!(
+        identity.contains(version),
+        "identity {identity:?} must contain the version {version:?}"
+    );
+    assert!(
+        identity.contains(hash),
+        "identity {identity:?} must contain the commit {hash:?}"
+    );
+    assert!(
+        identity.starts_with("amem "),
+        "identity should be self-describing, got {identity:?}"
+    );
+
+    // And it must agree with the constant the binary's `--version` prints.
+    assert_eq!(
+        build["build_id"].as_str(),
+        Some(agent_memory_server::identity::BUILD_ID),
+        "health's build_id must match the compiled-in BUILD_ID"
+    );
+
+    // THE ANTI-DRIFT ASSERTION (user directive: "--version should return jsonl,
+    // far simpler implementation"). `amem --version` prints exactly this
+    // object as one JSON line; `/v1/health` embeds the same object under
+    // `build`. If someone reintroduces a second formatting path, this fails.
+    let from_cli: serde_json::Value =
+        serde_json::from_str(&agent_memory_server::identity::identity_jsonl())
+            .expect("--version output must be valid JSON");
+    assert_eq!(
+        *build, from_cli,
+        "the /v1/health build object and the --version JSON line must be identical"
+    );
+}

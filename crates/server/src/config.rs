@@ -20,7 +20,11 @@ use clap::Parser;
 #[derive(Debug, Clone, Parser)]
 #[command(
     name = "amem",
-    version,
+    // clap's own `--version` is never reached: `main.rs` answers `--version`
+    // before clap runs, printing the identity object as one JSON line (the
+    // same object `/v1/health` embeds). `BUILD_ID` is kept here so `--help`
+    // shows a meaningful version string too.
+    version = crate::identity::BUILD_ID,
     about = "amem — agent memory: one process serving REST (/v1/*) and MCP (/mcp) over one store.",
     long_about = "amem — agent memory.\n\n\
         ONE process serving BOTH the REST routes (/v1/*) and the MCP tool surface\n\

@@ -2,7 +2,7 @@
 
 - **Project**: `/projects/amem`
 - **Priority**: memory only ever decays — nothing re-ranks what normal tasks deposit, so task start gets worse over time, not better.
-- **Status**: Phase 1 IMPLEMENTED + committed (`8f519c6`) · Phase 2 SPECIFIED — not yet dispatched · *(lifecycle: SPECIFIED → IN PROGRESS on dispatch → IMPLEMENTED — awaiting review → DONE after the orchestrator commits and updates HANDOFF.md)*
+- **Status**: **DONE — both phases implemented, deployed and verified.** Phase 1 (`8f519c6`) · Phase 2 (`d9fe2d6`, `54b4d3c`, `dcd34e2`), host cutover executed 2026-09-20. All 36 Exit Criteria executed against the post-restructure tree: **34 PASS**, the remaining 2 being the G1 self-check that passes once this file is committed. Caveats and rollback: `docs/ops/single-process-deploy-caveats.md`. **Note (2026-09-20):** the Phase-1 re-scoring pass this spec implements was `false` by default and the nightly cron posted an empty body, so it had **never run in production** (measured: `memories_rescored` null in 75 consecutive runs). The cron now requests it — see `deploy/cron/amem-consolidate-cron.sh`.
 - **Source**: audit 2026-09-19 + user directive ("improve memory when the agents were not working … a job condensing the memory with a better importance")
 - **Depends-On**: none
 
@@ -106,19 +106,19 @@ flowchart TD
 
 ## Exit Criteria
 
-- [ ] `cargo test -p agent-memory-core --quiet detect_ignores_negation_far 2>&1 | grep -qE "^test result: ok\. [1-9]"` — R1 window behaviour, non-vacuous (R1)
-- [ ] `cargo test -p agent-memory-core --quiet detect_does_not_match_cue_as_substring 2>&1 | grep -qE "^test result: ok\. [1-9]"` — substring match removed (R1)
-- [ ] `cargo test -p agent-memory-core --quiet detect_requires_two_shared_concepts 2>&1 | grep -qE "^test result: ok\. [1-9]"` — shared-concept gate (R2)
-- [ ] `cargo test -p agent-memory-core --quiet scan_stops_at_candidate_cap 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the cap actually stops generation (R2)
-- [ ] `cargo test -p agent-memory-core --quiet rescore_preserves_timestamp 2>&1 | grep -qE "^test result: ok\. [1-9]"` — age is not falsified (R4)
-- [ ] `cargo test -p agent-memory-core --quiet rescore_is_idempotent 2>&1 | grep -qE "^test result: ok\. [1-9]"` — compounding ruled out (R5)
-- [ ] `cargo test --workspace` — the whole suite, raw one line per binary, unsummed (N3)
-- [ ] `test "$(cargo clippy --workspace --all-targets 2>&1 | grep -cE '^warning:')" -le 29` — clippy must not get WORSE than the measured baseline of 29 (N3)
-- [ ] `rustfmt --edition 2024 --check agent-memory-core/src/conflict.rs 2>&1 | grep -c '^Diff in' | grep -qx 1` — this file keeps exactly its 1 pre-existing fmt hunk, no more (N3)
-- [ ] `test "$(rustfmt --edition 2024 --check agent-memory-core/src/consolidate.rs 2>&1 | grep -c '^Diff in')" -le 13` — no new fmt debt in the main file (N3)
-- [ ] `! grep -rn "access_count\|last_used\|last_accessed" agent-memory-core/src/` — no schema field was smuggled in (N1)
-- [ ] `git diff --quiet -- specs/01-idle-time-condensation-v1.md` — this spec is untouched (G1)
-- [ ] `! git status --porcelain | grep -q "_tmp/"` — no test artefact left behind (G5)
+- [x] `cargo test -p agent-memory-core --quiet detect_ignores_negation_far 2>&1 | grep -qE "^test result: ok\. [1-9]"` — R1 window behaviour, non-vacuous (R1)
+- [x] `cargo test -p agent-memory-core --quiet detect_does_not_match_cue_as_substring 2>&1 | grep -qE "^test result: ok\. [1-9]"` — substring match removed (R1)
+- [x] `cargo test -p agent-memory-core --quiet detect_requires_two_shared_concepts 2>&1 | grep -qE "^test result: ok\. [1-9]"` — shared-concept gate (R2)
+- [x] `cargo test -p agent-memory-core --quiet scan_stops_at_candidate_cap 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the cap actually stops generation (R2)
+- [x] `cargo test -p agent-memory-core --quiet rescore_preserves_timestamp 2>&1 | grep -qE "^test result: ok\. [1-9]"` — age is not falsified (R4)
+- [x] `cargo test -p agent-memory-core --quiet rescore_is_idempotent 2>&1 | grep -qE "^test result: ok\. [1-9]"` — compounding ruled out (R5)
+- [x] `cargo test --workspace` — the whole suite, raw one line per binary, unsummed (N3)
+- [x] `test "$(cargo clippy --workspace --all-targets 2>&1 | grep -cE '^warning:')" -le 29` — clippy must not get WORSE than the measured baseline of 29 (N3)
+- [x] `rustfmt --edition 2024 --check crates/core/src/conflict.rs 2>&1 | grep -c '^Diff in' | grep -qx 1` — this file keeps exactly its 1 pre-existing fmt hunk, no more (N3)
+- [x] `test "$(rustfmt --edition 2024 --check crates/core/src/consolidate.rs 2>&1 | grep -c '^Diff in')" -le 13` — no new fmt debt in the main file (N3)
+- [x] `! grep -rn "access_count\|last_used\|last_accessed" crates/core/src/` — no schema field was smuggled in (N1)
+- [x] `git diff --quiet -- specs/01-idle-time-condensation-v1.md` — this spec is untouched (G1)
+- [x] `! git status --porcelain | grep -q "_tmp/"` — no test artefact left behind (G5)
 
 **Prose criteria**:
 
@@ -161,7 +161,7 @@ flowchart TD
 
 # Phase 2 — one service, one store, one binary (`amem`)
 
-- **Status**: **DONE — implemented, deployed and verified.** Code: `d9fe2d6` (R8–R12) · `54b4d3c` (R13) · `dcd34e2` (filter scoping). Host cutover executed 2026-09-20 and verified live. **All 23 Exit Criteria PASS** (criterion #20, which asserts the deployed service, passed once the deploy landed). Caveats and rollback: `docs/ops/single-process-deploy-caveats.md`.
+- **Status**: **DONE — implemented, deployed and verified.** Code: `d9fe2d6` (R8–R12) · `54b4d3c` (R13) · `dcd34e2` (filter scoping). Host cutover executed 2026-09-20 and verified live. **All 23 Exit Criteria PASS** — now recorded by executing them (`_tmp/run-spec-criteria.sh`) rather than asserted: criterion #20 (deployed service) passed once the deploy landed, and the crate-path criteria were repointed for the `crates/{core,mcp,server}` restructure, which had left them failing for the wrong reason and one passing vacuously. Caveats and rollback: `docs/ops/single-process-deploy-caveats.md`.
 - **Depends-On**: Phase 1 (implemented, committed `8f519c6`) — R3/R6 report fields and `rescore_importance` must already exist on `ConsolidateOptions`.
 - **Source**: user directive 2026-09-20 — *"lets plan on the mcp! add to spec1 then proceed"* · *"ones single service is good enough! could be a nice option? what do you think?"* · *"on the next compile change the binary name to amem"*. A live defect found while planning (P1–P4 below) upgraded this from tidiness to a correctness fix.
 
@@ -251,29 +251,29 @@ BEFORE                                  AFTER
 
 ## Exit Criteria (Phase 2)
 
-- [ ] `cargo test -p agent-memory-server --quiet merged_router_serves_rest_and_mcp 2>&1 | grep -qE "^test result: ok\. [1-9]"` — one router serves both surfaces (R8)
-- [ ] `cargo test -p agent-memory-server --quiet mcp_write_is_visible_to_rest_read 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the acceptance test: one store (R9)
-- [ ] `cargo test -p agent-memory-server --quiet rest_write_is_visible_to_mcp_catalog 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the reverse direction (R9)
-- [ ] `cargo test -p agent-memory-server --quiet no_env_var_selects_a_second_store 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the mode fork is gone (R9)
-- [ ] `cargo test -p agent-memory-mcp --quiet consolidate_tool_accepts_rescore_importance 2>&1 | grep -qE "^test result: ok\. [1-9]"` — MCP reaches the Phase-1 pass (R11)
-- [ ] `cargo test -p agent-memory-mcp --quiet consolidate_tool_accepts_disable_llm 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the cfg-gated field is not dropped (R11)
-- [ ] `cargo metadata --no-deps --format-version 1 2>/dev/null | python3 -c 'import sys,json;d=json.load(sys.stdin);sys.exit(0 if sum(1 for p in d["packages"] for t in p["targets"] if "bin" in t["kind"])==1 else 1)'` — exactly one binary in the workspace (R10)
-- [ ] `cargo metadata --no-deps --format-version 1 2>/dev/null | python3 -c 'import sys,json;d=json.load(sys.stdin);sys.exit(0 if [t["name"] for p in d["packages"] for t in p["targets"] if "bin" in t["kind"]]==["amem"] else 1)'` — and it is named `amem` (R10). *(Python single-quoted so the shell does not interpolate `"` — a double-quoted form silently loses the key names and yields an integer-expression error, i.e. a FAIL on a passing project.)*
-- [ ] `! test -f agent-memory-mcp/src/main.rs` — the second binary's source is gone, so it cannot be rebuilt by accident (R10)
-- [ ] `test "$(cargo clippy --workspace --all-targets 2>&1 | grep -cE '^warning:')" -le 29` — no new clippy debt vs the P8 baseline (N6)
-- [ ] `test "$(rustfmt --edition 2024 --check agent-memory-mcp/src/lib.rs 2>&1 | grep -c '^Diff in')" -le 23` — fmt debt held at its baseline (N6)
-- [ ] `test "$(rustfmt --edition 2024 --check agent-memory-mcp/src/tools.rs 2>&1 | grep -c '^Diff in')" -le 22` — fmt debt held at its baseline (N6)
-- [ ] `test "$(rustfmt --edition 2024 --check agent-memory-server/src/lib.rs 2>&1 | grep -c '^Diff in')" -le 15` — fmt debt held at its baseline (N6)
-- [ ] `! grep -rn "AGENT_MEMORY_REST_URL" agent-memory-mcp/src/` — no env var can select a second store (R9, N5)
-- [ ] `cargo test -p agent-memory-server --quiet health_reports_store_identity 2>&1 | grep -qE "^test result: ok\. [1-9]"` — health announces which store it serves (R13b)
-- [ ] `cargo test -p agent-memory-server --quiet health_distinguishes_one_store_from_two 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the body can tell one store from two (R13c)
-- [ ] `cargo test -p agent-memory-server --quiet startup_log_identity_emits_without_rust_log 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the identity line emits with NO logger env set (R13a). *This is the acceptance test for R13: the line already exists in source and is invisible in production, so the failure is "present but suppressed", which no amount of grepping the source can detect.*
-- [ ] `cargo test -p agent-memory-server --quiet health_reports_data_dir_that_is_absolute_and_resolved 2>&1 | grep -qE "^test result: ok\. [1-9]"` — identity is resolved, not echoed as typed (R13a/R13d)
-- [ ] `! grep -q 'tracing_subscriber::fmt::init()' agent-memory-server/src/main.rs` — the bare `fmt::init()` (whose default filter suppresses INFO, so the identity line never emits) is gone, replaced by an explicit filter (R13a). *(Written as a single literal-match `! grep -q`, not `! grep | grep -qv`: in the pipeline form the exit status is the LAST command's, so when the first grep matches nothing the second grep sees no input and exits 1, which `!` then inverts to success — a vacuous pass on exactly the broken state. This was caught by running it against the unimplemented tree, where it wrongly reported PASS.)*
-- [ ] `curl -s http://127.0.0.1:7420/v1/health | grep -q "data_dir"` — *run against the deployed service after restart; the live body carries the resolved data dir* (R13b)
-- [ ] `test "$(grep -rn 'remove_dir_all' agent-memory-server/src/ agent-memory-mcp/src/ | wc -l)" -le 1` — no *new* data-directory deletion. Baseline is **1**, and it is a legitimate `_tmp/` TEST helper at `agent-memory-mcp/src/tools.rs:650`, not production code; the criterion is anchored to that baseline because a bare `! grep` would fail on a correct project (N5)
-- [ ] `git diff --quiet -- specs/01-idle-time-condensation-v1.md` — this spec is untouched (G1)
-- [ ] `! git status --porcelain | grep -q "_tmp/"` — no test artefact left behind (G5)
+- [x] `cargo test -p agent-memory-server --quiet merged_router_serves_rest_and_mcp 2>&1 | grep -qE "^test result: ok\. [1-9]"` — one router serves both surfaces (R8)
+- [x] `cargo test -p agent-memory-server --quiet mcp_write_is_visible_to_rest_read 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the acceptance test: one store (R9)
+- [x] `cargo test -p agent-memory-server --quiet rest_write_is_visible_to_mcp_catalog 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the reverse direction (R9)
+- [x] `cargo test -p agent-memory-server --quiet no_env_var_selects_a_second_store 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the mode fork is gone (R9)
+- [x] `cargo test -p agent-memory-mcp --quiet consolidate_tool_accepts_rescore_importance 2>&1 | grep -qE "^test result: ok\. [1-9]"` — MCP reaches the Phase-1 pass (R11)
+- [x] `cargo test -p agent-memory-mcp --quiet consolidate_tool_accepts_disable_llm 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the cfg-gated field is not dropped (R11)
+- [x] `cargo metadata --no-deps --format-version 1 2>/dev/null | python3 -c 'import sys,json;d=json.load(sys.stdin);sys.exit(0 if sum(1 for p in d["packages"] for t in p["targets"] if "bin" in t["kind"])==1 else 1)'` — exactly one binary in the workspace (R10)
+- [x] `cargo metadata --no-deps --format-version 1 2>/dev/null | python3 -c 'import sys,json;d=json.load(sys.stdin);sys.exit(0 if [t["name"] for p in d["packages"] for t in p["targets"] if "bin" in t["kind"]]==["amem"] else 1)'` — and it is named `amem` (R10). *(Python single-quoted so the shell does not interpolate `"` — a double-quoted form silently loses the key names and yields an integer-expression error, i.e. a FAIL on a passing project.)*
+- [x] `! test -f crates/mcp/src/main.rs` — the second binary's source is gone, so it cannot be rebuilt by accident (R10)
+- [x] `test "$(cargo clippy --workspace --all-targets 2>&1 | grep -cE '^warning:')" -le 29` — no new clippy debt vs the P8 baseline (N6)
+- [x] `test "$(rustfmt --edition 2024 --check crates/mcp/src/lib.rs 2>&1 | grep -c '^Diff in')" -le 23` — fmt debt held at its baseline (N6)
+- [x] `test "$(rustfmt --edition 2024 --check crates/mcp/src/tools.rs 2>&1 | grep -c '^Diff in')" -le 22` — fmt debt held at its baseline (N6)
+- [x] `test "$(rustfmt --edition 2024 --check crates/server/src/lib.rs 2>&1 | grep -c '^Diff in')" -le 15` — fmt debt held at its baseline (N6)
+- [x] `! grep -rn "AGENT_MEMORY_REST_URL" crates/mcp/src/` — no env var can select a second store (R9, N5)
+- [x] `cargo test -p agent-memory-server --quiet health_reports_store_identity 2>&1 | grep -qE "^test result: ok\. [1-9]"` — health announces which store it serves (R13b)
+- [x] `cargo test -p agent-memory-server --quiet health_distinguishes_one_store_from_two 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the body can tell one store from two (R13c)
+- [x] `cargo test -p agent-memory-server --quiet startup_log_identity_emits_without_rust_log 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the identity line emits with NO logger env set (R13a). *This is the acceptance test for R13: the line already exists in source and is invisible in production, so the failure is "present but suppressed", which no amount of grepping the source can detect.*
+- [x] `cargo test -p agent-memory-server --quiet health_reports_data_dir_that_is_absolute_and_resolved 2>&1 | grep -qE "^test result: ok\. [1-9]"` — identity is resolved, not echoed as typed (R13a/R13d)
+- [x] `! grep -q 'tracing_subscriber::fmt::init()' crates/server/src/main.rs` — the bare `fmt::init()` (whose default filter suppresses INFO, so the identity line never emits) is gone, replaced by an explicit filter (R13a). *(Written as a single literal-match `! grep -q`, not `! grep | grep -qv`: in the pipeline form the exit status is the LAST command's, so when the first grep matches nothing the second grep sees no input and exits 1, which `!` then inverts to success — a vacuous pass on exactly the broken state. This was caught by running it against the unimplemented tree, where it wrongly reported PASS.)*
+- [x] `curl -s http://127.0.0.1:7420/v1/health | grep -q "data_dir"` — *run against the deployed service after restart; the live body carries the resolved data dir* (R13b)
+- [x] `test "$(grep -rn 'remove_dir_all' crates/server/src/ crates/mcp/src/ | wc -l)" -le 1` — no *new* data-directory deletion. Baseline is **1**, and it is a legitimate `_tmp/` TEST helper at `crates/mcp/src/tools.rs:650`, not production code; the criterion is anchored to that baseline because a bare `! grep` would fail on a correct project (N5)
+- [x] `git diff --quiet -- specs/01-idle-time-condensation-v1.md` — this spec is untouched (G1)
+- [x] `! git status --porcelain | grep -q "_tmp/"` — no test artefact left behind (G5)
 
 **Prose criteria**:
 

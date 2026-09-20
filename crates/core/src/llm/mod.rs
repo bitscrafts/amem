@@ -86,11 +86,24 @@ fn default_num_predict() -> u32 {
 }
 
 impl LlmConfig {
+    /// Environment variable consulted for the API key, so a deployment can keep
+    /// the secret out of `llm-config.json` entirely (and therefore out of any
+    /// backup or copy of the data directory).
+    ///
+    /// Precedence: this variable wins over the file's `api_key` when set to a
+    /// non-empty value. That direction is deliberate — an operator who has set
+    /// the env var in the unit file or a shell has expressed a more specific
+    /// intent than a file that may have been copied from a colleague.
+    pub const API_KEY_ENV: &'static str = "AGENT_MEMORY_LLM_API_KEY";
+
     /// Try to load an [`LlmConfig`] from `<data_dir>/llm-config.json`.
     ///
     /// Returns `Ok(None)` if the file does not exist (Layer 3 will simply be
     /// skipped).  Returns `Err` only on I/O or JSON parse failure when the
     /// file is present.
+    ///
+    /// After loading, [`Self::apply_env_overrides`] is applied — so a
+    /// deployment can leave `api_key` out of the file.
     pub fn load_from_dir(data_dir: &Path) -> crate::error::Result<Option<Self>> {
         let path = data_dir.join("llm-config.json");
         if !path.exists() {
@@ -100,9 +113,43 @@ impl LlmConfig {
             path: path.clone(),
             source,
         })?;
-        let config: Self = serde_json::from_slice(&bytes)
+        let mut config: Self = serde_json::from_slice(&bytes)
             .map_err(crate::error::Error::Json)?;
+        config.apply_env_overrides();
         Ok(Some(config))
+    }
+
+    /// Let environment variables override secret/config fields.
+    ///
+    /// Today only the API key: the credential is the one field that must not be
+    /// duplicated into every copy of the store, so it is the one field an
+    /// operator needs a way to inject at run time. An empty/absent variable
+    /// changes nothing, so this is safe to apply unconditionally.
+    pub fn apply_env_overrides(&mut self) {
+        if let Ok(v) = std::env::var(Self::API_KEY_ENV) {
+            let v = v.trim();
+            if !v.is_empty() {
+                self.api_key = Some(v.to_string());
+            }
+        }
+    }
+
+    /// Whether this config carries a credential (after overrides).
+    pub fn has_api_key(&self) -> bool {
+        self.api_key.as_deref().is_some_and(|k| !k.trim().is_empty())
+    }
+
+    /// Redacted rendering for logs and diagnostics: never let the key itself
+    /// reach a log line, an error message or a report.
+    pub fn redacted_summary(&self) -> String {
+        let key = match self.api_key.as_deref() {
+            Some(k) if !k.trim().is_empty() => "<redacted>",
+            _ => "<none>",
+        };
+        format!(
+            "base_url={} model={} api_key={key} num_predict={} think={:?}",
+            self.base_url, self.model, self.num_predict, self.think
+        )
     }
 }
 
@@ -245,4 +292,76 @@ fn extract_json_object(text: &str) -> Option<serde_json::Value> {
         return None;
     }
     serde_json::from_str::<serde_json::Value>(&text[start..=end]).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg_with(key: Option<&str>) -> LlmConfig {
+        LlmConfig {
+            base_url: "https://ollama.com".into(),
+            model: "test-model".into(),
+            api_key: key.map(|s| s.to_string()),
+            timeout_secs: 60,
+            max_retries: 3,
+            max_concurrent: 2,
+            num_predict: 256,
+            think: Some(false),
+        }
+    }
+
+    /// The variable must override the file, so a deployment can ship a config
+    /// with no credential in it at all.
+    #[test]
+    fn env_api_key_overrides_file_value() {
+        // SAFETY: single-threaded test-local env mutation, restored below.
+        unsafe { std::env::set_var(LlmConfig::API_KEY_ENV, "from-env") };
+        let mut c = cfg_with(Some("from-file"));
+        c.apply_env_overrides();
+        unsafe { std::env::remove_var(LlmConfig::API_KEY_ENV) };
+        assert_eq!(c.api_key.as_deref(), Some("from-env"));
+    }
+
+    /// An absent or blank variable must NOT clobber a working file value —
+    /// otherwise merely running the binary in a shell without the var would
+    /// silently disable Layer 3.
+    #[test]
+    fn env_api_key_absent_or_blank_leaves_file_value() {
+        unsafe { std::env::remove_var(LlmConfig::API_KEY_ENV) };
+        let mut c = cfg_with(Some("from-file"));
+        c.apply_env_overrides();
+        assert_eq!(c.api_key.as_deref(), Some("from-file"));
+
+        unsafe { std::env::set_var(LlmConfig::API_KEY_ENV, "   ") };
+        let mut c2 = cfg_with(Some("from-file"));
+        c2.apply_env_overrides();
+        unsafe { std::env::remove_var(LlmConfig::API_KEY_ENV) };
+        assert_eq!(c2.api_key.as_deref(), Some("from-file"));
+    }
+
+    /// The env var is enough on its own: a config with no key becomes usable.
+    #[test]
+    fn env_api_key_supplies_a_missing_key() {
+        unsafe { std::env::set_var(LlmConfig::API_KEY_ENV, "env-only") };
+        let mut c = cfg_with(None);
+        c.apply_env_overrides();
+        unsafe { std::env::remove_var(LlmConfig::API_KEY_ENV) };
+        assert!(c.has_api_key());
+    }
+
+    /// The redacted rendering must be the only thing that can be logged: this
+    /// is the assertion that keeps a credential out of journals and reports.
+    #[test]
+    fn redacted_summary_never_contains_the_key() {
+        let c = cfg_with(Some("SUPER-SECRET-TOKEN-123"));
+        let out = c.redacted_summary();
+        assert!(!out.contains("SUPER-SECRET-TOKEN-123"), "key leaked: {out}");
+        assert!(out.contains("<redacted>"));
+        assert!(out.contains("test-model"));
+
+        let none = cfg_with(None);
+        assert!(none.redacted_summary().contains("<none>"));
+        assert!(!none.has_api_key());
+    }
 }

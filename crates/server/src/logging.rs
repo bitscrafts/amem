@@ -63,13 +63,23 @@ pub fn log_identity(addr: &str, stats: &Result<StoreStats>) {
                 .clone()
                 .unwrap_or_else(|| "<unresolved>".to_string());
             let items = stats.live_items;
+            // Announce WHICH BUILD is listening, not only where.
+            // "Is it up?" and "is this the build I think it is?" are different
+            // questions (pidag doctor's premise, pidag spec-120); a stale
+            // binary used to be invisible here.
+            let build = crate::identity::BUILD_ID;
             tracing::info!(
                 addr = %addr,
                 data_dir = %data_dir,
                 live_items = items,
                 rest = "/v1/*",
                 mcp = "/mcp",
-                "amem listening (one listener: REST /v1/* + MCP /mcp over one store) at {data_dir} ({items} live items)"
+                build = %build,
+                built = crate::identity::BUILD_TIME,
+                // NOTE: keep the "amem listening" prefix stable — the R13a
+                // tests assert it as the marker that the identity line
+                // emitted at all. The build is appended, not prefixed.
+                "amem listening (one listener: REST /v1/* + MCP /mcp over one store) at {data_dir} ({items} live items) [build {build}]"
             );
         }
         Err(error) => {

@@ -61,10 +61,18 @@ pub async fn health(State(state): State<AppState>) -> Json<Value> {
     // [`crate::routes::build_router`] (REST /v1/*, MCP /mcp). axum exposes
     // no route inventory, so the merged-router tests assert that both
     // mounts are actually served by this router.
+    //
+    // `build` answers the second question an operator has, after "is it up?":
+    // **"is this the build I think it is?"** A stale binary and a current one
+    // used to be indistinguishable here — the same defect class as the two
+    // stores that both reported healthy (R13). Values are embedded at compile
+    // time by `build.rs`, and `identity` is the same single string
+    // `amem --version` prints, so a script can compare one field.
     Json(json!({
         "status": "ok",
         "service": "amem",
         "mounts": { "rest": "/v1/*", "mcp": "/mcp" },
+        "build": crate::identity::identity_json(),
         "store": store,
     }))
 }
