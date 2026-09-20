@@ -161,7 +161,7 @@ flowchart TD
 
 # Phase 2 — one service, one store, one binary (`amem`)
 
-- **Status**: **R8–R13 IMPLEMENTED + committed** (`d9fe2d6` R8–R12 · `54b4d3c` R13 · `dcd34e2` filter scoping). Verified: **22 of 23 Exit Criteria PASS**; the only open item is criterion #20, which asserts the *deployed* service (needs the host redeploy — orchestrator-owned, see `docs/ops/SINGLE-PROCESS-TOPOLOGY.md`).
+- **Status**: **DONE — implemented, deployed and verified.** Code: `d9fe2d6` (R8–R12) · `54b4d3c` (R13) · `dcd34e2` (filter scoping). Host cutover executed 2026-09-20 and verified live. **All 23 Exit Criteria PASS** (criterion #20, which asserts the deployed service, passed once the deploy landed). Caveats and rollback: `docs/ops/single-process-deploy-caveats.md`.
 - **Depends-On**: Phase 1 (implemented, committed `8f519c6`) — R3/R6 report fields and `rescore_importance` must already exist on `ConsolidateOptions`.
 - **Source**: user directive 2026-09-20 — *"lets plan on the mcp! add to spec1 then proceed"* · *"ones single service is good enough! could be a nice option? what do you think?"* · *"on the next compile change the binary name to amem"*. A live defect found while planning (P1–P4 below) upgraded this from tidiness to a correctness fix.
 
