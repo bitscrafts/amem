@@ -46,7 +46,12 @@ tower = "0.4"
 tower-http = { version = "0.5", features = ["trace", "cors"] }
 
 # HTTP client (REST client feature + fastembed model downloads if needed)
-reqwest = { version = "0.11", features = ["json"] }
+# rustls-tls, NOT the default native-tls: native-tls pulls openssl-sys, which
+# cannot build here (no pkg-config / libssl-dev in the build container) and
+# fails `cargo check --workspace` with
+#   "failed to run custom build command for `openssl-sys`".
+# rustls is pure Rust, so the workspace builds anywhere with no system deps.
+reqwest = { version = "0.11", default-features = false, features = ["json", "rustls-tls"] }
 
 # Persistent embedded storage
 redb = "2"
@@ -63,8 +68,17 @@ tantivy = "0.22"
 # Graph backbone for ConceptGraph (GraphRAG-style query expansion)
 petgraph = "0.6"
 
-# Local ONNX embeddings — no network call, no API key
-fastembed = "4"
+# Local ONNX embeddings — no network call, no API key.
+# Feature choice matters, and both halves were found the hard way:
+#   * hf-hub-rustls-tls (NOT `online`): `online` implies `hf-hub-native-tls`,
+#     which pulls native-tls -> openssl-sys and breaks the build.
+#   * ort-download-binaries: without it, linking fails with
+#       "unable to find library
+#        -ladd_ort_library_path_or_enable_feature_download-binaries_see_ort_docs"
+#     because the ONNX Runtime shared library is never fetched.
+# `online` is therefore NOT used; the two features it bundled are requested
+# individually, rustls-first.
+fastembed = { version = "4", default-features = false, features = ["hf-hub-rustls-tls", "ort-download-binaries"] }
 
 # MCP (Model Context Protocol) — official Rust SDK, Streamable HTTP transport.
 # The server runs stateless (no MCP sessions), so the explicit
