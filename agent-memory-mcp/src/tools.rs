@@ -542,7 +542,9 @@ impl AgentMemoryTools {
     /// Input: [`ConsolidateMemoryInput`] — optional overrides for each
     ///        `ConsolidateOptions` field; omitted fields use the core defaults.
     /// Output: JSON object matching `agent_memory_core::ConsolidationReport`
-    ///         (duplicates_merged, conflicts_detected, memories_archived,
+    ///         (duplicates_merged, conflicts_detected,
+    ///          conflict_candidates_evaluated, conflict_candidates_capped,
+    ///          memories_rescored, memories_archived,
     ///          memories_hard_deleted, quantizer_recalibrated).
     ///
     /// Delegates to `AgentMemory::consolidate`.

@@ -64,6 +64,13 @@ pub struct ConsolidateOptions {
     /// Default `0.75`.
     pub cosine_llm_threshold: f64,
 
+    /// Whether to run the importance re-scoring pass (R4/R5): raise —
+    /// never lower — `metadata.importance` for live items whose concepts
+    /// recur across other live items. Makes **zero** LLM calls. Default
+    /// `false`, so existing consolidation behaviour is unchanged unless
+    /// explicitly asked for (R7).
+    pub rescore_importance: bool,
+
     /// Optional LLM configuration override for this consolidation run.
     /// When `None`, falls back to any `llm_config` loaded by
     /// [`crate::memory::AgentMemory`] at construction time.  Ignored unless
@@ -89,6 +96,7 @@ impl Default for ConsolidateOptions {
             recalibrate_quantizer: false,
             cosine_merge_threshold: 0.92,
             cosine_llm_threshold: 0.75,
+            rescore_importance: false,
             #[cfg(feature = "llm")]
             llm_config: None,
             #[cfg(feature = "llm")]
@@ -113,6 +121,19 @@ pub struct ConsolidationReport {
     /// Number of contradicting item pairs detected by the lexical
     /// [`crate::conflict::ConflictDetector`] — reported, not auto-resolved.
     pub conflicts_detected: usize,
+    /// Number of lexical-conflict candidate pairs evaluated this run,
+    /// i.e. pairs returned by [`crate::conflict::ConflictDetector::scan`]
+    /// after the shared-concept / Jaccard / negation-window gates (at
+    /// most [`crate::conflict::MAX_CANDIDATES`] per scan call).
+    pub conflict_candidates_evaluated: usize,
+    /// Whether any [`crate::conflict::ConflictDetector::scan`] call this
+    /// run stopped at [`crate::conflict::MAX_CANDIDATES`] — when `true`,
+    /// more candidates existed than were evaluated.
+    pub conflict_candidates_capped: bool,
+    /// Number of items whose importance was raised by the re-scoring
+    /// pass. Always zero when
+    /// [`ConsolidateOptions::rescore_importance`] is `false` (R6).
+    pub memories_rescored: usize,
     /// Number of lexical-conflict candidates judged as false positives by
     /// the LLM validator.  Zero when `llm` feature is absent or no LLM
     /// config is provided.
@@ -395,11 +416,15 @@ async fn apply_plans(
 ///    `enhancer` is `Some` (requires `llm` feature), candidate pairs with
 ///    cosine in `[cosine_llm_threshold, cosine_merge_threshold)` are forwarded
 ///    to the LLM for semantic validation.
-/// 4. **Decay-based archival**: items whose decayed importance falls below
+/// 4. **Importance re-scoring** (opt-in, `opts.rescore_importance`): a
+///    pure, LLM-free pass raises — never lowers — importance for items
+///    whose concepts recur across other live items
+///    (`max(current, 0.85 * score)`, idempotent).
+/// 5. **Decay-based archival**: items whose decayed importance falls below
 ///    `opts.decay_floor` are archived.
-/// 5. **Eviction**: archived items past `opts.archive_grace_days` are
+/// 6. **Eviction**: archived items past `opts.archive_grace_days` are
 ///    hard-deleted.
-/// 6. **Optional recalibration**: handled by `AgentMemory::consolidate`,
+/// 7. **Optional recalibration**: handled by `AgentMemory::consolidate`,
 ///    not here.
 ///
 /// ## Lint pass
@@ -455,6 +480,104 @@ fn run_lint_pass(corpus: &HashMap<String, MemoryItem>) -> Result<Vec<LintIssue>>
     }
 
     Ok(issues)
+}
+
+/// Weight applied to the recurrence score when re-scoring importance:
+/// a machine-derived raise can never exceed `0.85 * score < 0.85`, so it
+/// can never outrank a human- or orchestrator-set high importance (R5).
+const RESCORE_SCORE_WEIGHT: f32 = 0.85;
+
+/// Recurrence score for an item observed alongside `others` other live
+/// items: `n / (1 + n)`, strictly inside `(0, 1)` — one other item is
+/// weak evidence (0.5), many are strong (approaching 1).
+fn recurrence_score(others: usize) -> f32 {
+    others as f32 / (1.0 + others as f32)
+}
+
+/// Pure importance re-scoring pass (R4/R5): compute, for every item in
+/// `corpus`, a re-scored importance
+/// `clamp(max(current, 0.85 * score), 0.0, 1.0)` where `score` derives
+/// from how many OTHER live items share at least one of the item's
+/// concepts. The pass raises but never lowers, and taking the maximum
+/// (instead of adding) makes consecutive passes over an unchanged corpus
+/// idempotent. Pure: no store, no vector backend, no LLM enhancer, no
+/// I/O — callers persist the results.
+///
+/// Items with no concepts (or no recurring concepts) score 0 and keep
+/// their current importance; nothing is archived by this pass.
+fn rescored_importances(
+    corpus: &HashMap<String, MemoryItem>,
+    concepts_by_key: &HashMap<String, HashSet<String>>,
+) -> HashMap<String, f32> {
+    // O(n) recurrence index: concept -> keys of live items containing it.
+    let mut concept_keys: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (key, concepts) in concepts_by_key {
+        if !corpus.contains_key(key) {
+            continue;
+        }
+        for concept in concepts {
+            concept_keys
+                .entry(concept.as_str())
+                .or_default()
+                .push(key.as_str());
+        }
+    }
+
+    let mut out: HashMap<String, f32> = HashMap::with_capacity(corpus.len());
+    for (key, item) in corpus {
+        let current = item.metadata.importance;
+        let mut others: HashSet<&str> = HashSet::new();
+        if let Some(concepts) = concepts_by_key.get(key) {
+            for concept in concepts {
+                if let Some(keys) = concept_keys.get(concept.as_str()) {
+                    for other in keys {
+                        if *other != key.as_str() {
+                            others.insert(*other);
+                        }
+                    }
+                }
+            }
+        }
+        let score = recurrence_score(others.len());
+        // max(current, 0.85 * score): the pass RAISES but never lowers,
+        // and taking the maximum (instead of adding) makes a second pass
+        // over an unchanged corpus a no-op — the pass is idempotent (R5).
+        let new = current.max(RESCORE_SCORE_WEIGHT * score).clamp(0.0, 1.0);
+        out.insert(key.clone(), new);
+    }
+    out
+}
+
+/// Persist the re-scored importances (R4): re-store each raised item via
+/// [`RedbStore::store_item`] — which serialises the `MemoryItem` verbatim,
+/// so `metadata.timestamp` (the item's age, and with it its decay and
+/// query-time ranking) is preserved. Write errors fail loudly (`?`), never
+/// silently; items written before a failure stay written.
+///
+/// `result_large_err` allow: same justification as `run_lint_pass` — the
+/// redb `Error` is large but infrequently constructed, matching the
+/// surrounding store-call-site convention in this file.
+#[allow(clippy::result_large_err)]
+fn persist_rescored(
+    store: &RedbStore,
+    resolved: &mut HashMap<String, MemoryItem>,
+    rescored: HashMap<String, f32>,
+    report: &mut ConsolidationReport,
+) -> Result<()> {
+    for (key, new_importance) in rescored {
+        let Some(item) = resolved.get(&key) else {
+            continue;
+        };
+        if new_importance > item.metadata.importance {
+            let mut updated = item.clone();
+            updated.metadata.importance = new_importance;
+            // metadata.timestamp is deliberately untouched (R4).
+            tokio::task::block_in_place(|| store.store_item(&updated))?;
+            resolved.insert(key, updated);
+            report.memories_rescored += 1;
+        }
+    }
+    Ok(())
 }
 
 pub async fn consolidate(
@@ -815,10 +938,12 @@ pub async fn consolidate(
         // Also collect lexical conflict candidate pairs for LLM validation.
         let mut lexical_conflict_candidates: Vec<(MemoryItem, MemoryItem)> = Vec::new();
         for items in topics_to_items.values() {
-            let conflicts = detector.scan(items);
-            report.conflicts_detected += conflicts.len();
+            let scan = detector.scan(items);
+            report.conflicts_detected += scan.pairs.len();
+            report.conflict_candidates_evaluated += scan.pairs.len();
+            report.conflict_candidates_capped |= scan.capped;
             // Build candidate (MemoryItem, MemoryItem) pairs for potential LLM validation.
-            for (key_a, key_b) in &conflicts {
+            for (key_a, key_b) in &scan.pairs {
                 if let (Some(a), Some(b)) = (
                     items.iter().find(|x| &x.key == key_a),
                     items.iter().find(|x| &x.key == key_b),
@@ -869,6 +994,20 @@ pub async fn consolidate(
                 report.conflict_plans = plans;
             }
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Step 2d: Importance re-scoring (opt-in via `opts.rescore_importance`).
+    //
+    // Raises — never lowers — the importance of live items whose concepts
+    // recur across other live items. This pass makes ZERO LLM calls (N2):
+    // it never receives, constructs, or calls the LLM enhancer; it is a
+    // pure computation plus plain store writes. Store write errors fail
+    // loudly (`?`), never silently.
+    // -------------------------------------------------------------------------
+    if opts.rescore_importance {
+        let rescored = rescored_importances(&resolved, &concepts_by_key);
+        persist_rescored(store, &mut resolved, rescored, &mut report)?;
     }
 
     // -------------------------------------------------------------------------

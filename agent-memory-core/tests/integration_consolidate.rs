@@ -225,3 +225,338 @@ async fn test_consolidate_merges_near_duplicate_items() {
         "exactly one of dup-a, dup-b should survive; both: a={dup_a_alive} b={dup_b_alive}"
     );
 }
+
+/// Three live items share the concept `pooling`; one of them has been
+/// untouched for 40 days with low importance. With
+/// `ConsolidateOptions::rescore_importance == true`, the re-scoring pass
+/// must RAISE that item's importance (R4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_rescore_raises_importance_for_recurring_item() {
+    let data_dir = test_support::tmp_workspace("rescore-raises");
+    let config = MemoryConfig {
+        data_dir,
+        embedding_dim: 8,
+        calibration_sample_size: 4,
+        vector_backend: VectorBackendKind::Hnsw,
+    };
+    let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
+        .await
+        .unwrap();
+
+    let topic = "rescore";
+    let now_meta = |importance: f32| Metadata {
+        topic: topic.to_string(),
+        related_topics: vec![],
+        tags: vec![],
+        scope: MemoryScope::Topic(topic.to_string()),
+        timestamp: Utc::now(),
+        importance,
+    };
+    let old_meta = |importance: f32| Metadata {
+        topic: topic.to_string(),
+        related_topics: vec![],
+        tags: vec![],
+        scope: MemoryScope::Topic(topic.to_string()),
+        timestamp: Utc::now() - Duration::days(40),
+        importance,
+    };
+
+    memory
+        .store_insight(
+            "rec-current-1",
+            "worker pooling scheduler runs tasks daily",
+            now_meta(0.5),
+        )
+        .await
+        .unwrap();
+    memory
+        .store_insight(
+            "rec-current-2",
+            "worker pooling improves latency under load",
+            now_meta(0.5),
+        )
+        .await
+        .unwrap();
+    memory
+        .store_insight("rec-old", "pooling layer notes", old_meta(0.2))
+        .await
+        .unwrap();
+
+    let opts = ConsolidateOptions {
+        rescore_importance: true,
+        ..Default::default()
+    };
+    let report = memory.consolidate(opts).await.unwrap();
+
+    let after = memory.get_item("rec-old").await.unwrap().unwrap();
+    assert!(
+        after.metadata.importance > 0.2,
+        "recurring item's importance must be raised by the pass; got {} (report: memories_rescored={})",
+        after.metadata.importance,
+        report.memories_rescored
+    );
+}
+
+/// R4: the pass raises but NEVER lowers — a recurring item already at
+/// high importance must come out byte-identical in importance (0.9 can
+/// only be matched, not approached from above: 0.85 * score < 0.85).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_rescore_does_not_lower_importance() {
+    let data_dir = test_support::tmp_workspace("rescore-not-lower");
+    let config = MemoryConfig {
+        data_dir,
+        embedding_dim: 8,
+        calibration_sample_size: 4,
+        vector_backend: VectorBackendKind::Hnsw,
+    };
+    let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
+        .await
+        .unwrap();
+
+    let topic = "rescore";
+    let now_meta = |importance: f32| Metadata {
+        topic: topic.to_string(),
+        related_topics: vec![],
+        tags: vec![],
+        scope: MemoryScope::Topic(topic.to_string()),
+        timestamp: Utc::now(),
+        importance,
+    };
+    memory
+        .store_insight(
+            "rec-high",
+            "worker pooling scheduler runs tasks daily",
+            now_meta(0.9),
+        )
+        .await
+        .unwrap();
+    memory
+        .store_insight(
+            "rec-peer",
+            "worker pooling improves latency under load",
+            now_meta(0.5),
+        )
+        .await
+        .unwrap();
+
+    let opts = ConsolidateOptions {
+        rescore_importance: true,
+        ..Default::default()
+    };
+    let report = memory.consolidate(opts).await.unwrap();
+
+    let after = memory.get_item("rec-high").await.unwrap().unwrap();
+    assert!(
+        (after.metadata.importance - 0.9_f32).abs() < f32::EPSILON,
+        "importance 0.9 must be unchanged by the pass; got {} (memories_rescored={})",
+        after.metadata.importance,
+        report.memories_rescored
+    );
+}
+
+/// R4: re-scoring must re-store the item WITHOUT modifying
+/// `metadata.timestamp` — the item's age (and with it decay and
+/// query-time ranking) must stay byte-identical.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_rescore_preserves_timestamp() {
+    let data_dir = test_support::tmp_workspace("rescore-timestamp");
+    let config = MemoryConfig {
+        data_dir,
+        embedding_dim: 8,
+        calibration_sample_size: 4,
+        vector_backend: VectorBackendKind::Hnsw,
+    };
+    let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
+        .await
+        .unwrap();
+
+    let topic = "rescore";
+    let old_ts = Utc::now() - Duration::days(40);
+    let old_meta = Metadata {
+        topic: topic.to_string(),
+        related_topics: vec![],
+        tags: vec![],
+        scope: MemoryScope::Topic(topic.to_string()),
+        timestamp: old_ts,
+        importance: 0.2,
+    };
+    memory
+        .store_insight("rec-old", "pooling layer notes", old_meta.clone())
+        .await
+        .unwrap();
+    memory
+        .store_insight(
+            "rec-peer",
+            "worker pooling improves latency under load",
+            Metadata {
+                timestamp: Utc::now(),
+                importance: 0.5,
+                ..old_meta.clone()
+            },
+        )
+        .await
+        .unwrap();
+
+    let before = memory.get_item("rec-old").await.unwrap().unwrap();
+    assert_eq!(before.metadata.timestamp, old_ts);
+
+    let opts = ConsolidateOptions {
+        rescore_importance: true,
+        ..Default::default()
+    };
+    memory.consolidate(opts).await.unwrap();
+
+    let after = memory.get_item("rec-old").await.unwrap().unwrap();
+    assert_eq!(
+        after.metadata.timestamp, old_ts,
+        "rescoring must not falsify the item's age"
+    );
+}
+
+/// R5 (acceptance test): two consecutive passes over an unchanged corpus
+/// must not compound — the second pass reports no importance change. An
+/// `importance += delta` implementation compounds here (0.5667 -> 1.0 on
+/// the second pass); the `max(current, 0.85 * score)` rule does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_rescore_is_idempotent() {
+    let data_dir = test_support::tmp_workspace("rescore-idempotent");
+    let config = MemoryConfig {
+        data_dir,
+        embedding_dim: 8,
+        calibration_sample_size: 4,
+        vector_backend: VectorBackendKind::Hnsw,
+    };
+    let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
+        .await
+        .unwrap();
+
+    let topic = "rescore";
+    let now_meta = |importance: f32| Metadata {
+        topic: topic.to_string(),
+        related_topics: vec![],
+        tags: vec![],
+        scope: MemoryScope::Topic(topic.to_string()),
+        timestamp: Utc::now(),
+        importance,
+    };
+    let old_meta = Metadata {
+        timestamp: Utc::now() - Duration::days(40),
+        importance: 0.2,
+        ..now_meta(0.2)
+    };
+    memory
+        .store_insight(
+            "rec-current-1",
+            "worker pooling scheduler runs tasks daily",
+            now_meta(0.5),
+        )
+        .await
+        .unwrap();
+    memory
+        .store_insight(
+            "rec-current-2",
+            "worker pooling improves latency under load",
+            now_meta(0.5),
+        )
+        .await
+        .unwrap();
+    memory
+        .store_insight("rec-old", "pooling layer notes", old_meta)
+        .await
+        .unwrap();
+
+    let opts = ConsolidateOptions {
+        rescore_importance: true,
+        ..Default::default()
+    };
+    let first = memory.consolidate(opts.clone()).await.unwrap();
+    let after_first = memory.get_item("rec-old").await.unwrap().unwrap();
+
+    let second = memory.consolidate(opts).await.unwrap();
+    let after_second = memory.get_item("rec-old").await.unwrap().unwrap();
+
+    assert_eq!(
+        second.memories_rescored, 0,
+        "second pass over an unchanged corpus must rescore nothing; first pass: {:?}",
+        first.memories_rescored
+    );
+    assert_eq!(
+        after_first.metadata.importance, after_second.metadata.importance,
+        "second pass must not change any item's importance"
+    );
+}
+
+/// R7: re-scoring is opt-in — `ConsolidateOptions::default()` leaves
+/// `rescore_importance` untouched (false), so a default consolidate run
+/// must leave every importance untouched and report
+/// `memories_rescored == 0`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_rescore_disabled_by_default() {
+    let data_dir = test_support::tmp_workspace("rescore-disabled");
+    let config = MemoryConfig {
+        data_dir,
+        embedding_dim: 8,
+        calibration_sample_size: 4,
+        vector_backend: VectorBackendKind::Hnsw,
+    };
+    let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
+        .await
+        .unwrap();
+
+    let topic = "rescore";
+    let now_meta = |importance: f32| Metadata {
+        topic: topic.to_string(),
+        related_topics: vec![],
+        tags: vec![],
+        scope: MemoryScope::Topic(topic.to_string()),
+        timestamp: Utc::now(),
+        importance,
+    };
+    memory
+        .store_insight(
+            "rec-current-1",
+            "worker pooling scheduler runs tasks daily",
+            now_meta(0.5),
+        )
+        .await
+        .unwrap();
+    memory
+        .store_insight(
+            "rec-current-2",
+            "worker pooling improves latency under load",
+            now_meta(0.5),
+        )
+        .await
+        .unwrap();
+    memory
+        .store_insight(
+            "rec-old",
+            "pooling layer notes",
+            Metadata {
+                timestamp: Utc::now() - Duration::days(40),
+                ..now_meta(0.2)
+            },
+        )
+        .await
+        .unwrap();
+
+    // Default options — the rescore flag is untouched.
+    let opts = ConsolidateOptions::default();
+    assert!(
+        !opts.rescore_importance,
+        "rescore_importance must default to false"
+    );
+
+    let report = memory.consolidate(opts).await.unwrap();
+
+    assert_eq!(
+        report.memories_rescored, 0,
+        "default run must not rescore anything"
+    );
+    let after = memory.get_item("rec-old").await.unwrap().unwrap();
+    assert!(
+        (after.metadata.importance - 0.2_f32).abs() < f32::EPSILON,
+        "default run must not change any item's importance; got {}",
+        after.metadata.importance
+    );
+}

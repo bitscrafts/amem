@@ -47,6 +47,11 @@ pub struct ConsolidateOptionsDto {
     /// Useful for running a fast decay/duplicate-merge pass without LLM
     /// call latency.  Default `false` when absent.
     pub disable_llm: Option<bool>,
+    /// See
+    /// `agent_memory_core::ConsolidateOptions::rescore_importance`
+    /// (default `false`).  When `true`, the run includes the LLM-free
+    /// importance re-scoring pass.
+    pub rescore_importance: Option<bool>,
 }
 
 /// Wire-format DTO for an LLM configuration override in a consolidation
@@ -96,6 +101,13 @@ pub struct ConsolidationReportDto {
     /// Read-only lint pass results (orphans, stale high-importance,
     /// missing type classification).
     pub lint_issues: Vec<agent_memory_core::types::LintIssue>,
+    /// Lexical-conflict candidate pairs evaluated this run (post-gate).
+    pub conflict_candidates_evaluated: usize,
+    /// Whether any conflict scan stopped at the candidate cap.
+    pub conflict_candidates_capped: bool,
+    /// Items whose importance was raised by the re-scoring pass (zero
+    /// unless `rescore_importance` was requested).
+    pub memories_rescored: usize,
 }
 
 impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
@@ -115,6 +127,9 @@ impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
             plans_archived: report.plans_archived,
             plans_tagged: report.plans_tagged,
             lint_issues: report.lint_issues,
+            conflict_candidates_evaluated: report.conflict_candidates_evaluated,
+            conflict_candidates_capped: report.conflict_candidates_capped,
+            memories_rescored: report.memories_rescored,
         }
     }
 }
@@ -161,6 +176,9 @@ pub async fn trigger_consolidate(
         cosine_llm_threshold: dto
             .cosine_llm_threshold
             .unwrap_or(defaults.cosine_llm_threshold),
+        rescore_importance: dto
+            .rescore_importance
+            .unwrap_or(defaults.rescore_importance),
         llm_config: llm_config_override,
         disable_llm: dto.disable_llm.unwrap_or(false),
     };
