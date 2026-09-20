@@ -161,7 +161,7 @@ flowchart TD
 
 # Phase 2 — one service, one store, one binary (`amem`)
 
-- **Status**: SPECIFIED — not yet dispatched
+- **Status**: **R8–R12 IMPLEMENTED + committed (`d9fe2d6`)** · **R13 (observability) NOT IMPLEMENTED — open.** R13 was added to this spec *after* the worker had already been dispatched, so the implementer never saw it. `agent-memory-server/src/routes/health.rs` is byte-unchanged and the startup identity line does not emit (see R13 note below).
 - **Depends-On**: Phase 1 (implemented, committed `8f519c6`) — R3/R6 report fields and `rescore_importance` must already exist on `ConsolidateOptions`.
 - **Source**: user directive 2026-09-20 — *"lets plan on the mcp! add to spec1 then proceed"* · *"ones single service is good enough! could be a nice option? what do you think?"* · *"on the next compile change the binary name to amem"*. A live defect found while planning (P1–P4 below) upgraded this from tidiness to a correctness fix.
 
@@ -194,6 +194,11 @@ Observed on 2026-09-20 against the deployed host and the source; not inferred.
   - **R13d**: the identity reported must be **derived, not restated**. pidag's doctor re-computes the hash at runtime rather than trusting a stored copy (`core/source_hash.rs` is `#[path]`-included by both `build.rs` and the doctor so the two can never drift). Applied here: the health body's store identity and item count are read from the live store, never from config echoed back — an echoed config would have reported the *wrong* store as confidently as the right one.
 
   **Why this is in scope and not gold-plating**: R8–R12 prevent the two-store state; R13 makes it *visible* if it ever recurs. A merged service can still be misconfigured (wrong `AGENT_MEMORY_DATA_DIR`, a stale unit, an old binary), and today none of those would announce themselves. The same discipline the register already applies to stale `Verified` dates and stale spec `Status` fields.
+
+  **R13 — MEASURED STATE (2026-09-20, on the merged binary, so the work is scoped exactly).**
+  - **R13a is WORSE than "missing text": the startup log emits NOTHING by default.** Running the merged binary with no logger env produces **0 bytes on both stdout and stderr**, even though `main.rs` contains the identity `tracing::info!` line ("amem listening (one listener: REST /v1/* + MCP /mcp over one store)"). With `RUST_LOG=info` the line appears correctly, timestamps and all. So `tracing_subscriber::fmt::init()` is installing a filter whose default level suppresses INFO — meaning that **in normal operation the service is completely silent about what it is serving**. Any fix must make the identity line emit *without* requiring an operator to know about `RUST_LOG` (set a default directive in code or in the unit), or the logging exists only for people already looking for it.
+  - **R13b confirmed absent**: `GET /v1/health` on the merged binary returns exactly `{"status":"ok"}` — byte-identical to the old two-process service's body. That is the R13c defect in its purest form: **the old (two-store) and new (one-store) services are indistinguishable from their health output.** Worth stating plainly, because it cuts against the value of the merge: correctness improved, observability did not move at all.
+  - **R13d**: the item count is available to derive (the catalog reports 444 live items in production, 446 in the e2e copy after two writes) — so a derived count is achievable without new plumbing.
 
 ### Non-Functional
 
