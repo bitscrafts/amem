@@ -24,8 +24,8 @@ After=agent-memory-rest.service
 Type=simple
 ExecStart=%h/.local/bin/agent-memory-mcp
 
-Environment=AGENT_MEMORY_DATA_DIR=%h/podman/PROJECTS/on-research/experiments/agent-memory/data/mcp
-Environment=FASTEMBED_CACHE_DIR=%h/podman/PROJECTS/on-research/experiments/agent-memory/data/models
+Environment=AGENT_MEMORY_DATA_DIR=%h/.local/share/amem/data/mcp
+Environment=FASTEMBED_CACHE_DIR=%h/.local/share/amem/data/models
 
 TimeoutStartSec=90
 Restart=always

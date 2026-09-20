@@ -41,8 +41,8 @@ ExecStart=%h/.local/bin/agent-memory-server
 # in-container /data mount to their host locations.
 Environment=AGENT_MEMORY_BIND_ADDR=0.0.0.0
 Environment=AGENT_MEMORY_BIND_PORT=7420
-Environment=AGENT_MEMORY_DATA_DIR=%h/podman/PROJECTS/on-research/experiments/agent-memory/data/rest
-Environment=FASTEMBED_CACHE_DIR=%h/podman/PROJECTS/on-research/experiments/agent-memory/data/models
+Environment=AGENT_MEMORY_DATA_DIR=%h/.local/share/amem/data/rest
+Environment=FASTEMBED_CACHE_DIR=%h/.local/share/amem/data/models
 
 # The concept graph is ~1.1 GB and is loaded at start; the container used a 60s
 # health start period for the ONNX model. Give startup the same headroom.

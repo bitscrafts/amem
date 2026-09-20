@@ -2,7 +2,7 @@
 
 - **Project**: `/projects/amem`
 - **Priority**: memory only ever decays — nothing re-ranks what normal tasks deposit, so task start gets worse over time, not better.
-- **Status**: SPECIFIED — not yet dispatched · *(lifecycle: SPECIFIED → IN PROGRESS on dispatch → IMPLEMENTED — awaiting review → DONE after the orchestrator commits and updates HANDOFF.md)*
+- **Status**: Phase 1 IMPLEMENTED + committed (`8f519c6`) · Phase 2 SPECIFIED — not yet dispatched · *(lifecycle: SPECIFIED → IN PROGRESS on dispatch → IMPLEMENTED — awaiting review → DONE after the orchestrator commits and updates HANDOFF.md)*
 - **Source**: audit 2026-09-19 + user directive ("improve memory when the agents were not working … a job condensing the memory with a better importance")
 - **Depends-On**: none
 
@@ -156,3 +156,139 @@ flowchart TD
 | `agent-memory-mcp/src/tools.rs` | include the new fields in the consolidate tool's summary if it enumerates report fields (R3) |
 
 **Not modified**: `tokenize`/`extract_concepts` semantics, the decay formula, `store_item_impl`, any redb schema/table, `crates/orki/`, `Cargo.toml` features, `specs/`.
+
+---
+
+# Phase 2 — one service, one store, one binary (`amem`)
+
+- **Status**: SPECIFIED — not yet dispatched
+- **Depends-On**: Phase 1 (implemented, committed `8f519c6`) — R3/R6 report fields and `rescore_importance` must already exist on `ConsolidateOptions`.
+- **Source**: user directive 2026-09-20 — *"lets plan on the mcp! add to spec1 then proceed"* · *"ones single service is good enough! could be a nice option? what do you think?"* · *"on the next compile change the binary name to amem"*. A live defect found while planning (P1–P4 below) upgraded this from tidiness to a correctness fix.
+
+## Verified Premises (Phase 2)
+
+Observed on 2026-09-20 against the deployed host and the source; not inferred.
+
+- **P1 — the MCP server has two modes, chosen by one env var.** `agent-memory-mcp/src/main.rs:42` reads `AGENT_MEMORY_REST_URL`: when **set** it constructs `AgentMemoryClient` (**proxy mode** — every tool call is forwarded to REST over HTTP, so both processes share the single REST-owned redb); when **unset** it opens **its own** redb at `AGENT_MEMORY_DATA_DIR` (**local mode**).
+- **P2 — the deployed unit selects local mode.** `deploy/systemd/agent-memory-mcp.service:27` sets `AGENT_MEMORY_DATA_DIR` and does **not** set `AGENT_MEMORY_REST_URL`. Live process env confirms only `AGENT_MEMORY_DATA_DIR=/home/mvcorrea/.local/share/amem/data/mcp`.
+- **P3 — the two stores are separate and the MCP one is empty.** `data/mcp/agent-memory.redb` = 1,589,248 bytes; `data/rest/agent-memory.redb` = 8,957,952 bytes. Live: `tools/call catalog_memory` returns `[]` for **every** topic tried (`workspace`, `agent-memory`, `hermes`, `pii`, `pidag`, `research`, `insights`, `infrastructure`). A probe written through `store_insight` returned `{"stored":true}` and then appeared in that store's catalog — and a REST `DELETE` of the same key returned **404**. So an MCP client on `:7421` reads zero of the ~437 REST items and its writes are invisible to every other consumer.
+- **P4 — nothing consumes `:7421` today**, which is why the harm is latent rather than active: no config anywhere references port 7421; `pi` uses `AGENT_MEMORY_URL=http://10.10.10.217:7420` (REST); the Hermes agent-memory integration is a separate Python bridge (`/root/.hermes/hooks/agent-memory-mcp.py`) that also speaks REST on 7420.
+- **P5 — the MCP tool silently drops options REST accepts.** Live `tools/list` shows `consolidate_memory` advertising only `archive_grace_days, decay_floor, half_life_days, merge_similarity_threshold, recalibrate_quantizer`. It omits `rescore_importance`, `cosine_merge_threshold`, `cosine_llm_threshold`, `llm_config`, `disable_llm` — all of which `agent-memory-server/src/routes/consolidate.rs` **does** accept. The input struct (`agent-memory-mcp/src/tools.rs:175-195`) has no `deny_unknown_fields`, so a caller passing `rescore_importance` is silently ignored rather than rejected — the two surfaces would disagree silently even once they shared a store.
+- **P6 — the merge seam already exists and needs no new abstraction.** `agent-memory-mcp/src/lib.rs:44` is `pub fn build_router(memory: Arc<dyn MemoryService>, bearer_token: Option<String>) -> axum::Router`, returning `Router::new().nest_service("/mcp", service)` (`:65`). `agent-memory-server/src/state.rs:20-33` already holds `pub memory: Arc<dyn MemoryService>` on a `#[derive(Clone)]` `AppState`, and `agent-memory-server/src/main.rs:24-32` already coerces to exactly that type before building its router. **Both crates already depend on `axum` 0.7** (workspace `Cargo.toml:44`). So mounting the MCP router onto the REST router over the *same* `Arc` requires no new trait, no new state type, and no new dependency.
+- **P7 — feature gating is the one real trap.** `ConsolidateOptions` gates `llm_config` and `disable_llm` behind `#[cfg(feature = "llm")]` (`agent-memory-core/src/consolidate.rs`). `agent-memory-server/Cargo.toml:10` enables `["fastembed-onnx", "llm"]`; `agent-memory-mcp/Cargo.toml:10` enables `["fastembed-onnx", "client"]` — **no `llm`**. An implementer who mirrors the REST DTO field-for-field in `tools.rs` without also enabling the feature gets a compile error on the two gated fields and may "fix" it by dropping them, silently re-creating P5.
+- **P8 — baselines for the Exit Criteria** (measured 2026-09-20). `cargo clippy --workspace --all-targets` = **29** `^warning:` lines (unchanged from Phase 1). Per-file `rustfmt --edition 2024 --check` hunks: `agent-memory-mcp/src/lib.rs` **23**, `agent-memory-mcp/src/tools.rs` **22**, `agent-memory-mcp/src/main.rs` **0**, `agent-memory-server/src/main.rs` **0**, `agent-memory-server/src/lib.rs` **15**, `agent-memory-server/src/routes/mod.rs` **14**. Criteria below measure against these; demanding a clean tree is unsatisfiable and out of scope.
+
+## Requirements (Phase 2)
+
+### Functional
+
+- **R8 (one process, one port)**: the REST server mounts the MCP router at `/mcp` on the **same** `axum::Router` and the **same** `Arc<dyn MemoryService>` it already owns. `agent-memory-server` serves both surfaces from one listener on port 7420. There is exactly **one** binary and exactly **one** listening port; the second service unit is retired.
+- **R9 (one store, structurally)**: a write made through an MCP tool is immediately visible to a REST read on the same process, and vice versa. It must be impossible to configure the MCP surface onto a different store via an environment variable — the proxy/local mode fork is removed, not merely defaulted.
+- **R10 (the binary is named `amem`)**: the workspace builds exactly one `[[bin]]`, named `amem`, from `agent-memory-server`. `agent-memory-mcp` becomes a library-only crate (its `src/main.rs` bin target is removed; `build_router` is already a library function).
+- **R11 (MCP tool parity with REST)**: `consolidate_memory`'s input accepts **every** non-gated field of `ConsolidateOptions` — including `rescore_importance`, `cosine_merge_threshold`, `cosine_llm_threshold`, `llm_config` and `disable_llm`. An option accepted by REST and not by MCP is a defect, not a default. `agent-memory-mcp` gains an `llm` feature forwarding to `agent-memory-core/llm`, and `agent-memory-server` enables it.
+- **R12 (single source of truth for the option set)**: the MCP input struct and the REST DTO both convert to `ConsolidateOptions` from a **shared mapping**, so adding a field to `ConsolidateOptions` cannot land on one surface only. If a shared mapping is not achievable without touching `ConsolidateOptions`'s derives, the implementer must instead add a test that fails when the two field sets diverge, and report which choice was made.
+
+### Non-Functional
+
+- **N5**: no redb schema change, no migration, and **no data directory is deleted or moved** by this phase. The retired `data/mcp/` store is left on disk (it holds no unique knowledge per P3, but preserving it is cheaper than proving deletion is safe).
+- **N6**: `cargo test --workspace` stays green; clippy ≤ 29 warnings; per-file fmt hunks must not exceed the P8 baselines. Test count may only go up.
+- **N7**: **amem only.** No file outside `/projects/amem` is read or written. Do not revert the `Cargo.toml` TLS feature choices (`rustls-tls`, `hf-hub-rustls-tls`, `ort-download-binaries`).
+
+## Architecture (Phase 2)
+
+```
+BEFORE                                  AFTER
+:7420 agent-memory-server               :7420 amem
+  └── Arc<dyn MemoryService>              └── Arc<dyn MemoryService>   (exactly one)
+        └── data/rest/  (437 items)             ├── /v1/memory/*   REST routes
+:7421 agent-memory-mcp                          └── /mcp           MCP router
+  └── Arc<dyn MemoryService>  (P1 fork)         └── data/rest/
+        └── data/mcp/  (EMPTY)   ← P3
+        (REST_URL unset → local mode)
+```
+
+**Key decision — merge the process, not just the store.** Setting `AGENT_MEMORY_REST_URL` on the MCP unit would fix today's symptom in one line (proxy mode is implemented: `impl MemoryService for AgentMemoryClient`, `client.rs:419`). Rejected as the *primary* fix because it keeps two processes, two units, two ports and a mode fork whose failure mode is **silent** — P1's `unset` branch is the default, so the unsafe configuration is the one you get by forgetting a variable. Mounting the router over one owned `Arc` makes a second store unrepresentable rather than merely unlikely. The env-var fix remains the documented interim if the merge must be deferred.
+
+**Key decision — rename to `amem`, and drop the second bin target.** `agent-memory-mcp`'s `[[bin]]` is removed rather than kept "just in case": a leftover binary is how a stale consumer silently returns to the local-mode fork. The crate keeps its library and its tests. Verified no name collision: nothing on PATH or on the host is called `amem`, and the Hermes hooks already use `amem` as the vocabulary.
+
+**Key decision — parity is enforced by construction, not by list.** P5 shows the tool already lags REST by five options with no error, because the naive conversion lists fields it remembers. R12 requires either a shared mapping or a divergence test, so the two surfaces cannot drift again.
+
+**What this phase is not**: not a scheduler, not the condensation prompt, not a decay ladder, not a multi-tenant auth model. The `/mcp` route inherits the existing bearer-token middleware behaviour and the health route stays unauthenticated.
+
+## TDD Contract (Phase 2)
+
+| id | test | given | expects |
+|----|------|-------|---------|
+| R8 | `merged_router_serves_rest_and_mcp` | the server's own router built in-process | `/v1/health` → 200 **and** `POST /mcp` `initialize` → 200, from one router |
+| R8 | `mcp_initialize_needs_no_second_listener` | the same in-process router | MCP handshake succeeds with no socket bound for MCP |
+| R9 | `mcp_write_is_visible_to_rest_read` | store an item via the MCP tool on the shared router, then `GET` it through the REST item route | the REST read returns the item (`404` before the fix) |
+| R9 | `rest_write_is_visible_to_mcp_catalog` | store via a REST route, then `catalog_memory` | the item appears in the MCP catalog |
+| R9 | `no_env_var_selects_a_second_store` | `AGENT_MEMORY_REST_URL` set to a bogus URL at router build | build still uses the shared store; no second redb is opened |
+| R10 | `workspace_builds_exactly_one_bin_named_amem` | `cargo metadata --no-deps` | exactly one `bin` target, named `amem` |
+| R11 | `consolidate_tool_accepts_rescore_importance` | MCP `consolidate_memory` with `rescore_importance: true` | the option reaches `ConsolidateOptions` as `true` |
+| R11 | `consolidate_tool_accepts_disable_llm` | MCP `consolidate_memory` with `disable_llm: true` | accepted, not silently dropped |
+| R12 | `mcp_and_rest_option_sets_match` | enumerate both input surfaces | the MCP field set is a superset of REST's for every non-defaulted option |
+
+**R9 is the acceptance test.** It is the requirement a plausible implementation satisfies in appearance only: mounting `/mcp` and leaving each surface on its own `AgentMemory` instance compiles, passes a handshake test, and still loses every MCP write. **Write the merge that constructs a second `AgentMemory` for the MCP router first, watch `mcp_write_is_visible_to_rest_read` fail with 404, paste both outputs, then fix it by passing the server's existing `Arc`.** Note the test cannot pass by using two routers that happen to share a path on disk: opening the same redb twice fails the single-writer lock, so the failure surfaces as an error, not a false green.
+
+**R11 is the second acceptance test.** The naive fix is to add `rescore_importance` alone and call parity done; the test set names `disable_llm` as well because it is `#[cfg(feature = "llm")]`-gated (P7) and is therefore the field an implementer will drop to make the build compile.
+
+## Exit Criteria (Phase 2)
+
+- [ ] `cargo test -p agent-memory-server --quiet merged_router_serves_rest_and_mcp 2>&1 | grep -qE "^test result: ok\. [1-9]"` — one router serves both surfaces (R8)
+- [ ] `cargo test -p agent-memory-server --quiet mcp_write_is_visible_to_rest_read 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the acceptance test: one store (R9)
+- [ ] `cargo test -p agent-memory-server --quiet rest_write_is_visible_to_mcp_catalog 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the reverse direction (R9)
+- [ ] `cargo test -p agent-memory-server --quiet no_env_var_selects_a_second_store 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the mode fork is gone (R9)
+- [ ] `cargo test -p agent-memory-mcp --quiet consolidate_tool_accepts_rescore_importance 2>&1 | grep -qE "^test result: ok\. [1-9]"` — MCP reaches the Phase-1 pass (R11)
+- [ ] `cargo test -p agent-memory-mcp --quiet consolidate_tool_accepts_disable_llm 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the cfg-gated field is not dropped (R11)
+- [ ] `cargo metadata --no-deps --format-version 1 2>/dev/null | python3 -c 'import sys,json;d=json.load(sys.stdin);sys.exit(0 if sum(1 for p in d["packages"] for t in p["targets"] if "bin" in t["kind"])==1 else 1)'` — exactly one binary in the workspace (R10)
+- [ ] `cargo metadata --no-deps --format-version 1 2>/dev/null | python3 -c 'import sys,json;d=json.load(sys.stdin);sys.exit(0 if [t["name"] for p in d["packages"] for t in p["targets"] if "bin" in t["kind"]]==["amem"] else 1)'` — and it is named `amem` (R10). *(Python single-quoted so the shell does not interpolate `"` — a double-quoted form silently loses the key names and yields an integer-expression error, i.e. a FAIL on a passing project.)*
+- [ ] `! test -f agent-memory-mcp/src/main.rs` — the second binary's source is gone, so it cannot be rebuilt by accident (R10)
+- [ ] `test "$(cargo clippy --workspace --all-targets 2>&1 | grep -cE '^warning:')" -le 29` — no new clippy debt vs the P8 baseline (N6)
+- [ ] `test "$(rustfmt --edition 2024 --check agent-memory-mcp/src/lib.rs 2>&1 | grep -c '^Diff in')" -le 23` — fmt debt held at its baseline (N6)
+- [ ] `test "$(rustfmt --edition 2024 --check agent-memory-mcp/src/tools.rs 2>&1 | grep -c '^Diff in')" -le 22` — fmt debt held at its baseline (N6)
+- [ ] `test "$(rustfmt --edition 2024 --check agent-memory-server/src/lib.rs 2>&1 | grep -c '^Diff in')" -le 15` — fmt debt held at its baseline (N6)
+- [ ] `! grep -rn "AGENT_MEMORY_REST_URL" agent-memory-mcp/src/` — no env var can select a second store (R9, N5)
+- [ ] `test "$(grep -rn 'remove_dir_all' agent-memory-server/src/ agent-memory-mcp/src/ | wc -l)" -le 1` — no *new* data-directory deletion. Baseline is **1**, and it is a legitimate `_tmp/` TEST helper at `agent-memory-mcp/src/tools.rs:650`, not production code; the criterion is anchored to that baseline because a bare `! grep` would fail on a correct project (N5)
+- [ ] `git diff --quiet -- specs/01-idle-time-condensation-v1.md` — this spec is untouched (G1)
+- [ ] `! git status --porcelain | grep -q "_tmp/"` — no test artefact left behind (G5)
+
+**Prose criteria**:
+
+3. State which of R12's two options was implemented (shared mapping or divergence test) and why, and paste the command showing the two option sets agree.
+4. Paste `cargo metadata` bin-target enumeration raw, showing exactly one target named `amem`.
+5. State what happened to the retired `data/mcp/` directory on the host — confirm it was **left in place**, with its on-disk size before and after.
+
+## Guardrails (Phase 2, additive)
+
+All Phase-1 guardrails G1–G7 apply unchanged, plus:
+
+- **G8 — do NOT delete, move, or truncate any data directory.** `data/mcp/` and `data/rest/` both stay on disk. Retiring a *service* is not retiring *data*, and the mcp store's emptiness (P3) is an observation, not a licence to remove it.
+- **G9 — do NOT keep a second bin target "for compatibility".** A leftover binary is how a consumer silently returns to the local-mode fork. Remove it and say so.
+- **G10 — do NOT satisfy R11 by dropping a gated field.** If `llm_config`/`disable_llm` do not compile, enable the `llm` feature (P7); do not remove the field from the tool.
+- **G11 — do NOT weaken or delete the existing MCP smoke tests.** `agent-memory-mcp/tests/mcp_smoke.rs` drives the tool handlers directly and the stateless transport in-process; both layers must keep passing, adapted only where the router's construction changed.
+
+### Error handling expectations (Phase 2)
+
+- If the router merge cannot be built without a signature change to `build_router`, make the smallest change that keeps MCP tests driving the same handler — and report it, rather than duplicating the handler.
+- A tool call that receives an option REST would accept and MCP cannot must **fail loudly**; silent dropping is the P5 defect and must not be reintroduced.
+- If the single-writer redb lock rejects the merged build at startup, that is a **correct** loud failure, not something to retry or work around.
+
+## Files to Modify (Phase 2)
+
+| File | Change |
+|------|--------|
+| `agent-memory-server/src/routes/mod.rs` | mount the MCP router at `/mcp` over the state's existing `Arc<dyn MemoryService>` (R8) |
+| `agent-memory-server/src/main.rs` | build the single merged router; report the one listener (R8) |
+| `agent-memory-server/Cargo.toml` | depend on `agent-memory-mcp` as a library; rename `[[bin]]` to `amem`; enable the MCP `llm` feature (R10, R11) |
+| `agent-memory-mcp/Cargo.toml` | remove the `[[bin]]` target; add an `llm` feature forwarding to `agent-memory-core/llm` (R10, R11) |
+| `agent-memory-mcp/src/main.rs` | **DELETE** — the standalone binary, and with it the proxy/local mode fork (R9, R10, G9) |
+| `agent-memory-mcp/src/tools.rs` | `ConsolidateMemoryInput` gains the missing options; convert via the shared mapping (R11, R12) |
+| `agent-memory-mcp/src/lib.rs` | keep `build_router` as the single construction seam (R8) |
+| `agent-memory-server/src/routes/consolidate.rs` | share the option mapping with the MCP surface (R12) |
+| `agent-memory-server/tests/` | new merged-router tests — cross-surface visibility, one binary (R8, R9) |
+| `agent-memory-mcp/tests/mcp_smoke.rs` | adapt to the merged construction; keep both existing layers passing (G11) |
+| `deploy/systemd/*.service` | one unit for `amem`; retire the mcp unit (deployment step, orchestrator-owned) |
+| `deploy/systemd/README.md`, `docs/ops/*` | document the single-process topology and the retired store |
+
+**Not modified (Phase 2)**: any redb schema/table, the `data/mcp/` and `data/rest/` directories on disk, `ConsolidateOptions`'s derives, `tokenize`/`extract_concepts`, the decay formula, the bearer-token middleware semantics, `crates/orki/`, the `Cargo.toml` TLS features, `specs/`.
