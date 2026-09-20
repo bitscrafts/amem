@@ -91,26 +91,67 @@ remote Qdrant cluster is a config change, not a code change.
 
 ## Workspace Layout
 
-This is a **standalone Cargo workspace** (`crates/agent-memory/Cargo.toml`),
-like `crates/orki/`. It is deliberately **not** a member of the root
-`Cargo.toml` workspace — to build:
+This is a **standalone Cargo workspace** (root `Cargo.toml` in this directory).
+It is deliberately **not** a member of any parent workspace — to build:
 
 ```bash
-cd crates/agent-memory && cargo check --workspace
+cargo check --workspace      # from the repo root
 ```
 
-Three member crates:
+### The layout convention (use this for any multi-crate project)
 
-- `agent-memory-core` — library, zero network/HTTP concerns, the entire
-  algorithmic surface (storage, vector, fulltext, graph, fusion,
-  consolidation). Optional `client` feature adds a `reqwest`-based REST
-  client for other Rust code in this workspace to consume the service
-  remotely.
-- `agent-memory-server` — thin `axum` binary depending only on
-  `agent-memory-core`.
-- `agent-memory-mcp` — thin `rmcp` binary depending only on
-  `agent-memory-core`. No coupling between `agent-memory-server` and
-  `agent-memory-mcp`.
+```
+<project>/
+├── Cargo.toml            workspace manifest (members, shared deps, profiles)
+├── crates/
+│   ├── core/             package `agent-memory-core`
+│   ├── mcp/              package `agent-memory-mcp`
+│   └── server/           package `agent-memory-server`  (the `amem` binary)
+├── deploy/               install + systemd units
+├── docs/                 ops docs (SSOT)
+└── specs/                specs (READ-ONLY — see Hard Constraint)
+```
+
+Two rules make this work well:
+
+1. **Directory name = short role; package name = full identity.** `crates/core`
+   holds package `agent-memory-core`. The directory listing stays readable and
+   `cargo -p agent-memory-core` still means something. Set the package name in
+   the crate's own `Cargo.toml`; the workspace `members` list uses the *paths*.
+2. **Intra-workspace dependencies go through `[workspace.dependencies]`**, not
+   per-crate relative paths — so a crate keeps resolving after a move. Crate
+   manifests write `agent-memory-core = { workspace = true }`.
+
+**Moving a crate is not purely a relocation.** Tests and benchmarks that reach
+the workspace root by walking up from their own crate directory
+(`env!("CARGO_MANIFEST_DIR").join("..")`) gain a level and must be updated —
+after this move, `../..`. Grep for `CARGO_MANIFEST_DIR` before any such move:
+
+```bash
+grep -rn 'CARGO_MANIFEST_DIR' --include='*.rs' crates/
+```
+
+Also path-sensitive and easy to miss: `Containerfile` (it hardcodes every crate
+path for its dependency-caching stub trick), CI configs, and `deploy/` scripts.
+
+### The three member crates
+
+- `crates/core` — **`agent-memory-core`**: library, zero network/HTTP concerns,
+  the entire algorithmic surface (storage, vector, fulltext, graph, fusion,
+  consolidation). Optional `client` feature adds a `reqwest`-based REST client
+  for other Rust code to consume the service remotely.
+- `crates/server` — **`agent-memory-server`**: the **only binary** (`amem`),
+  `axum` REST routes **plus** the mounted MCP router. One process, one port,
+  one store.
+- `crates/mcp` — **`agent-memory-mcp`**: **library only** (no bin). Exposes
+  `build_router(memory, bearer_token)`, the single construction seam for the MCP
+  tool surface, which `crates/server` merges into its own router over the same
+  `Arc<dyn MemoryService>`.
+
+> The `mcp` crate used to be a **second binary on its own port with its own
+> store** — an MCP client saw none of the real knowledge. That topology is
+> retired; both surfaces now share one store by construction. Full account:
+> `docs/ops/RETIRED-two-process-topology.md`.
 
 ## Testing Rules (project-wide standard, restated here)
 

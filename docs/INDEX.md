@@ -1,0 +1,55 @@
+# amem documentation
+
+SSOT index for this project's docs. Each fact lives in exactly one place —
+link, don't duplicate.
+
+## Where to start
+
+| If you want to… | Read |
+|---|---|
+| **install or operate** the service | [`ops/USING-AMEM.md`](ops/USING-AMEM.md) |
+| **call it from a new container** | [`ops/USING-AMEM-FROM-A-NEW-CONTAINER.md`](ops/USING-AMEM-FROM-A-NEW-CONTAINER.md) |
+| know **what is running now** | [`ops/SINGLE-PROCESS-TOPOLOGY.md`](ops/SINGLE-PROCESS-TOPOLOGY.md) |
+| avoid the **known traps** when deploying | [`ops/single-process-deploy-caveats.md`](ops/single-process-deploy-caveats.md) |
+| understand **what was retired and why** | [`ops/RETIRED-two-process-topology.md`](ops/RETIRED-two-process-topology.md) |
+| touch the **data** safely | [`ops/KNOWLEDGE-PRESERVATION.md`](ops/KNOWLEDGE-PRESERVATION.md) |
+
+Top-level, one level up: [`../README.md`](../README.md) (what this is, crates,
+config), [`../ARCHITECTURE.md`](../ARCHITECTURE.md) (topology, module graph,
+write/read/consolidation flows, redb schema), [`../HANDOFF.md`](../HANDOFF.md)
+(current state, what needs attention).
+
+## ops/ — operating the service
+
+| Doc | Covers |
+|---|---|
+| [`ops/USING-AMEM.md`](ops/USING-AMEM.md) | Install, configure, the REST + MCP surface, pitfalls, verify-by-identity, operations, rollback |
+| [`ops/USING-AMEM-FROM-A-NEW-CONTAINER.md`](ops/USING-AMEM-FROM-A-NEW-CONTAINER.md) | Reaching amem from a fresh container: hostnames, smoke test, client wiring, what not to do |
+| [`ops/SINGLE-PROCESS-TOPOLOGY.md`](ops/SINGLE-PROCESS-TOPOLOGY.md) | The current one-process/one-port/one-store shape, before vs after |
+| [`ops/single-process-deploy-caveats.md`](ops/single-process-deploy-caveats.md) | Caveats **K1–K12** for the cutover: hook unit names, ordering, lock, verification method, rollback |
+| [`ops/RETIRED-two-process-topology.md`](ops/RETIRED-two-process-topology.md) | The retired design, the exact causal chain, why repair was rejected, what was given up, lessons |
+| [`ops/lnx-native-migration-caveats.md`](ops/lnx-native-migration-caveats.md) | Caveats **C1–C14** for container → native: glibc, unit search precedence, store layout |
+| [`ops/LNX-NATIVE-CUTOVER.md`](ops/LNX-NATIVE-CUTOVER.md) | The container→native cutover sequence (historical; superseded by `USING-AMEM.md` for day-to-day) |
+| [`ops/KNOWLEDGE-PRESERVATION.md`](ops/KNOWLEDGE-PRESERVATION.md) | The pre/post gate for any operation that touches stored knowledge |
+
+## 04-development/ — analysis and developer notes
+
+| Doc | Covers |
+|---|---|
+| [`04-development/analysis-dreaming-and-pii-comparison.md`](04-development/analysis-dreaming-and-pii-comparison.md) | Idle-time condensation design, "dreaming" benchmark, comparison against the pii-memory implementation (analysis only) |
+
+## Rules for this tree
+
+- **One fact, one place.** Link to it rather than restating it; a restated fact
+  is a future stale fact.
+- **Say what is true now, and mark dated material as dated.** This project has
+  already been bitten by docs asserting a retired topology as current (a
+  two-process architecture, a dead port, a "no code written yet" handoff). When
+  something is superseded, either update it or label it — never leave it reading
+  as current.
+- **Retired designs are kept, not deleted.** `RETIRED-two-process-topology.md`
+  is the standing example: chosen vs discarded, with the reason and the
+  evidence. Deleting the discarded option loses the answer to "was this ever
+  tried?".
+- **New ops doc** → `ops/`; **new analysis** → `04-development/`; then add a row
+  to the tables above.
