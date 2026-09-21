@@ -81,6 +81,75 @@ pub fn temporal_decay_multiplier(timestamp: DateTime<Utc>, half_life_days: f64) 
     0.5_f64.powf(age_days / half_life_days)
 }
 
+/// spec-03 part 2: the decay half-life in days for this item's kind.
+///
+/// One global half-life meant a `type:rule` and a `type:activity` row decayed
+/// identically. This maps the item's `type:` tag to a ladder value; an absent
+/// or unrecognised kind falls back to `default_half_life`, so untagged items
+/// decay **exactly** as they did before (the ladder is opt-in by tagging).
+///
+/// `MemoryScope::Global` items get their ladder value doubled: promotion to
+/// global scope was a deliberate act and should buy longevity.
+pub fn half_life_for(item: &crate::types::MemoryItem, default_half_life: f64) -> f64 {
+    const PREFIX: &str = crate::types::TYPE_TAG_PREFIX;
+    let kind = item
+        .metadata
+        .tags
+        .iter()
+        .find(|t| t.starts_with(PREFIX))
+        .map(|t| t[PREFIX.len()..].to_string());
+    let h = match kind.as_deref() {
+        Some("rule") | Some("decision") | Some("architecture") | Some("spec") | Some("strategy") => {
+            365.0
+        }
+        Some("synthesis") | Some("summary") => 180.0,
+        Some("finding")
+        | Some("insight")
+        | Some("research")
+        | Some("review")
+        | Some("paper")
+        | Some("doc")
+        | Some("experiment") => 90.0,
+        Some("fix") | Some("incident") | Some("task") | Some("validation") | Some("benchmark")
+        | Some("ops") => 45.0,
+        Some("activity") | Some("note") => 14.0,
+        _ => default_half_life,
+    };
+    if matches!(item.metadata.scope, crate::types::MemoryScope::Global) {
+        h * 2.0
+    } else {
+        h
+    }
+}
+
+/// spec-03 part 2: the query-time decay floor for this item's kind.
+///
+/// The same multiplier that archives also multiplied the query-time score, so
+/// a 180-day-old item ranked at ×0.0146 — unretrievable long before it was
+/// archived. The floor keeps recency meaningful without erasing: durable kinds
+/// (rules, decisions, architecture, specs, strategy) keep at least 30% of their
+/// score forever, everything else at least 10%.
+pub fn query_decay_floor(item: &crate::types::MemoryItem) -> f64 {
+    const PREFIX: &str = crate::types::TYPE_TAG_PREFIX;
+    let is_rule = item
+        .metadata
+        .tags
+        .iter()
+        .find(|t| t.starts_with(PREFIX))
+        .map(|t| {
+            matches!(
+                &t[PREFIX.len()..],
+                "rule" | "decision" | "architecture" | "spec" | "strategy"
+            )
+        })
+        .unwrap_or(false);
+    if is_rule {
+        0.3
+    } else {
+        0.1
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

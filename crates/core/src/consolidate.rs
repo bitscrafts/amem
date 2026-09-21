@@ -1507,8 +1507,12 @@ pub async fn consolidate(
     {
         // Use the corpus snapshot from earlier (no re-scan needed).
         for item in resolved.values() {
-            let decay_multiplier =
-                temporal_decay_multiplier(item.metadata.timestamp, opts.half_life_days);
+            // spec-03 part 2 R4: the half-life is per-kind (type: ladder), not
+            // one global constant; untagged items still get opts.half_life_days.
+            let decay_multiplier = temporal_decay_multiplier(
+                item.metadata.timestamp,
+                crate::search::half_life_for(item, opts.half_life_days),
+            );
             let decayed_importance = item.metadata.importance as f64 * decay_multiplier;
             if decayed_importance < opts.decay_floor {
                 // spec-03 part 1 R1/R3: a pinned item is spared archival. The

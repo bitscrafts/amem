@@ -173,7 +173,7 @@ All commands are run from `/projects/amem`.
 - [ ] `grep -q "pub fn half_life_for" crates/core/src/search.rs` — R1
 - [ ] `grep -q "half_life_for" crates/core/src/consolidate.rs` — R4 wired at the archive site
 - [ ] `grep -q "half_life_for" crates/core/src/memory.rs` — R5 wired at the query site
-- [ ] `cargo test --quiet --all-features temporal_decay_multiplier 2>&1 | grep -qE "^test result: ok\. [1-9]"` — N4: the primitive's tests still pass
+- [ ] `cargo test --quiet --all-features -p agent-memory-core --lib test_temporal_decay_half_life 2>&1 | grep -qE "^test result: ok\. [1-9]"` — N4: the primitive's own test still passes. **The `-p` and `--lib` are required** (a bare name filter selects no binary that contains it and the non-vacuity guard reports a false FAIL); the test is named `test_temporal_decay_half_life`, not after the function it exercises.
 - [ ] `cargo test --quiet --all-features 2>&1 | grep -cE "^test result: (ok|FAILED)" | awk '$1 >= 20 {exit 0} {exit 1}'`
 - [ ] `cargo clippy --workspace --all-targets 2>&1 | grep -cE "^warning|^error" | awk '$1 <= 29 {exit 0} {exit 1}'`
 - [ ] `cargo fmt --all -- --check 2>&1 | grep -c "^Diff in" | awk '$1 <= 169 {exit 0} {exit 1}'`

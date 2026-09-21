@@ -575,7 +575,14 @@ impl AgentMemory {
                     }
                 }
 
-                let decay = temporal_decay_multiplier(item.metadata.timestamp, half_life_days);
+                // spec-03 part 2 R5: per-kind half-life plus a floor, so an
+                // old-but-true item is ranked low, not erased (was x0.0146 at
+                // 180 days, which made it effectively unretrievable).
+                let kind_half_life = crate::search::half_life_for(item, half_life_days);
+                let floor = crate::search::query_decay_floor(item);
+                let decay = floor
+                    + (1.0 - floor)
+                        * temporal_decay_multiplier(item.metadata.timestamp, kind_half_life);
                 let final_score = rrf_score * decay;
                 results.push((item.clone(), final_score));
             }

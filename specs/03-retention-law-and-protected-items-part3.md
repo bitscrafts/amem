@@ -135,8 +135,8 @@ the test.
 
 All commands are run from `/projects/amem`.
 
-- [ ] `cargo test --quiet --all-features archive_grace_days_is_honoured 2>&1 | grep -qE "^test result: ok\. [1-9]"` — R4 acceptance, both branches
-- [ ] `cargo test --quiet --all-features the_default_grace_stays_short 2>&1 | grep -qE "^test result: ok\. [1-9]"` — R3
+- [ ] `cargo test --quiet --all-features -p agent-memory-core --test integration_consolidate archive_grace_days_is_honoured 2>&1 | grep -qE "^test result: ok\. [1-9]"` — R4 acceptance, both branches. **Adjust `--test <target>` to the file you actually added the test to**; a bare name filter selects no binary containing it and the non-vacuity guard then reports a false FAIL.
+- [ ] `cargo test --quiet --all-features -p agent-memory-core --test integration_consolidate the_default_grace_stays_short 2>&1 | grep -qE "^test result: ok\. [1-9]"` — R3 (same `--test` target as above)
 - [ ] `grep -q 'archive_grace_days' deploy/cron/amem-consolidate-cron.sh` — R1 body carries the key
 - [ ] `python3 specs/checks/cron-opts-numeric.py deploy/cron/amem-consolidate-cron.sh` — R2 the cron's embedded `OPTS` parses as JSON **after unescaping** (the script stores shell-escaped JSON, `{\"key\":true}`) and `archive_grace_days` is a **number**, not a string. This was verified three ways: it exits 1 on today's script, exits 0 on the correctly-fixed line, and exits 1 when the value is `"365"`.
 - [ ] `grep -q "archive_grace_days: 14.0" crates/core/src/consolidate.rs` — R3 default unchanged
