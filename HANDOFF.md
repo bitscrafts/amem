@@ -51,23 +51,27 @@ a4d6d6c run (`plans_merged=39`) → S1 run (`typed=6`, `lint=327`).
   when Ollama quota is exhausted. amem reaches it via
   `llm-config.json` `{"api":"openai","base_url":"http://127.0.0.1:8082",...}`.
 
+## Items 1–3 closed (commit e8c42d4, live-verified 2026-09-21)
+
+- **Retry-on-truncation (C35 durable fix)**: a response cut mid-object is
+  repaired (stack-based walk, string-literal aware) and retried once with a
+  doubled `num_predict`; the repaired fragment is salvaged if the retry fails.
+- **Cosine lane capped** at `MAX_CANDIDATES` (C37), overflow visible as
+  `conflict_candidates_overflow`.
+- **Withholds inbox (C38)**: refused plans persist to topic `amem-hold`
+  (tag `#conflict-hold`, pair-derived keys); 48 hold records live-proven;
+  review via `GET /v1/memory/amem-hold/catalog`.
+
 ## What remains (next intervention — features, not defects)
 
 Research doc Part 7 ranking, updated for what this intervention closed:
 
-1. **C35 durable fix — retry-on-truncation**: ~1 call in 5 still truncates
-   at 512; the body is well-formed JSON up to the cut, so "close the braces
-   and retry once" recovers most.
-2. **Cap the cosine lane**: `O(n²)`, no `MAX_CANDIDATES` — suspect behind
-   `llm_calls=301 vs candidates=26`.
-3. **Review surface for `plans_held`**: withheld destructive plans are
-   counted (56–114/run) but have no inbox.
-4. **S4 read-side counters** (`retrieved_count`, `last_retrieved_at`,
+1. **S4 read-side counters** (`retrieved_count`, `last_retrieved_at`,
    `acted_on`) — importance that means *useful*, not *loud*.
-5. **R2 minimal eval**: mine `workspace/activity` ledger → recall@k
+2. **R2 minimal eval**: mine `workspace/activity` ledger → recall@k
    regression set (prerequisite for the generator work).
-6. Then S3/S5/S6 (generalisation pass, value-based forgetting, temporal
-   contradiction records) — each gated on 5.
+3. Then S3/S5/S6 (generalisation pass, value-based forgetting, temporal
+   contradiction records) — each gated on 2.
 
 ## Guardrails (unchanged, still enforced)
 
