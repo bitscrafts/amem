@@ -154,6 +154,7 @@ fields = [
     ("llm_calls", report.get("llm_calls_made")),
     ("candidates", report.get("conflict_candidates_evaluated")),
     ("capped", report.get("conflict_candidates_capped")),
+    ("lane_overflow", report.get("conflict_candidates_overflow")),
     ("lint_issues", len(report.get("lint_issues") or [])),
 ]
 line = " ".join("%s=%s" % (k, v) for k, v in fields if v is not None)

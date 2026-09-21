@@ -14,10 +14,18 @@ use crate::error::Result;
 use crate::graph::extract_concepts;
 use crate::search::temporal_decay_multiplier;
 use crate::store::RedbStore;
-use crate::types::{ConflictResolutionPlan, LintIssue, LintIssueKind, MemoryItem, MemoryScope, Metadata};
 #[cfg(feature = "llm")]
 use crate::types::MergedContent;
+use crate::types::{
+    ConflictResolutionPlan, LintIssue, LintIssueKind, MemoryItem, MemoryScope, Metadata,
+};
 use crate::vector::VectorBackend;
+
+/// The review-inbox topic (register C38 / spec-02 R5). Items under this
+/// topic are NOT live knowledge — they are withheld conflict plans waiting
+/// for a human — so they are excluded when the consolidation corpus
+/// snapshot is built, and every hold item is stored under it.
+pub const HOLD_TOPIC: &str = "amem-hold";
 
 /// FNV-1a 64-bit, rendered as 16 lowercase hex chars. Used to derive a
 /// deterministic key for the withholds inbox: the same pair always maps to
@@ -30,6 +38,22 @@ fn fnv1a_hex(input: &str) -> String {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("{hash:016x}")
+}
+
+/// Order-independent key material for a hold pair (spec-02 R4). The plan's
+/// `key_a`/`key_b` order comes from `HashMap` iteration, so `("a", "b")` and
+/// `("b", "a")` name the SAME pair — but hashing `"{a}\0{b}"` directly
+/// produced a DIFFERENT digest for the two orders, so a re-run over the same
+/// conflict could write a second hold item instead of overwriting the first,
+/// breaking the documented idempotency. Sorting the two keys before joining
+/// fixes that with no hash crate (N2); the NUL separator keeps
+/// `("ab", "c")` distinct from `("a", "bc")`.
+pub fn order_independent_pair_key(a: &str, b: &str) -> String {
+    if a <= b {
+        format!("{a}\0{b}")
+    } else {
+        format!("{b}\0{a}")
+    }
 }
 
 /// Tunable parameters for [`consolidate`], with defaults matching
@@ -208,7 +232,6 @@ pub struct ConsolidationReport {
     // ------------------------------------------------------------------
     // plan-application counters (populated by apply_plans — llm feature)
     // ------------------------------------------------------------------
-
     /// Number of conflict pairs where a "merge" plan was successfully
     /// executed (LLM synthesised merged content, canonical key written,
     /// absorbed key archived).  Zero when the `llm` feature is absent.
@@ -246,7 +269,6 @@ pub struct ConsolidationReport {
     // ------------------------------------------------------------------
     // lint pass results (populated by run_lint_pass)
     // ------------------------------------------------------------------
-
     /// List of lint issues detected during this consolidation pass.
     /// Includes orphaned items, stale high-importance items, and
     /// unclassified (missing type tag) items. Read-only; items are never
@@ -538,8 +560,7 @@ async fn apply_plans(
                 }
             }
             "tag_conflict" => {
-                result.tagged_conflict +=
-                    tag_conflict_pair(store, plan, items_by_key).await;
+                result.tagged_conflict += tag_conflict_pair(store, plan, items_by_key).await;
             }
             "merge" => {
                 // Destructure into a flat Option tuple to avoid nested if-let.
@@ -655,7 +676,12 @@ fn run_lint_pass(corpus: &HashMap<String, MemoryItem>) -> Result<Vec<LintIssue>>
         }
 
         // Rule 3: MissingType — no tag starting with "type:"
-        if !item.metadata.tags.iter().any(|t| t.starts_with(crate::types::TYPE_TAG_PREFIX)) {
+        if !item
+            .metadata
+            .tags
+            .iter()
+            .any(|t| t.starts_with(crate::types::TYPE_TAG_PREFIX))
+        {
             issues.push(LintIssue {
                 key: item.key.clone(),
                 kind: LintIssueKind::MissingType,
@@ -920,9 +946,28 @@ pub async fn consolidate(
     let items_batch = tokio::task::block_in_place(|| store.get_items_batch(&all_keys))?;
 
     // Build the corpus snapshot: HashMap<key, MemoryItem>.
+    //
+    // Register C38 / spec-02 R5: items under the review-inbox topic
+    // [`HOLD_TOPIC`] are NOT live knowledge, so they are excluded here, at
+    // snapshot-build time — which is the single choke point every downstream
+    // lane reads from. Excluding them here means hold items can never enter
+    // the lint pass (C36 would re-flag them), either duplicate-merge lane,
+    // the conflict scan (hold items would pair with each other, or with the
+    // very items they describe), LLM validation, re-scoring, the decay/
+    // archival pass or the type backfill. The inbox is read back through
+    // `catalog` and `retrieve_by_tag` — NOT the search lanes: hold items are
+    // written with `store.store_item`, so they carry no embedding, no fulltext
+    // doc and no graph entry (spec-02 R5, opus re-review finding #5).
+    //
+    // Note: because this is a topic-wide exclusion, anything a user stores
+    // under `amem-hold` by hand is also skipped by consolidation. That is the
+    // intended reservation of the topic; it is deliberate, not accidental.
     let mut corpus: HashMap<String, MemoryItem> = HashMap::with_capacity(all_keys.len());
     for (key, item_opt) in all_keys.iter().zip(items_batch.iter()) {
         if let Some(item) = item_opt {
+            if item.metadata.topic == HOLD_TOPIC {
+                continue;
+            }
             corpus.insert(key.clone(), item.clone());
         }
     }
@@ -967,7 +1012,6 @@ pub async fn consolidate(
     // threshold (0.95) means "nearly identical concepts". Callers may lower it.
     // -------------------------------------------------------------------------
     {
-
         // Group keys by topic — duplicates are most likely within the same topic.
         let mut topics_to_keys: HashMap<String, Vec<String>> = HashMap::new();
         for (key, item) in &resolved {
@@ -1147,8 +1191,7 @@ pub async fn consolidate(
                     let key_b = &keys_in_topic[j];
 
                     // Skip if either was already merged away in this pass.
-                    if merged_away.contains(key_a.as_str())
-                        || merged_away.contains(key_b.as_str())
+                    if merged_away.contains(key_a.as_str()) || merged_away.contains(key_b.as_str())
                     {
                         continue;
                     }
@@ -1180,13 +1223,12 @@ pub async fn consolidate(
                             None => continue,
                         };
 
-                        let (winner, loser) = if item_a.metadata.importance
-                            >= item_b.metadata.importance
-                        {
-                            (item_a, item_b)
-                        } else {
-                            (item_b, item_a)
-                        };
+                        let (winner, loser) =
+                            if item_a.metadata.importance >= item_b.metadata.importance {
+                                (item_a, item_b)
+                            } else {
+                                (item_b, item_a)
+                            };
                         let loser_key = loser.key.clone();
 
                         let mut merged_related = winner.metadata.related_topics.clone();
@@ -1366,8 +1408,8 @@ pub async fn consolidate(
                         continue; // applied (or counted in the merge path)
                     }
                     let hold_key = format!(
-                        "amem-hold/{}",
-                        fnv1a_hex(&format!("{}\0{}", plan.key_a, plan.key_b))
+                        "{HOLD_TOPIC}/{}",
+                        fnv1a_hex(&order_independent_pair_key(&plan.key_a, &plan.key_b))
                     );
                     let content = format!(
                         "WITHHELD CONFLICT PLAN — human review required.\n\n\
@@ -1396,10 +1438,19 @@ pub async fn consolidate(
                         key: hold_key.clone(),
                         content,
                         metadata: Metadata {
-                            topic: "amem-hold".to_string(),
+                            topic: HOLD_TOPIC.to_string(),
                             related_topics: vec![],
-                            tags: vec!["conflict-hold".to_string(), format!("pair:{}", plan.key_a)],
-                            scope: MemoryScope::Topic("amem-hold".to_string()),
+                            // spec-02 R5: the `type:` tag keeps hold items
+                            // out of C36's `missing_type` count, and BOTH
+                            // `pair:` keys make the hold findable from
+                            // either side of the conflict.
+                            tags: vec![
+                                "conflict-hold".to_string(),
+                                "type:review".to_string(),
+                                format!("pair:{}", plan.key_a),
+                                format!("pair:{}", plan.key_b),
+                            ],
+                            scope: MemoryScope::Topic(HOLD_TOPIC.to_string()),
                             timestamp: Utc::now(),
                             importance: 0.7,
                         },
@@ -1487,6 +1538,52 @@ pub async fn consolidate(
     report.quantizer_recalibrated = false;
 
     Ok(report)
+}
+
+#[cfg(test)]
+mod hold_key_tests {
+    use super::{fnv1a_hex, order_independent_pair_key};
+
+    /// spec-02 R4: the hold key is derived from the PAIR, not from the plan's
+    /// arbitrary key order. `HashMap` iteration order decides whether a plan
+    /// carries (a, b) or (b, a), so the key material must be
+    /// order-independent — otherwise a re-run over the same conflict writes a
+    /// SECOND hold item instead of overwriting the first, and the documented
+    /// idempotency is fiction.
+    #[test]
+    fn hold_key_is_order_independent() {
+        let ab = fnv1a_hex(&order_independent_pair_key("a", "b"));
+        let ba = fnv1a_hex(&order_independent_pair_key("b", "a"));
+        assert_eq!(
+            ab, ba,
+            "the pair (a,b) and (b,a) name the same hold item, so the digest              must be identical"
+        );
+        // The key shape the REST surface exposes: `amem-hold/<16 lowercase
+        // hex chars>`.
+        assert_eq!(ab.len(), 16, "16-hex digest, got {ab}");
+        assert!(
+            ab.chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+            "lowercase hex only, got {ab}"
+        );
+    }
+
+    /// The NUL separator is load-bearing: without it, `("ab", "c")` and
+    /// `("a", "bc")` would hash to the same key (`ab\0c` vs `a\0bc` — no,
+    /// WITH the NUL they differ; without it `"abc"` == `"abc"`).
+    #[test]
+    fn pair_key_material_keeps_distinct_pairs_distinct() {
+        assert_ne!(
+            order_independent_pair_key("ab", "c"),
+            order_independent_pair_key("a", "bc"),
+            "the NUL separator must keep (ab, c) and (a, bc) apart"
+        );
+        // And identical inputs hash identically, obviously.
+        assert_eq!(
+            order_independent_pair_key("pooling-a", "pooling-b"),
+            order_independent_pair_key("pooling-a", "pooling-b")
+        );
+    }
 }
 
 #[cfg(all(test, feature = "llm"))]

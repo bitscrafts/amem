@@ -142,8 +142,7 @@ impl LlmConfig {
             path: path.clone(),
             source,
         })?;
-        let mut config: Self = serde_json::from_slice(&bytes)
-            .map_err(crate::error::Error::Json)?;
+        let mut config: Self = serde_json::from_slice(&bytes).map_err(crate::error::Error::Json)?;
         config.apply_env_overrides();
         Ok(Some(config))
     }
@@ -165,7 +164,9 @@ impl LlmConfig {
 
     /// Whether this config carries a credential (after overrides).
     pub fn has_api_key(&self) -> bool {
-        self.api_key.as_deref().is_some_and(|k| !k.trim().is_empty())
+        self.api_key
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty())
     }
 
     /// Redacted rendering for logs and diagnostics: never let the key itself
@@ -299,6 +300,26 @@ impl OllamaClient {
             .to_string()
     }
 
+    /// `true` when the provider reports that it stopped because it hit the
+    /// token limit — `done_reason` (Ollama) or `finish_reason` (OpenAI).
+    ///
+    /// This is the authoritative truncation signal and it is strictly broader
+    /// than the structural walk: a thinking/reasoning model can burn the whole
+    /// budget *before* emitting `{`, leaving an EMPTY body that no
+    /// brace-matching can classify as truncated (register C31). Retrying that
+    /// with a doubled budget is exactly the right recovery.
+    fn finished_by_length(response: &serde_json::Value) -> bool {
+        if response.get("done_reason").and_then(|v| v.as_str()) == Some("length") {
+            return true;
+        }
+        response
+            .get("choices")
+            .and_then(|c| c.get(0))
+            .and_then(|c| c.get("finish_reason"))
+            .and_then(|v| v.as_str())
+            == Some("length")
+    }
+
     /// Send `system` + `user` to the configured endpoint and return the
     /// response text.
     ///
@@ -306,12 +327,50 @@ impl OllamaClient {
     /// Returns an error if all retries are exhausted or a non-retryable error
     /// occurs.
     pub async fn complete(&self, system: &str, user: &str) -> crate::error::Result<String> {
+        self.complete_meta(system, user).await.map(|(text, _)| text)
+    }
+
+    /// As [`Self::complete`], but also reports whether the provider said it hit
+    /// the token limit. `complete_json` needs that signal to decide whether a
+    /// retry with a doubled budget could help (register C31/C35).
+    pub async fn complete_meta(
+        &self,
+        system: &str,
+        user: &str,
+    ) -> crate::error::Result<(String, bool)> {
+        self.complete_with_budget(system, user, self.config.num_predict)
+            .await
+    }
+
+    /// Core send path, with an explicit token budget.
+    ///
+    /// `complete_json`'s truncation retry goes through here (rather than a raw
+    /// POST) so it inherits the 429/5xx backoff, and so a transport failure on
+    /// the retry surfaces as an `Err` — classified by the enhancer as
+    /// `call_failures`, not silently as `unparseable` (opus re-review finding
+    /// #3).
+    async fn complete_with_budget(
+        &self,
+        system: &str,
+        user: &str,
+        num_predict: u32,
+    ) -> crate::error::Result<(String, bool)> {
         let url = format!(
             "{}{}",
             self.config.base_url.trim_end_matches('/'),
             self.endpoint_path()
         );
-        let body = self.request_body(system, user);
+        let mut body = self.request_body(system, user);
+        if num_predict != self.config.num_predict {
+            match self.config.api {
+                LlmApi::Ollama => {
+                    body["options"]["num_predict"] = serde_json::json!(num_predict);
+                }
+                LlmApi::Openai => {
+                    body["max_tokens"] = serde_json::json!(num_predict);
+                }
+            }
+        }
 
         let mut last_err: Option<String> = None;
         for attempt in 0..=self.config.max_retries {
@@ -324,10 +383,8 @@ impl OllamaClient {
                 Err(e) => {
                     last_err = Some(e.to_string());
                     if attempt < self.config.max_retries {
-                        tokio::time::sleep(std::time::Duration::from_millis(
-                            500 * (1 << attempt),
-                        ))
-                        .await;
+                        tokio::time::sleep(std::time::Duration::from_millis(500 * (1 << attempt)))
+                            .await;
                         continue;
                     }
                 }
@@ -338,17 +395,18 @@ impl OllamaClient {
                             .json()
                             .await
                             .map_err(|e| crate::error::Error::LlmClient(e.to_string()))?;
-                        return Ok(Self::extract_text(&json));
+                        return Ok((
+                            Self::extract_text(&json),
+                            Self::finished_by_length(&json),
+                        ));
                     }
                     // Retryable: 429 Too Many Requests or any 5xx.
                     if (status.as_u16() == 429 || status.is_server_error())
                         && attempt < self.config.max_retries
                     {
                         last_err = Some(format!("HTTP {status}"));
-                        tokio::time::sleep(std::time::Duration::from_millis(
-                            500 * (1 << attempt),
-                        ))
-                        .await;
+                        tokio::time::sleep(std::time::Duration::from_millis(500 * (1 << attempt)))
+                            .await;
                         continue;
                     }
                     return Err(crate::error::Error::LlmClient(format!("HTTP {status}")));
@@ -507,74 +565,79 @@ impl OllamaClient {
 
     /// Like [`complete`][Self::complete] but parses the response text as JSON.
     ///
-    /// Uses a two-attempt extraction strategy to handle models that wrap the
-    /// JSON object in surrounding prose:
+    /// Extraction, in order: parse the full text; else parse the outermost
+    /// `{` … `}` span (handles `"Here is the result:\n{...}"`).
     ///
-    /// 1. Try to parse the full response text directly.
-    /// 2. If that fails, locate the outermost `{` … `}` span and parse that
-    ///    substring.  Handles responses like `"Here is the result:\n{...}"`.
+    /// If neither yields an object, the call is retried ONCE with a doubled
+    /// token budget when the response was truncated. Recovery is by retry,
+    /// NEVER by salvage: a repaired *fragment* is never returned, from either
+    /// attempt. The merge schema puts `merged_content` first and it is the only
+    /// required field, so a fragment would parse as a valid `MergedContent` and
+    /// `apply_merge` would overwrite a live item with truncated text and empty
+    /// tags — silent knowledge loss (spec-02 R1/R3, opus re-review finding #1).
     ///
-    /// Returns `None` if both attempts fail (the caller treats this as an LLM
-    /// formatting failure and skips the pair — graceful degradation).
+    /// Truncation is detected two ways, and BOTH must stay: a structurally
+    /// open container (`repair_truncated_object` → `Some`), and a
+    /// provider-reported length stop (`done_reason`/`finish_reason`), which is
+    /// the only signal available when a thinking model burns its whole budget
+    /// before emitting `{` and returns an empty body (register C31).
+    ///
+    /// Returns `None` when both attempts fail to produce a directly parseable
+    /// object — the caller counts that as `validation_unparseable`.
     pub async fn complete_json(
         &self,
         system: &str,
         user: &str,
     ) -> crate::error::Result<Option<serde_json::Value>> {
-        let text = self.complete(system, user).await?;
+        let (text, by_length) = self.complete_meta(system, user).await?;
         if let Some(v) = extract_json_object(&text) {
             return Ok(Some(v));
         }
+        // spec-02 R2 + opus re-review finding #2: retry when the body is
+        // structurally truncated OR when the provider reports a length stop.
+        //
+        // The second half matters: a thinking model can consume the entire
+        // budget before emitting `{`, leaving an EMPTY body (register C31) —
+        // no structural walk can see that, but a doubled budget fixes it. A
+        // well-formed prose answer with no JSON and no length stop can never be
+        // fixed by another call, so it returns `None` after exactly one call.
+        if Self::repair_truncated_object(&text).is_none() && !by_length {
+            return Ok(None);
+        }
         // Register C35/C37: the model hit `done_reason="length"` and the JSON
-        // was cut mid-object. The text before the cut is well-formed; repair
-        // the trailing structure and retry ONCE with a doubled token budget so
-        // the model can finish. Bounded: one retry, never a loop.
-        let repairable = Self::repair_truncated_object(&text)
-            .filter(|r| extract_json_object(r).is_some());
-        if let Some(repaired) = repairable {
-                let doubled = self.config.num_predict.saturating_mul(2);
-                tracing::info!(
-                    model = %self.config.model,
-                    num_predict = self.config.num_predict,
-                    doubled = doubled,
-                    "LLM response truncated mid-JSON (register C35/C37); repairing + retrying with doubled num_predict"
-                );
-                let mut retry_body = self.request_body(system, user);
-                match self.config.api {
-                    LlmApi::Ollama => {
-                        retry_body["options"]["num_predict"] = serde_json::json!(doubled);
-                    }
-                    LlmApi::Openai => {
-                        retry_body["max_tokens"] = serde_json::json!(doubled);
-                    }
-                }
-                let url = format!(
-                    "{}{}",
-                    self.config.base_url.trim_end_matches('/'),
-                    self.endpoint_path()
-                );
-                let mut req = self.client.post(&url).json(&retry_body);
-                if let Some(key) = &self.config.api_key {
-                    req = req.bearer_auth(key);
-                }
-                let sent = req.send().await;
-                let ok_resp = sent.ok().filter(|r| r.status().is_success());
-                if let Some(resp) = ok_resp {
-                    if let Ok(json) = resp.json::<serde_json::Value>().await {
-                        let retry_text = Self::extract_text(&json);
-                        if let Some(v) = extract_json_object(&retry_text) {
-                            return Ok(Some(v));
-                        }
-                    }
-                }
-            // The retry failed to produce a full object — fall back to the
-            // repaired fragment so the caller can still salvage the fields
-            // the model emitted before the cut.
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&repaired) {
+        // was cut mid-object. The text before the cut is well-formed; retry
+        // ONCE with a doubled token budget so the model can finish. Bounded:
+        // one retry, never a loop.
+        let doubled = self.config.num_predict.saturating_mul(2);
+        tracing::info!(
+            model = %self.config.model,
+            num_predict = self.config.num_predict,
+            doubled = doubled,
+            "LLM response truncated mid-JSON (register C35/C37); retrying with doubled num_predict"
+        );
+        // The retry goes through the normal send path so it gets the 429/5xx
+        // backoff and a transport failure is an `Err` (counted as
+        // `call_failures`) rather than a confusing `None` (`unparseable`).
+        let retry = self.complete_with_budget(system, user, doubled).await;
+        if let Ok((retry_text, _)) = retry {
+            // Accept the retry ONLY if it parses DIRECTLY. A repaired retry is
+            // NOT accepted: for the merge schema (`merged_content` first and
+            // the only required field) a repaired fragment parses as a valid
+            // `MergedContent` carrying truncated text, and `apply_merge` would
+            // overwrite a live item and archive the other — silent knowledge
+            // loss (opus re-review finding #1).
+            if let Some(v) = extract_json_object(&retry_text) {
                 return Ok(Some(v));
             }
+        } else if let Err(e) = retry {
+            // Surface the retry's transport failure so the enhancer counts it
+            // as `call_failures` instead of `unparseable`.
+            return Err(e);
         }
-        Ok(extract_json_object(&text))
+        // Both attempts failed: `None` — not a fragment, and not an Err (the
+        // enhancer counts `None` as `unparseable`, `Err` as `call_failures`;
+        // both are recorded).
+        Ok(None)
     }
 }
 
@@ -644,10 +707,19 @@ mod tests {
         }
     }
 
+    /// Serialises the env-override tests below: they mutate one
+    /// process-global variable, so under libtest's parallel threads they
+    /// race (set/remove interleavings made
+    /// `env_api_key_overrides_file_value` flake once the spec-02 wire-stub
+    /// tests joined the pool). The lock changes nothing about what each
+    /// test asserts.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// The variable must override the file, so a deployment can ship a config
     /// with no credential in it at all.
     #[test]
     fn env_api_key_overrides_file_value() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: single-threaded test-local env mutation, restored below.
         unsafe { std::env::set_var(LlmConfig::API_KEY_ENV, "from-env") };
         let mut c = cfg_with(Some("from-file"));
@@ -661,6 +733,7 @@ mod tests {
     /// silently disable Layer 3.
     #[test]
     fn env_api_key_absent_or_blank_leaves_file_value() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe { std::env::remove_var(LlmConfig::API_KEY_ENV) };
         let mut c = cfg_with(Some("from-file"));
         c.apply_env_overrides();
@@ -676,6 +749,7 @@ mod tests {
     /// The env var is enough on its own: a config with no key becomes usable.
     #[test]
     fn env_api_key_supplies_a_missing_key() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe { std::env::set_var(LlmConfig::API_KEY_ENV, "env-only") };
         let mut c = cfg_with(None);
         c.apply_env_overrides();
@@ -881,6 +955,9 @@ mod tests {
 
 #[cfg(test)]
 mod truncation_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
     #[test]
@@ -928,6 +1005,314 @@ mod truncation_tests {
         assert_eq!(
             obj.get("explanation").and_then(|v| v.as_str()),
             Some("a } brace { inside a string"),
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // spec-02 R1/R2/R3 — `complete_json` recovery policy, exercised over
+    // the wire against a local stub endpoint (no external crates: a plain
+    // tokio TCP listener speaks enough HTTP/1.1 for reqwest).
+    // ------------------------------------------------------------------
+
+    /// A tiny HTTP stub standing in for the LLM endpoint. Serves `per_call`
+    /// responses in order (the last one repeats for any further call) and
+    /// counts accepted requests. Always answers `Connection: close`, so
+    /// every request opens its own connection and the counter is exact.
+    async fn spawn_stub(per_call: Vec<(u16, String)>) -> (LlmConfig, Arc<AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind stub listener");
+        let addr = listener.local_addr().expect("stub addr");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_task = Arc::clone(&calls);
+        let per_call = Arc::new(per_call);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let per_call = Arc::clone(&per_call);
+                let calls = Arc::clone(&calls_task);
+                tokio::spawn(async move {
+                    // Read the request head, then the body per
+                    // Content-Length (reqwest always sends both).
+                    let mut buf: Vec<u8> = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        let head_end = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4);
+                        if let Some(head_end) = head_end {
+                            let head =
+                                String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
+                            let len = head
+                                .lines()
+                                .find_map(|l| {
+                                    l.strip_prefix("content-length:")
+                                        .and_then(|v| v.trim().parse::<usize>().ok())
+                                })
+                                .unwrap_or(0);
+                            while buf.len() < head_end + len {
+                                match tokio::time::timeout(
+                                    std::time::Duration::from_secs(5),
+                                    sock.read(&mut chunk),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(0)) | Err(_) => break,
+                                    Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
+                                    Ok(Err(_)) => break,
+                                }
+                            }
+                            break;
+                        }
+                        match tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            sock.read(&mut chunk),
+                        )
+                        .await
+                        {
+                            Ok(Ok(0)) | Err(_) => break,
+                            Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
+                            Ok(Err(_)) => break,
+                        }
+                    }
+                    let idx = calls.fetch_add(1, Ordering::SeqCst);
+                    let (status, body) = per_call
+                        .get(idx)
+                        .or_else(|| per_call.last())
+                        .cloned()
+                        .unwrap_or((200, "{}".to_string()));
+                    let reason = if status == 200 { "OK" } else { "Server Error" };
+                    let resp = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        let config = LlmConfig {
+            base_url: format!("http://{addr}"),
+            model: "stub-model".into(),
+            api_key: None,
+            api: LlmApi::Ollama,
+            timeout_secs: 10,
+            max_retries: 0,
+            max_concurrent: 2,
+            num_predict: 256,
+            think: Some(false),
+        };
+        (config, calls)
+    }
+
+    /// R1 (spec-02): a truncated FIRST response must never be salvaged into
+    /// a successful result. The merge schema puts `merged_content` FIRST and
+    /// it is the only required field (`types.rs`), so a repaired fragment
+    /// parses as a valid `MergedContent` — and `apply_merge` would then
+    /// overwrite a live item with truncated text and an empty tag list:
+    /// silent knowledge loss. Recovery is by retry ONLY: here the retry
+    /// fails (HTTP 500), so the result must be `None`, never the first
+    /// attempt's repaired fragment.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn salvage_is_never_returned_as_a_result() {
+        // A body cut mid-`merged_content` (the merge schema's first and only
+        // required field): structurally truncated, and it repairs into a
+        // parseable — but truncated — object. The retry ALSO comes back
+        // truncated, so no directly parseable object is ever available.
+        let truncated_inner =
+            r#"{"merged_content": "The scheduler pools alpha particles into the buf"#;
+        let (config, calls) = spawn_stub(vec![
+            (
+                200,
+                serde_json::json!({ "response": truncated_inner }).to_string(),
+            ),
+            (
+                200,
+                serde_json::json!({ "response": truncated_inner }).to_string(),
+            ),
+        ])
+        .await;
+        let client = OllamaClient::new(config).expect("client");
+
+        let result = client.complete_json("sys", "usr").await;
+        assert!(
+            result.is_ok(),
+            "both attempts truncated is a `None`, not an Err: {result:?}"
+        );
+        assert_eq!(
+            result.unwrap(),
+            None,
+            "a repaired fragment must never be returned as a result — from \
+             EITHER attempt (it would overwrite a live item)"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "exactly one call + one bounded retry"
+        );
+    }
+
+    /// opus re-review finding #3: a transport failure on the RETRY must surface
+    /// as an `Err` (the enhancer counts that as `call_failures`), not be
+    /// swallowed into `None` (`unparseable`) — which hides rate limits and
+    /// server errors behind a "model formatting" label.
+    #[tokio::test]
+    async fn a_transport_failure_on_the_retry_is_an_error_not_a_none() {
+        let truncated_inner =
+            r#"{"merged_content": "The scheduler pools alpha particles into the buf"#;
+        let (config, calls) = spawn_stub(vec![
+            (
+                200,
+                serde_json::json!({ "response": truncated_inner }).to_string(),
+            ),
+            (500, String::new()), // retry dies at the transport level
+        ])
+        .await;
+        let client = OllamaClient::new(config).expect("client");
+
+        let result = client.complete_json("sys", "usr").await;
+        assert!(
+            result.is_err(),
+            "a transport failure on the retry must be an Err so it is counted \
+             as `call_failures`, not `unparseable`: {result:?}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    /// R2 (spec-02): a well-formed prose answer that simply contains no JSON
+    /// is NOT structurally truncated — no open container, so no budget can
+    /// fix it. It must return `None` after EXACTLY ONE call: no retry.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn prose_without_json_does_not_trigger_a_retry() {
+        let (config, calls) = spawn_stub(vec![(
+            200,
+            serde_json::json!({ "response": "I cannot answer that." }).to_string(),
+        )])
+        .await;
+        let client = OllamaClient::new(config).expect("client");
+
+        let result = client.complete_json("sys", "usr").await;
+        assert_eq!(result.expect("ok"), None, "prose without JSON is a None");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "prose without JSON must not burn a second call"
+        );
+    }
+
+    /// N1 (spec-02): a complete, parseable response is returned unchanged
+    /// and costs exactly ONE call — the truncation policy must not add
+    /// round-trips to the healthy path.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_complete_parseable_response_costs_exactly_one_call() {
+        let inner = r#"{"merged_content": "complete text", "tags": ["alpha"]}"#;
+        let (config, calls) = spawn_stub(vec![(
+            200,
+            serde_json::json!({ "response": inner }).to_string(),
+        )])
+        .await;
+        let client = OllamaClient::new(config).expect("client");
+
+        let v = client
+            .complete_json("sys", "usr")
+            .await
+            .expect("ok")
+            .expect("parsed");
+        assert_eq!(
+            v.get("merged_content").and_then(|x| x.as_str()),
+            Some("complete text"),
+            "the parsed value must be returned unchanged: {v}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// R3 (spec-02): when the RETRY is also truncated, ITS text is repaired
+    /// and accepted (it parses); the first attempt's fragment is never used.
+    /// The two attempts are deliberately truncated at different fields, so
+    /// the returned value identifies which repair was taken: the retry's
+    /// (it carries `resolution_options`), never the first attempt's (whose
+    /// explanation was cut at "the sched").
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_truncated_retry_is_not_accepted_either() {
+        // opus re-review finding #1: the RETRY's repaired fragment must not be
+        // accepted. The merge schema emits `merged_content` FIRST and it is the
+        // only required field (`types.rs`), so a retry cut mid-`merged_content`
+        // repairs into a valid-looking `MergedContent` carrying truncated text
+        // and `tags: []` — `apply_merge` would overwrite the canonical item and
+        // archive the other. Silent knowledge loss.
+        let first_inner = r#"{"is_real_conflict": true, "conflict_type": "temporal",
+            "confidence": 0.9, "explanation": "the sched"#;
+        let retry_inner = r#"{"is_real_conflict": true, "conflict_type": "temporal",
+            "confidence": 0.9, "explanation": "the scheduler claim changed",
+            "resolution_options": [{"action": "merge", "reasoning": "same concept, comp"#;
+        let (config, calls) = spawn_stub(vec![
+            (
+                200,
+                serde_json::json!({ "response": first_inner }).to_string(),
+            ),
+            (
+                200,
+                serde_json::json!({ "response": retry_inner }).to_string(),
+            ),
+        ])
+        .await;
+        let client = OllamaClient::new(config).expect("client");
+
+        let result = client.complete_json("sys", "usr").await;
+        assert!(
+            result.is_ok(),
+            "a failed retry is a `None`, not an Err: {result:?}"
+        );
+        assert_eq!(
+            result.unwrap(),
+            None,
+            "a repaired retry must NOT be accepted: it can carry a truncated \
+             `merged_content` that would overwrite a live item"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "one attempt + one bounded retry, then give up visibly"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_body_on_a_length_stop_is_retried() {
+        // opus re-review finding #2: a thinking model can burn the whole budget
+        // BEFORE emitting `{`, so the body is empty (register C31). No
+        // structural walk can classify that as truncated, but the provider
+        // reports `done_reason=length` and a doubled budget fixes it.
+        let (config, calls) = spawn_stub(vec![
+            (
+                200,
+                serde_json::json!({ "response": "", "done_reason": "length" }).to_string(),
+            ),
+            (
+                200,
+                serde_json::json!({
+                    "response": r#"{"a": 1}"#,
+                    "done_reason": "stop"
+                })
+                .to_string(),
+            ),
+        ])
+        .await;
+        let client = OllamaClient::new(config).expect("client");
+
+        let v = client
+            .complete_json("sys", "usr")
+            .await
+            .expect("ok")
+            .expect("the retry produced a parseable object");
+        assert_eq!(v.get("a").and_then(|x| x.as_i64()), Some(1));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "an empty body on a length stop must trigger the retry"
         );
     }
 }

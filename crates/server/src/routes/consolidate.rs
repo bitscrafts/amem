@@ -1,7 +1,7 @@
 //! `POST /v1/memory/consolidate` — trigger a consolidation pass.
 
-use axum::extract::State;
 use axum::Json;
+use axum::extract::State;
 use serde::Serialize;
 
 use crate::error::ApiError;
@@ -52,6 +52,8 @@ pub struct ConsolidationReportDto {
     pub memories_hard_deleted: usize,
     /// Whether the quantization codebook was refit.
     pub quantizer_recalibrated: bool,
+    /// Vector indexes rebuilt because tombstones exceeded the threshold.
+    pub tombstone_rebuild_triggered: bool,
     /// Number of conflict pairs where a "merge" plan was executed.
     pub plans_merged: usize,
     /// Number of items archived as a direct result of applying plans.
@@ -78,6 +80,11 @@ pub struct ConsolidationReportDto {
     pub conflict_candidates_evaluated: usize,
     /// Whether any conflict scan stopped at the candidate cap.
     pub conflict_candidates_capped: bool,
+    /// Ambiguous cosine-lane pairs that exceeded the candidate cap and were
+    /// NOT validated this run (register C37). Zero when the lane stayed
+    /// within `MAX_CANDIDATES` — nonzero means more candidates existed than
+    /// were evaluated; combine with `conflict_candidates_capped`.
+    pub conflict_candidates_overflow: usize,
     /// Items whose importance was raised by the re-scoring pass (zero
     /// unless `rescore_importance` was requested).
     pub memories_rescored: usize,
@@ -103,6 +110,7 @@ impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
             memories_archived: report.memories_archived,
             memories_hard_deleted: report.memories_hard_deleted,
             quantizer_recalibrated: report.quantizer_recalibrated,
+            tombstone_rebuild_triggered: report.tombstone_rebuild_triggered,
             plans_merged: report.plans_merged,
             plans_archived: report.plans_archived,
             plans_tagged: report.plans_tagged,
@@ -113,6 +121,7 @@ impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
             lint_issues: report.lint_issues,
             conflict_candidates_evaluated: report.conflict_candidates_evaluated,
             conflict_candidates_capped: report.conflict_candidates_capped,
+            conflict_candidates_overflow: report.conflict_candidates_overflow,
             memories_rescored: report.memories_rescored,
             memories_typed: report.memories_typed,
         }

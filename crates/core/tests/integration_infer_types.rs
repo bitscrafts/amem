@@ -175,3 +175,91 @@ async fn tag_evidence_outranks_key_segments() {
         "the TAG must win over the key path: type:paper, not type:spec"
     );
 }
+
+/// spec-02 R5: topic `amem-hold` is excluded when the corpus snapshot is
+/// built, so hold items never enter ANY lane. Observable here:
+///   * the lint pass (Step 0) must not flag the hold item — it is stored in
+///     the OLD (pre-R5a) tag shape, with no `type:` tag, so if it entered
+///     the corpus the C36 `missing_type` lint WOULD fire on it — and
+///   * the conflict scan must not evaluate it, even though its content is
+///     adversarial to the live item's (a hold item is a record about a
+///     conflict, not a party to one).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hold_topic_is_excluded_from_the_corpus() {
+    let memory = make_memory("c38-hold-excluded").await;
+
+    // One live item, tagged cleanly (so its own lint state is not what this
+    // test asserts on).
+    memory
+        .store_insight("c5/live-item", "pooling scheduler alpha bravo", {
+            let mut m = meta("c5-topic");
+            m.tags = vec!["type:insight".into(), "pooling".into()];
+            m
+        })
+        .await
+        .expect("store live");
+    // A SECOND live item in the SAME topic, contradicting the first. This is
+    // what makes the conflict assertions below non-vacuous: the scan groups by
+    // topic (consolidate.rs), so without it `conflicts_detected == 0` would
+    // hold even on broken code (opus re-review finding #6).
+    memory
+        .store_insight("c5/live-item-2", "never pooling alpha", {
+            let mut m = meta("c5-topic");
+            m.tags = vec!["type:insight".into(), "pooling".into()];
+            m
+        })
+        .await
+        .expect("store second live item");
+    // ...and one hold item in the OLD (pre-R5a) tag shape: no `type:` tag,
+    // so if it entered the corpus the lint pass would flag it MissingType.
+    let hold_key = "amem-hold/deadbeefcafe";
+    memory
+        .store_insight(hold_key, "never pooling alpha", {
+            let mut m = meta(agent_memory_core::consolidate::HOLD_TOPIC);
+            m.tags = vec!["conflict-hold".into(), "pair:c5/live-item".into()];
+            m
+        })
+        .await
+        .expect("store hold item");
+
+    let report = memory
+        .consolidate(ConsolidateOptions {
+            disable_llm: true,
+            ..Default::default()
+        })
+        .await
+        .expect("consolidate");
+
+    assert!(
+        !report.lint_issues.iter().any(|i| i.key == hold_key),
+        "the hold item must never be linted (R5: excluded from the corpus); \
+         got {:?}",
+        report.lint_issues
+    );
+    // NON-VACUOUS: the two same-topic live items ARE a candidate pair, so a
+    // non-zero count here proves the scan ran; the hold item must be absent
+    // from it.
+    assert!(
+        report.conflicts_detected > 0,
+        "the two contradictory live items in one topic must be detected —          otherwise this test proves nothing about exclusion"
+    );
+    assert!(
+        !report
+            .conflict_plans
+            .iter()
+            .any(|p| p.key_a == hold_key || p.key_b == hold_key),
+        "the hold item must never appear in a conflict pair; got {:?}",
+        report
+            .conflict_plans
+            .iter()
+            .map(|p| (p.key_a.clone(), p.key_b.clone()))
+            .collect::<Vec<_>>()
+    );
+    // The hold item itself must survive untouched — exclusion is not deletion.
+    let held = memory
+        .get_item(hold_key)
+        .await
+        .expect("get hold item")
+        .expect("the hold item must still exist after the run");
+    assert_eq!(held.metadata.topic, "amem-hold");
+}
