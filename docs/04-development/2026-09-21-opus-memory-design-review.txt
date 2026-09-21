@@ -1,0 +1,190 @@
+# amem memory design — decay, forgetting, usefulness, synthesis, dreaming, measurement
+
+Read-only analysis against the working tree (HEAD `f917cb1` + uncommitted spec-02 changes). All eight "what exists today" claims verified; two need sharpening, noted inline.
+
+## 0. Verified premises (and two corrections)
+
+| Claim | Verified | Evidence |
+|---|---|---|
+| Decay is `0.5^(age/half_life)`, one global half-life | yes | `search.rs:77-82`; default `29.5` at `consolidate.rs:139` |
+| Archive when `importance × decay < 0.05` | yes | `consolidate.rs:1506-1511` |
+| Hard-delete after 14 d, unconditional, no summary | yes | `consolidate.rs:1521-1527`; `redb_store.rs:345` |
+| Importance raised only by merge-max and re-scoring | yes | merge `consolidate.rs:1224-1231`; rescore `:715-757`, `max(current, 0.85·n/(1+n))` |
+| Re-scoring pass exists, O(n) inverted index | yes | `:722-733` |
+| No read-side counters | yes | grep for `retrieved_count|last_retrieved|acted_on|access_count|last_accessed|hit_count` → empty |
+| `Metadata` = topic, related_topics, tags, scope, timestamp, importance | yes | `types.rs:168-192` |
+| No pass produces an item not in its input | yes | every write in `consolidate.rs` is `store_item` of a mutated existing item or a hold record |
+
+Two facts the question under-states, both load-bearing for the design:
+
+- **The same decay multiplies query-time ranking** (`memory.rs:578`). A 180-day-old item gets ×0.0146 on its RRF score. So the current law does not merely archive stable truths at ~100 days — it makes them practically unretrievable well before that. The retrieval half of the system is already forgetting faster than the storage half.
+- **Items are bincode-serialised** (`redb_store.rs:189,203`). Bincode is not schema-evolving: adding one field to `Metadata` invalidates every existing row. Any design that "just adds a counter to Metadata" is a full-store migration. This is why the usage signal below lives in a separate table.
+
+The arithmetic of the current law: an item is archived at `age = 29.5 · log2(importance / 0.05)` days — 98 d at importance 0.5, 128 d at 1.0, 59 d at 0.2. `timestamp` is bumped only by writes (upsert, merge `consolidate.rs:437`). **So a fact that is true and never re-stated dies in ~3 months; a fact that keeps getting re-written (churn, noise) lives forever.** That inversion is the single biggest defect in the memory model, and it is currently deleting data.
+
+---
+
+## 1. Decay
+
+**Verdict.** Keep the exponential *shape* — it is fine as a recency prior — but it is the wrong *forgetting* law, applied to the wrong clock, with one constant for everything. Three separate changes, in order of value: change the clock (age since last *use*, not last write), add a per-kind base half-life with a floor at query time, and let use extend the half-life logarithmically. Do not build a multi-dimensional importance vector; nobody can calibrate four floats and it doesn't fix the clock.
+
+**What breaks if we keep it.** Pinned constraints ("orki is never imported", host IPs, deploy procedure) die at 98–128 days unless someone rewrites them; the activity ledger (492 rows, `consolidate.rs:791`) lives exactly as long as an architecture decision; retrieval ranks a fresh trivial note above a six-month-old rule by ~70×. The re-scoring pass mitigates only for items whose concepts recur — a unique-but-critical fact gets no help.
+
+**What `type:` can and cannot carry.** It is a free-form tag with a prefix (`types.rs:148`), inferred by conservative rules from key path and tags (`consolidate.rs:796-861`), ~19 vocabulary words, absent on hundreds of items (C36 is backfilling). It *can* carry the default kind for a half-life ladder, because a wrong-but-reasonable default is recoverable. It *cannot* carry per-item protection (a `finding` that happens to be critical), it cannot be trusted as a scope signal, and it cannot express supersession. So: kind ladder from `type:`, plus one explicit escape hatch (`pinned` tag) that the write path and the synthesis pass can set.
+
+**Proposal — the retention law.**
+
+```
+last_touched = max(metadata.timestamp, usage.last_retrieved, usage.last_acted)
+age          = now - last_touched                                  (days)
+H_kind       = ladder[type:]                                        (below)
+H_eff        = H_kind × (1 + ln(1 + reads_90d) + recurrence)        recurrence ∈ [0,1) from recurrence_score()
+retention    = importance × 0.5^(age / H_eff)
+archive iff retention < decay_floor  AND  not pinned
+```
+
+Ladder (base half-lives, days): `rule|decision|architecture|spec|strategy → 365` (and never archived by age alone when `pinned`), `synthesis|summary → 180`, `finding|insight|research|review|paper|doc → 90`, `fix|incident|task|validation|benchmark → 45`, `activity|note → 14`, **untyped → 60**. Global-scope items ×2 (they were deliberately promoted). Why these numbers: they are set so that at importance 0.5 the *unused* lifetimes are ~1 mo (activity), ~5 mo (findings), ~1 yr (rules), which matches how long each kind stays true in this workspace; `ln(1+n)` because use counts are heavy-tailed and gameable — 7 reads triple the half-life, 50 reads only quintuple it (spacing effect, not a linear reward). This is a two-line change at `consolidate.rs:1506-1509` once the usage table exists; the ladder is a pure function of tags, no schema change.
+
+**Proposal — the retrieval prior** (`memory.rs:578`): `decay = floor_kind + (1 − floor_kind) × 0.5^(age/H_kind)`, floor 0.3 for the rule tier, 0.1 otherwise. An old rule then ranks at ≥30% of a fresh item's score instead of 1%. Recency still wins ties; it stops erasing.
+
+---
+
+## 2. Forgetting
+
+**Verdict.** `archive → hard-delete at 14 d` is not defensible, and not for the cost reason people assume: archived items already have their vector removed (`consolidate.rs:1513`), and the whole `.redb` — 915 live + 463 archived — is 9 MB (`CLAUDE.md`, KP inventory). Archived text costs ~KB/item. Deletion buys hygiene, not space, and it contradicts `docs/ops/KNOWLEDGE-PRESERVATION.md` in spirit ("no knowledge is lost, ever" — the hard-delete path is the one place the system itself destroys knowledge nightly, and the 75-run log shows `memories_archived` running at 56/night).
+
+**Immediate (zero code):** set `archive_grace_days` to 365 in the cron body. Nothing depends on the 14-day figure.
+
+**Design — condense-before-evict.** Replace Step 4 with a pass that runs *before* any deletion:
+
+- **Granularity.** Group expiring archived items by `(topic, type-tier, calendar month of timestamp)`. Batches of ≤20 items, ≤4 KB of text per batch. Activity/notes collapse to per-day digests; findings/fixes to per-topic-month digests; the rule tier is never condensed (it's pinned or superseded, not expired).
+- **Output.** One item per batch, key `tomb/<topic>/<yyyy-mm>/<batch-hash>`, tags `type:summary`, `provenance:tombstone`, `evidence:<key>` per source, scope = `more_permissive_scope` over sources, importance 0.5, `H = 180 d`. Content is a bullet list; **every bullet carries the keys it came from.**
+- **Faithfulness — mechanical, not judged.** Three checks, zero LLM calls: (1) every cited key must be in the batch; (2) every bullet must cite ≥1 key; (3) `extract_concepts(bullet) ⊆ ⋃ extract_concepts(cited sources)` — a bullet introducing a concept absent from its own evidence is dropped (this is the hallucination detector; `graph::extract_concepts` already exists). A batch whose surviving bullets cover < 60% of source concepts is retried once with `num_predict` doubled, then left un-condensed (sources retained, counter incremented). Prefer extractive phrasing in the prompt ("quote or closely paraphrase; do not infer causes").
+- **Retention of sources.** Sources move from `ARCHIVE` to a `COLD` table (same envelope + `condensed_into: key`). Hard-delete from `COLD` only after 365 d **and** only if `condensed_into` exists. An archive you cannot read is a deletion — the owed archive list/restore route is a hard prerequisite.
+- **Cost.** ~56 archived/night ÷ 20 → ≈3 LLM calls/pass at the current rate; CPU is one concept-extraction per bullet. Storage: +1 item per 20 archived.
+- **Failure mode if the summary is wrong.** A confident false "we decided X" with a 180-day half-life — the worst possible object in this store. Mitigations, in priority: sources retained and linked (recoverable); `provenance:tombstone` ranked with a ×0.7 penalty so a live source always outranks it; tombstones never feed synthesis (depth rule, §4); and the no-loss probe in §6 catches a tombstone that lost the facts it replaced.
+
+---
+
+## 3. Usefulness (the read-side signal)
+
+**Verdict.** This is the prerequisite for everything else being *principled* rather than tuned. Build it before any new LLM pass. Cost is small if it is a side table with a batched flush; it is a migration nightmare if it touches `Metadata`.
+
+**Where it lives.** New redb table `USAGE: &str → bincode { surfaced: u32, read: u32, acted: u32, last_surfaced: i64, last_read: i64, last_acted: i64, day_bucket: u16, day_increments: u8 }`. No change to `ITEMS`, no migration, and `MemoryItem` on the wire is untouched; the REST/MCP DTOs get an optional `usage` object.
+
+**What counts as use — three tiers, deliberately unequal.**
+
+| Tier | Event | Where the write is | Weight in `reads_90d` |
+|---|---|---|---|
+| surfaced | key is in the top-k *returned* by `retrieve_semantic` / `retrieve_related` / `search_with_type` / `retrieve_by_tag` — after `truncate(k)` at `memory.rs:585`, never for candidates | `AgentMemory` read methods | 0.2 |
+| read | `get_item(key)` from a client; `catalog` does **not** count | `AgentMemory::get_item` | 1.0 |
+| acted | explicit `POST /v1/memory/:topic/feedback {key, useful: bool}` + MCP `mark_memory_useful` | new route/tool | 3.0 (−1.0 when `useful:false`) |
+
+Internal reads (consolidation, lint, merge) go through `RedbStore` directly, not `AgentMemory`, so they cannot count — keep it that way and write a test that asserts it.
+
+**Cost per read.** An in-memory `Mutex<HashMap<String, Delta>>` insert per surfaced key (sub-µs), flushed by the existing background-commit task pattern (`memory.rs:197-210`, already batching tantivy commits at ~500 ms) into one write transaction. One extra commit per ~500 ms of activity, none when idle. Zero latency added to the query path.
+
+**Gaming / bias.** (a) A hot query returning the same top-5 inflates them — cap `day_increments` at 3 per item per day, and the `ln(1+n)` term already flattens the tail. (b) Retrieval attractors: `surfaced ≫ read` is itself a signal — an item surfaced 40× and never opened is *noise the ranker likes*; use `read/surfaced < 0.05 with surfaced ≥ 20` as a demotion input (×0.8 on the prior). (c) Agents that always `get_item` everything they surfaced make `read` ≈ `surfaced` — then only `acted` discriminates; that is acceptable and is why `acted` exists. (d) Dedupe `(query-hash, key)` within 10 minutes so a retry loop doesn't vote ten times.
+
+**Smallest change that makes decay principled.** The `USAGE` table + `surfaced`/`read` increments + `last_touched = max(timestamp, last_read)` at `consolidate.rs:1506`. That alone stops "never rewritten but read weekly" items from dying. The `H_eff` term and `acted` come after a month of data exists.
+
+---
+
+## 4. Synthesis (generalisation / condensation of *live* items)
+
+**Verdict.** Build it as the second LLM pass, at concept-cluster granularity, writing *proposals*, with a mechanical "higher-order" test that rejects restatements before a human sees them. Topic-level summaries (the `analysis-dreaming` Q1 idea) are too coarse — `workspace` and `hermes` are catch-all topics — and pair-level is the n² trap.
+
+**Granularity.** A cluster = items in one topic that share ≥2 concepts with recurrence ≥3 (the inverted index from `rescored_importances` already yields this at O(n)); size 4–20 items; select the top-K clusters by `fresh recurrence × staleness` where staleness = (new members since the cluster's last synthesis ≥ 3, or ≥ 30 days). K = 10 per pass. Cross-topic clusters (same concepts, ≥2 topics) get priority — that is where "patterns a single agent can't see" live.
+
+**Prompt shape** (new `render_synthesis_prompt` beside the two in `prompts.rs`): the items with keys and dates; ask for JSON `{claims: [{kind: invariant|procedure|caveat|antipattern|contradiction, text, evidence: [keys], since: date?}]}`; rules: every claim cites ≥2 keys; no fact that is not in the evidence; if the items disagree, emit a `contradiction` claim naming both sides rather than picking one; prefer "whenever X, Y" over "on date D, Y happened".
+
+**What makes it higher-order — enforced mechanically, not by the prompt.** A claim is accepted only if (1) it cites ≥2 distinct keys, (2) its cited items span ≥2 distinct weeks *or* topics, (3) `extract_concepts(claim)` is not a subset of any *single* cited source's concepts (restatement filter), and (4) `extract_concepts(claim) ⊆ ⋃ evidence concepts` (grounding filter — same check as §2). Fails on (3) → it's a summary, drop; fails on (4) → hallucination, drop and count.
+
+**Storage and discovery.** Key `synth/<topic>/<cluster-hash>`, tags `type:synthesis`, `provenance:synth`, `depth:1`, `evidence:<key>`×n; `related_topics` = all source topics; scope = most permissive of sources. Written first to topic `amem-proposals` (same pattern as `HOLD_TOPIC`, `consolidate.rs:27`), tag `status:proposed`. Promotion = a route/tool that re-stores it into its real topic with `status:promoted` and importance 0.85 (the machine cap). Consumers: `search_with_type("synthesis")`, a ×1.2 prior boost for promoted synthesis, and a `GET /v1/memory/:topic/synthesis` listing. Proposals are excluded from ordinary search unless `include_proposals=true`.
+
+**Keeping it out of the merge lanes.** A synthesis item's cosine against each source will sit in 0.75–0.92 — squarely in the LLM-validation band (`consolidate.rs:1233`), sometimes above 0.92 for a 2–3 item cluster. So: items tagged `provenance:synth|tombstone` are excluded from Layer 1, Layer 2 and the conflict scan as *candidates* (filter at the topic-grouping points `:1017`, `:1161`, `:1305`) — they stay in the corpus for decay and lint. They are also excluded as *inputs* to further synthesis unless the cluster has ≥3 non-synthetic members (the depth-1 / diversity rule; Karpathy's collapse warning in the roadmap is the reason).
+
+**Bound.** K = 10 calls per pass, constant in store size: cluster discovery is O(n); the staleness gate means an unchanged cluster costs nothing on later nights; a store 10× larger produces more *candidates* but the same K, with the ranking deciding which ten. Add `synthesis_clusters_candidate / _synthesised / _claims_rejected_grounding / _claims_rejected_restatement` to the report so the pass is visible (R3 of the roadmap: every signal needs a consumer).
+
+---
+
+## 5. Dreaming
+
+**Verdict, stated plainly.** Anthropic's "dreaming" *is* §4 plus review — offline, scheduled, never mutates sources, human-promoted. Build that and you have built dreaming as the field now uses the word. The stronger claim — offline *recombination* that produces genuinely novel associations — is worth a small, capped, kill-switched experiment, **after** §3 and §6 exist, and I would not be surprised if it is switched off. For a coding agent's memory the valuable "new associations" are almost always *reuse across projects* and *undetected contradictions*, and §4's cross-topic clusters and `contradiction` claims produce those more reliably than random pairing.
+
+**The cheap REM mechanism, if you want it.** Sample pairs from the "interesting middle": cosine 0.45–0.70 (not duplicates, not unrelated), different topics, graph distance 2–3 hops via `ConceptGraph::related` (`graph.rs:380`), at least one member with `acted > 0` (so dreams anchor to things that mattered). K' = 5 pairs per pass. Prompt: *"A is from X, B is from Y. Is there a non-obvious relation that would change a decision? Answer `none | analogy | dependency | contradiction | reuse`, one-sentence hypothesis, and what evidence would confirm it."* Expect `none` most of the time; that is fine and costs 5 calls.
+
+**Guardrails — a dream must not become a memory.** Output type is `type:hypothesis`, `provenance:dream`, stored in `amem-proposals`, phrased as a question, **excluded from retrieval by default**, half-life 14 days, never an input to synthesis or to another dream, never auto-promoted. It becomes a memory only when a human promotes it or a later *non-dream* item cites it (which shows up as `acted`). Kill switch: if after 30 days < 10% of hypotheses were promoted or acted on, disable the pass and record why. Cost: 5 calls/pass; storage negligible; the risk is not tokens, it is the review burden — which is exactly the 763-lint-issue failure mode the roadmap warns about, hence the auto-expiry.
+
+Two other things people mean by "dreaming" that are worth more than recombination: **replay** (re-running last week's real queries against the store to find what should have surfaced and didn't — that is §6's harness, and it doubles as the usage bootstrap), and **consolidation of episodic into semantic** (activity rows → per-day digest → weekly pattern; that is §2 + §4 applied to the ledger tier). Both are already in this design.
+
+---
+
+## 6. Measurement
+
+**Verdict on the frozen-corpus A/B (hit-rate@5, decayed-to-floor negative control).** Right shape, wrong labels, wrong control, and it measures only one of the three things we're changing.
+
+- *Labels.* 30–50 hand-annotated queries will be biased toward what the annotator remembers as retrievable. Mine them instead: the `workspace/activity` ledger plus — once §3 exists — the `read`-after-search and `acted` events give `(query, key-actually-used)` pairs for free, from real sessions. Until then, the ledger alone gives real *queries*; the label is the key `get_item`-ed next.
+- *Control.* A decayed-to-floor store is trivially bad (everything archived); beating it proves nothing. Use **shuffled importance** (random permutation of `importance` and `USAGE` across items, same corpus) — it isolates whether the *signal* carries information, which is the actual claim.
+- *Coverage.* hit@5 measures retrieval. It is blind to the two effects that matter most here: loss (a deleted or condensed fact) and synthesis quality. Add: (a) **no-loss probe** — for every item archived/condensed since baseline, issue a query built from its own content and require that something in the top-5 contains its concept set (the tombstone, a merged item, or a synthesis); this needs zero labels and is the KP rule made testable; (b) **synthesis precision** — a fresh-context grader marks each promoted claim `supported / unsupported / restatement` against its cited evidence; target ≥ 90% supported, with the grader never being the synthesiser.
+- *Time-shifting is the honest version.* Freeze the store at T; replay the real queries issued in (T, T+7 d]. Queries later than the store cannot leak into it.
+
+**Smallest decisive version.** 30 ledger-mined `(query, used-key)` pairs, paired hit@5 on A (current law) vs B (§1 clock+ladder+prior, no LLM passes), sign test; plus the no-loss probe over one week of archival. That distinguishes a +20pp effect at n=30 and costs zero LLM calls. Run it *before* building §2/§4, then re-run after each stage — same harness, same corpus snapshot.
+
+---
+
+## 7. Sequencing and cost
+
+| # | Stage | Changes | LLM / pass | CPU | Storage | Why here | Cheapest version |
+|---|---|---|---|---|---|---|---|
+| 0 | Stop the bleeding | `archive_grace_days: 365` in the cron body; `pinned` tag honoured at `consolidate.rs:1509` | 0 | 0 | ~KB/item retained | Data is being hard-deleted nightly today | The config change alone |
+| 1 | Retention law | per-kind ladder; `last_touched`; query-time floor (`memory.rs:578`) | 0 | O(n) | 0 | Fixes the inversion (stable truths die, churn lives) with no new data | Ladder + floor, without usage |
+| 2 | Usage table | `USAGE` table, surfaced/read counters, batched flush, `feedback` route + MCP tool, DTO field | 0 | ~µs/read | ~40 B/item | Prerequisite for principled decay and for free eval labels | surfaced + read only; `acted` later |
+| 3 | Harness | ledger-mined queries, paired hit@5, shuffled-importance control, no-loss probe | 0 (grader optional) | one replay | one snapshot | Everything after this must move a number | 30 queries + no-loss probe |
+| 4 | Condense-before-evict | `COLD` table, batch prompt, grounding checks, archive list/restore route | ≈3 | concept extraction | +1 item / 20 archived | Removes the last deletion path; needed before grace can shrink again | Digest activity-tier only |
+| 5 | Synthesis + proposals | cluster selection, synthesis prompt, higher-order filters, `amem-proposals`, promote/reject surface, lane exclusion | ≤10 | O(n) | +≤10 items/pass | The actual "REM half"; safe only after 3 | Cross-topic clusters only, K=5 |
+| 6 | Temporal contradiction records | validator's `contradiction` verdicts become `supersedes`/`valid_until` on the loser instead of a hold or a merge | 0 new | — | tags only | Preserves the discarded option (standing user rule) | Tag-only: `superseded-by:<key>` |
+| 7 | Dream pass | interesting-middle pairing, hypothesis type, auto-expiry, kill switch | 5 | cosine sampling | negligible | Last: speculative, review-hungry, measurable only with 2–3 in place | Skip unless 5 shows promoted synthesis is being used |
+
+**Do not build:** LLM re-scoring of every item (the 3 800-call mistake again); a 4-float importance vector in `Metadata` (migration + uncalibratable); a second store for proposals (the two-store defect); a bigger embedding model or second vector backend (retrieval is not the bottleneck — the 75-run log says the *manage* half is); server-side idle detection (a cron + "new items since last pass ≥ N" gate in the wrapper script is enough); condensing the rule tier (supersede it, never summarise it).
+
+---
+
+## 8. What is missing entirely (ranked by value)
+
+1. **Provenance and supersession as first-class links.** Nothing records `derived_from`, `supersedes`, `valid_from/until`. Without them there is no temporal truth ("X until D, then Y because Z"), no safe synthesis (evidence lives in tags by convention), and `upsert` is the only update path — it overwrites. Tags can carry this in v1 (`evidence:`, `superseded-by:`); a real link table is the v2.
+2. **Protected items.** No way to say "never archive this". The hard constraints of this workspace (orki isolation, KP rule, destructive-command ban) are exactly the memories that must not depend on decay arithmetic. One tag, one `if`.
+3. **Negative knowledge.** No `type:antipattern` / "we tried X, it failed because Y". For a code-writing agent this is the highest-value kind per byte, and it is what the synthesis prompt should be explicitly asked to extract.
+4. **Episodic vs semantic separation.** 492 activity rows share lanes, half-life and eviction with architecture decisions. Episodic memory should digest into semantic and expire; semantic should be protected and superseded. The ladder (§1) and tiered condensation (§2) are the minimum; a `layer` concept is the eventual shape.
+5. **The feedback loop itself** (§3) — the system has no idea whether any memory ever helped; every ranking decision is a guess dressed as a formula.
+6. **Confidence/contested state separate from importance.** A conflict-tagged item surfaces with no warning; an item with 3 supporting sources and one with none look identical. `evidence_count` and `contested` derived at consolidation time, exposed on the DTO.
+7. **Task-start working set.** The agent's real question at session start is "what did I need last time in this repo/topic?" — top-N by `acted` within topic is a one-route answer once §3 exists, and it is the place usage data pays back fastest.
+8. **Archive inspection/restore route** (already owed, C19). An archive you cannot list is indistinguishable from deletion, and §2 cannot be reviewed without it.
+9. **Consumer-side hygiene**: nothing on the write path rejects or normalises `type:` (S1 is a backfill, not a gate); nothing prevents a client storing into `amem-hold` / `amem-proposals`. Reserve the system topics at the API.
+
+---
+
+## Ranked table (final)
+
+| Rank | Stage | What it changes | Cost | Why this position |
+|---|---|---|---|---|
+| 1 | Stop hard-delete + `pinned` | config + 3 lines | none | Knowledge is being destroyed nightly; reversible in one line |
+| 2 | Retention law (clock, ladder, query floor) | `consolidate.rs:1506`, `memory.rs:578`, tag→H fn | 0 LLM, O(n) | Fixes the stable-dies/churn-lives inversion; needs no new data |
+| 3 | `USAGE` table + counters + feedback | new table, read methods, one route/tool | 0 LLM, µs/read | Makes every later number mean something; gives free eval labels |
+| 4 | Measurement harness | replay bin, no-loss probe, shuffled control | 0 LLM | Nothing LLM-driven ships without it |
+| 5 | Condense-before-evict | `COLD` table, digest prompt, grounding checks, archive route | ≈3 calls | Closes the last loss path with a verifiable summary |
+| 6 | Synthesis → proposals → promote | cluster select, prompt, higher-order filters, lane exclusion | ≤10 calls | The REM half, bounded and reviewable |
+| 7 | Supersession records | validator verdict → `superseded-by` tags | 0 new calls | Preserves discarded options; cheap once 6 exists |
+| 8 | Dream/hypothesis pass | interesting-middle pairing, auto-expiry, kill switch | 5 calls | Speculative; only measurable after 3–6 |
+
+---
+
+## Not verified / inferred
+
+- **No code was executed.** Numbers such as "98 days at importance 0.5" are arithmetic on the constants at `consolidate.rs:139-141`, not observed archival ages.
+- The live-store figures (915 live / 463 archived, 56 archived/night, 9 MB redb, 1.2 GB total) are taken from the roadmap doc and `CLAUDE.md`; I did not query the host.
+- I inferred that archived items lose their vector from `vector.remove` at `consolidate.rs:1513`; I did not check whether the `VECTORS` redb row is also dropped, so "archived text costs ~KB" assumes it is or that vectors are small relative to tantivy/HNSW files.
+- That bincode rejects rows with a new trailing field is standard bincode behaviour; I did not check whether the store already has a versioned envelope that would soften it (I saw none in `redb_store.rs:172-210`).
+- The claim that a synthesis item's cosine to its sources lands in 0.75–0.92 is an expectation from how summaries embed, not a measurement on this embedder.
+- The ledger (`workspace/activity`) is assumed to contain query text or enough to reconstruct it; if it only records keys, the harness needs the usage table first.
+- I did not read the Hermes/pi client code, so the "which client reads counts" split (surfaced vs read) assumes clients call `get_item` after `search`; if they consume search results directly, `read` collapses into `surfaced` and `acted` becomes the only strong signal sooner than planned.
