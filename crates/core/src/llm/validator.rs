@@ -40,6 +40,66 @@ pub trait PairValidator<T>: Send + Sync {
     async fn validate(&self, a: &MemoryItem, b: &MemoryItem) -> Option<T>;
 }
 
+/// Why a single pair produced no [`ConflictResolutionPlan`].
+///
+/// The old `Option`-returning path collapsed both of these into `None`, which
+/// is how a wholly broken validation night became indistinguishable from a
+/// clean one (register C22/C31). They are kept apart so the report can say
+/// *which* kind of failure happened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairFailure {
+    /// The HTTP/LLM call itself failed — network error, timeout, non-2xx
+    /// status, or retries exhausted.
+    CallFailed,
+    /// The call succeeded but the response contained no parseable JSON
+    /// object, or the object was missing required fields.
+    Unparseable,
+}
+
+// ---------------------------------------------------------------------------
+// ValidationOutcome
+// ---------------------------------------------------------------------------
+
+/// Result of validating a whole batch of candidate pairs (register C22).
+///
+/// Carries the plans plus the per-class failure counts, so a caller can tell
+/// "every pair was judged" apart from "no pair was judged" — a distinction the
+/// previous `(Vec<_>, usize)` tuple could not express.
+#[derive(Debug, Clone, Default)]
+pub struct ValidationOutcome {
+    /// One plan per pair the LLM returned a parseable verdict for.
+    pub plans: Vec<ConflictResolutionPlan>,
+    /// Pairs judged `is_real_conflict == false`.
+    pub false_positives: usize,
+    /// Number of candidate pairs submitted for validation.
+    pub pairs_sent: usize,
+    /// Pairs whose LLM call failed outright.
+    pub call_failures: usize,
+    /// Pairs whose LLM response was not parseable into a plan.
+    pub unparseable: usize,
+}
+
+impl ValidationOutcome {
+    /// Number of pairs a verdict was actually obtained for.
+    pub fn verdicts(&self) -> usize {
+        self.plans.len()
+    }
+
+    /// `true` when at least one pair was submitted and **not one** verdict came
+    /// back. The register-C22 failure state: the validator did not work.
+    pub fn is_total_failure(&self) -> bool {
+        self.pairs_sent > 0 && self.plans.is_empty()
+    }
+
+    /// Per-class failure counts, for the error message and the report.
+    pub fn detail(&self) -> String {
+        format!(
+            "call_failures={} unparseable={}",
+            self.call_failures, self.unparseable
+        )
+    }
+}
+
 // ---------------------------------------------------------------------------
 // ConflictValidator
 // ---------------------------------------------------------------------------
@@ -57,18 +117,38 @@ impl ConflictValidator {
             client: Arc::new(OllamaClient::new(config)?),
         })
     }
+
+    /// Validate a pair, preserving **why** no verdict came back.
+    ///
+    /// This is the C22 seam: [`PairValidator::validate`] maps both failure
+    /// kinds to `None`, so a batch in which every call failed looks exactly
+    /// like a batch in which every pair was judged. Callers that need the
+    /// distinction (the enhancer, and through it the report) use this.
+    pub async fn validate_detailed(
+        &self,
+        a: &MemoryItem,
+        b: &MemoryItem,
+    ) -> Result<ConflictResolutionPlan, PairFailure> {
+        let user = render_conflict_prompt(&a.key, &a.content, &b.key, &b.content);
+        match self.client.complete_json(CONFLICT_SYSTEM, &user).await {
+            // Transport/HTTP failure (already retried inside the client).
+            Err(_) => Err(PairFailure::CallFailed),
+            // Call succeeded, but no JSON object could be extracted from it —
+            // including the C31 case of an empty body from a
+            // reasoning-model token-budget truncation.
+            Ok(None) => Err(PairFailure::Unparseable),
+            // Parseable JSON that is missing required fields is equally
+            // "the model did not give us a usable verdict".
+            Ok(Some(json)) => ConflictResolutionPlan::from_json(&a.key, &b.key, &json)
+                .ok_or(PairFailure::Unparseable),
+        }
+    }
 }
 
 #[async_trait]
 impl PairValidator<ConflictResolutionPlan> for ConflictValidator {
     async fn validate(&self, a: &MemoryItem, b: &MemoryItem) -> Option<ConflictResolutionPlan> {
-        let user = render_conflict_prompt(&a.key, &a.content, &b.key, &b.content);
-        let json = self
-            .client
-            .complete_json(CONFLICT_SYSTEM, &user)
-            .await
-            .ok()??;
-        ConflictResolutionPlan::from_json(&a.key, &b.key, &json)
+        self.validate_detailed(a, b).await.ok()
     }
 }
 
@@ -135,14 +215,14 @@ pub trait ConsolidationEnhancer: Send + Sync {
     /// Validate `candidates` (each is a pair of live [`MemoryItem`]s flagged
     /// by the lexical conflict detector).
     ///
-    /// Returns `(plans, false_positives)`:
-    /// - `plans` — one [`ConflictResolutionPlan`] per pair where the LLM
-    ///   returned a parseable result.
-    /// - `false_positives` — count of pairs where `is_real_conflict == false`.
+    /// Returns a [`ValidationOutcome`] carrying the plans, the false-positive
+    /// count, and the per-class failure counts. The failure counts are the
+    /// point (register C22): a batch in which nothing was judged must be
+    /// distinguishable from a batch in which everything was judged clean.
     async fn validate_conflicts(
         &self,
         candidates: &[(MemoryItem, MemoryItem)],
-    ) -> (Vec<ConflictResolutionPlan>, usize);
+    ) -> ValidationOutcome;
 
     /// Synthesise merged content for a `(a, b)` pair whose conflict plan
     /// recommended `"merge"`.
@@ -202,7 +282,7 @@ impl ConsolidationEnhancer for LlmEnhancer {
     async fn validate_conflicts(
         &self,
         candidates: &[(MemoryItem, MemoryItem)],
-    ) -> (Vec<ConflictResolutionPlan>, usize) {
+    ) -> ValidationOutcome {
         // Spawn one task per candidate pair, bounded by the semaphore.
         let mut handles = Vec::with_capacity(candidates.len());
         for (a, b) in candidates {
@@ -215,23 +295,34 @@ impl ConsolidationEnhancer for LlmEnhancer {
                 // Acquire a concurrency slot — drops when permit goes out of scope.
                 let _permit = semaphore.acquire().await.ok()?;
                 calls.fetch_add(1, Ordering::Relaxed);
-                validator.validate(&a, &b).await
+                // `validate_detailed` keeps the failure class instead of
+                // erasing it to `None` (register C22).
+                Some(validator.validate_detailed(&a, &b).await)
             });
             handles.push(handle);
         }
 
-        let mut plans = Vec::new();
-        let mut false_positives = 0usize;
+        let mut outcome = ValidationOutcome {
+            pairs_sent: candidates.len(),
+            ..Default::default()
+        };
         for handle in handles {
-            if let Ok(Some(plan)) = handle.await {
-                if !plan.is_real_conflict {
-                    false_positives += 1;
+            // A join error (panic in the task) or a failed semaphore acquire
+            // is a call-level failure, not a clean judgement.
+            match handle.await {
+                Ok(Some(Ok(plan))) => {
+                    if !plan.is_real_conflict {
+                        outcome.false_positives += 1;
+                    }
+                    outcome.plans.push(plan);
                 }
-                plans.push(plan);
+                Ok(Some(Err(PairFailure::Unparseable))) => outcome.unparseable += 1,
+                // CallFailed, or the task never produced a result at all.
+                _ => outcome.call_failures += 1,
             }
         }
 
-        (plans, false_positives)
+        outcome
     }
 
     async fn synthesise_merge(

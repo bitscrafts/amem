@@ -141,6 +141,20 @@ pub struct ConsolidationReport {
     /// Number of conflict candidates where the LLM returned a
     /// [`ConflictResolutionPlan`].
     pub conflicts_validated: usize,
+    /// Number of candidate pairs submitted to the Layer 3 LLM validator this
+    /// run (register C22). Zero means there was nothing to validate — a
+    /// legitimate quiet night. Compare against `conflicts_validated`: when
+    /// this is non-zero and `conflicts_validated` is zero, the validator
+    /// failed and the run returns
+    /// [`crate::error::Error::ValidationFailed`] instead of a report.
+    pub validation_pairs_sent: usize,
+    /// Candidate pairs whose LLM call failed outright — network error,
+    /// timeout, non-2xx, or retries exhausted (register C22).
+    pub validation_call_failures: usize,
+    /// Candidate pairs whose LLM response could not be parsed into a plan —
+    /// including the empty-body case from a truncated reasoning model
+    /// (register C31).
+    pub validation_unparseable: usize,
     /// Full resolution plans for each LLM-validated conflict pair.
     pub conflict_plans: Vec<ConflictResolutionPlan>,
     /// Number of Ollama API calls made during this consolidation run.
@@ -978,15 +992,33 @@ pub async fn consolidate(
                 .collect();
 
             if let Some(enh) = enhancer {
-                let (plans, false_positives) =
-                    enh.validate_conflicts(&all_llm_candidates).await;
-                report.conflicts_false_positive = false_positives;
-                report.conflicts_validated = plans.len();
+                let outcome = enh.validate_conflicts(&all_llm_candidates).await;
+                report.conflicts_false_positive = outcome.false_positives;
+                report.conflicts_validated = outcome.verdicts();
+                report.validation_pairs_sent = outcome.pairs_sent;
+                report.validation_call_failures = outcome.call_failures;
+                report.validation_unparseable = outcome.unparseable;
                 report.llm_calls_made = enh.calls_made();
 
+                // Register C22: a candidate set the validator was asked to
+                // judge, from which NOT ONE verdict came back, is a failure —
+                // not a quiet night. Before this, the same state reported
+                // `conflicts_validated=0` with HTTP 200 and cron exit 0.
+                //
+                // Deliberately NOT triggered by an empty candidate set: a
+                // corpus with nothing to validate is a legitimate zero, and
+                // that case is visible as `validation_pairs_sent = 0`.
+                if outcome.is_total_failure() {
+                    return Err(crate::error::Error::ValidationFailed {
+                        pairs_sent: outcome.pairs_sent,
+                        detail: outcome.detail(),
+                    });
+                }
+
+                let plans = outcome.plans;
+
                 // Step 2c: Apply auto-resolvable plans (sequential — single-writer).
-                let apply_result =
-                    apply_plans(store, &plans, Some(enh), &items_snapshot).await;
+                let apply_result = apply_plans(store, &plans, Some(enh), &items_snapshot).await;
                 report.plans_merged = apply_result.merged;
                 report.plans_archived = apply_result.archived;
                 report.plans_tagged = apply_result.tagged_conflict;

@@ -120,6 +120,30 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    /// The Layer 3 conflict validator was asked to judge at least one
+    /// candidate pair and returned **no verdict for any of them** — every
+    /// call failed, or every response was unparseable. (Register C22.)
+    ///
+    /// This is a hard failure, not "nothing to do": a successful LLM call
+    /// always yields a verdict, even when that verdict is
+    /// `is_real_conflict == false`, so zero verdicts from a non-empty
+    /// candidate set means the validator did not work. Before this variant
+    /// existed the same state was reported as `conflicts_validated = 0` with
+    /// HTTP 200 and cron exit 0 — indistinguishable from a clean night.
+    ///
+    /// Only compiled with the `llm` feature.
+    #[cfg(feature = "llm")]
+    #[error(
+        "llm validation produced zero verdicts for {pairs_sent} candidate pair(s) \
+         ({detail})"
+    )]
+    ValidationFailed {
+        /// Number of candidate pairs the validator was asked to judge.
+        pairs_sent: usize,
+        /// Per-class failure counts, e.g. `call_failures=12 unparseable=15`.
+        detail: String,
+    },
+
     /// The operation is not implemented by this
     /// [`crate::memory::MemoryService`] implementation. Used by the trait's
     /// default `store_stats` method: implementors without a local store

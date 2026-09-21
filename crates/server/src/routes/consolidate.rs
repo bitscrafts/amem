@@ -35,6 +35,13 @@ pub struct ConsolidationReportDto {
     pub conflicts_false_positive: usize,
     /// Conflicts for which an LLM resolution plan was produced.
     pub conflicts_validated: usize,
+    /// Candidate pairs submitted to the Layer 3 LLM validator this run
+    /// (register C22). Zero means nothing to validate — a quiet night.
+    pub validation_pairs_sent: usize,
+    /// Pairs whose LLM call failed outright (register C22).
+    pub validation_call_failures: usize,
+    /// Pairs whose LLM response was unparseable (registers C22/C31).
+    pub validation_unparseable: usize,
     /// Resolution plans from LLM validation.
     pub conflict_plans: Vec<agent_memory_core::ConflictResolutionPlan>,
     /// Total Ollama API calls made during this run.
@@ -71,6 +78,9 @@ impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
             conflicts_detected: report.conflicts_detected,
             conflicts_false_positive: report.conflicts_false_positive,
             conflicts_validated: report.conflicts_validated,
+            validation_pairs_sent: report.validation_pairs_sent,
+            validation_call_failures: report.validation_call_failures,
+            validation_unparseable: report.validation_unparseable,
             conflict_plans: report.conflict_plans,
             llm_calls_made: report.llm_calls_made,
             memories_archived: report.memories_archived,
