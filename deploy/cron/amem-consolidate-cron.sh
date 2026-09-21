@@ -136,6 +136,7 @@ live = report.get("live_items")
 fields = [
     ("rescored", report.get("memories_rescored")),
     ("typed", report.get("memories_typed")),
+    ("pinned_skipped", report.get("memories_pinned_skipped")),
     ("archived", report.get("memories_archived")),
     ("hard_deleted", report.get("memories_hard_deleted")),
     ("merged", report.get("duplicates_merged")),

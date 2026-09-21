@@ -83,42 +83,50 @@ pub fn temporal_decay_multiplier(timestamp: DateTime<Utc>, half_life_days: f64) 
 
 /// spec-03 part 2: the decay half-life in days for this item's kind.
 ///
-/// One global half-life meant a `type:rule` and a `type:activity` row decayed
-/// identically. This maps the item's `type:` tag to a ladder value; an absent
-/// or unrecognised kind falls back to `default_half_life`, so untagged items
-/// decay **exactly** as they did before (the ladder is opt-in by tagging).
+/// Maps the item's `type:` tag to a ladder value. `MemoryScope::Global` items
+/// get their value doubled: promotion to global scope was a deliberate act and
+/// should buy longevity.
 ///
-/// `MemoryScope::Global` items get their ladder value doubled: promotion to
-/// global scope was a deliberate act and should buy longevity.
+/// **Default is exact ONLY for topic-scoped untagged items.** An untagged item
+/// has no kind, so there is no meaningful kind multiplier; previously its
+/// half-life was the caller's default (29.5 d) regardless of scope. Doubling a
+/// *default* would silently re-time every untagged global item to 59 d, which
+/// contradicts "untagged items decay exactly as before" (opus re-review
+/// finding #4). The Global bonus therefore requires a KNOWN kind.
+///
+/// When an item carries several `type:` tags it takes the **longest**
+/// half-life. Layer 1/2 merges union and sort tags, so a merged item can carry
+/// two kinds, and `type:activity` sorts before everything else — taking the
+/// first would let a rule merged with an activity row inherit 14 days and be
+/// archived (opus re-review finding #2). Longest wins: a merged item is the
+/// union of its parts' value, and over-retaining is the safe direction.
 pub fn half_life_for(item: &crate::types::MemoryItem, default_half_life: f64) -> f64 {
     const PREFIX: &str = crate::types::TYPE_TAG_PREFIX;
-    let kind = item
-        .metadata
-        .tags
-        .iter()
-        .find(|t| t.starts_with(PREFIX))
-        .map(|t| t[PREFIX.len()..].to_string());
-    let h = match kind.as_deref() {
-        Some("rule") | Some("decision") | Some("architecture") | Some("spec") | Some("strategy") => {
-            365.0
+    let mut h: Option<f64> = None;
+    for tag in item.metadata.tags.iter().filter(|t| t.starts_with(PREFIX)) {
+        let v = match &tag[PREFIX.len()..] {
+            "rule" | "decision" | "architecture" | "spec" | "strategy" => 365.0,
+            "synthesis" | "summary" => 180.0,
+            "finding" | "insight" | "research" | "review" | "paper" | "doc" | "experiment" => 90.0,
+            "fix" | "incident" | "task" | "validation" | "benchmark" | "ops" | "op" => 45.0,
+            "activity" | "note" => 14.0,
+            _ => continue,
+        };
+        h = Some(match h {
+            Some(prev) => prev.max(v),
+            None => v,
+        });
+    }
+    match h {
+        Some(kind_half_life) => {
+            if matches!(item.metadata.scope, crate::types::MemoryScope::Global) {
+                kind_half_life * 2.0
+            } else {
+                kind_half_life
+            }
         }
-        Some("synthesis") | Some("summary") => 180.0,
-        Some("finding")
-        | Some("insight")
-        | Some("research")
-        | Some("review")
-        | Some("paper")
-        | Some("doc")
-        | Some("experiment") => 90.0,
-        Some("fix") | Some("incident") | Some("task") | Some("validation") | Some("benchmark")
-        | Some("ops") => 45.0,
-        Some("activity") | Some("note") => 14.0,
-        _ => default_half_life,
-    };
-    if matches!(item.metadata.scope, crate::types::MemoryScope::Global) {
-        h * 2.0
-    } else {
-        h
+        // No recognised kind: the caller's default, unchanged by scope.
+        None => default_half_life,
     }
 }
 
@@ -129,20 +137,19 @@ pub fn half_life_for(item: &crate::types::MemoryItem, default_half_life: f64) ->
 /// archived. The floor keeps recency meaningful without erasing: durable kinds
 /// (rules, decisions, architecture, specs, strategy) keep at least 30% of their
 /// score forever, everything else at least 10%.
+///
+/// When an item carries several kinds the **longest-lived** wins, matching
+/// `half_life_for` (opus re-review finding #2) — a rule merged with an
+/// activity row must not be demoted to the 10% floor.
 pub fn query_decay_floor(item: &crate::types::MemoryItem) -> f64 {
     const PREFIX: &str = crate::types::TYPE_TAG_PREFIX;
-    let is_rule = item
-        .metadata
-        .tags
-        .iter()
-        .find(|t| t.starts_with(PREFIX))
-        .map(|t| {
-            matches!(
+    let is_rule = item.metadata.tags.iter().any(|t| {
+        t.starts_with(PREFIX)
+            && matches!(
                 &t[PREFIX.len()..],
                 "rule" | "decision" | "architecture" | "spec" | "strategy"
             )
-        })
-        .unwrap_or(false);
+    });
     if is_rule {
         0.3
     } else {
@@ -301,6 +308,51 @@ mod tests {
         let decay = floor + (1.0 - floor) * temporal_decay_multiplier(it.metadata.timestamp, h);
         assert!(decay >= 0.3, "a rule's decay must not fall below 0.3; got {decay}");
         assert!(decay > 0.0, "a rule must never decay to nothing");
+    }
+
+    /// opus re-review #4: an UNTAGGED Global item must keep the caller's
+    /// default. Doubling a *default* would silently re-time every untagged
+    /// global item from 29.5d to 59d, contradicting the documented invariant.
+    #[test]
+    fn an_untagged_global_item_keeps_the_default() {
+        assert_eq!(
+            half_life_for(&item_with(&[], MemoryScope::Global), 29.5),
+            29.5,
+            "an untagged item has no kind, so Global must not double the default"
+        );
+        // A KNOWN kind still gets the Global bonus.
+        assert_eq!(
+            half_life_for(&item_with(&["type:rule"], MemoryScope::Global), 29.5),
+            730.0,
+            "a known kind in Global scope doubles"
+        );
+    }
+
+    /// opus re-review #2: with several `type:` tags the LONGEST half-life wins.
+    /// Layer 1/2 merges union and sort tags, and `type:activity` sorts first —
+    /// taking the first tag would let a rule merged with an activity row
+    /// inherit 14 days and be archived.
+    #[test]
+    fn the_longest_kind_wins_when_several_are_present() {
+        // Alphabetical order puts type:activity FIRST.
+        let mut tags = vec!["type:activity", "type:rule"];
+        tags.sort();
+        assert_eq!(tags[0], "type:activity", "precondition: activity sorts first");
+        assert_eq!(
+            half_life_for(&topic_scoped(&tags), 29.5),
+            365.0,
+            "the rule's 365d must win over the activity row's 14d"
+        );
+        assert_eq!(
+            query_decay_floor(&topic_scoped(&tags)),
+            0.3,
+            "and the rule floor must win too"
+        );
+        // Unknown kinds are ignored, not treated as the winner.
+        assert_eq!(
+            half_life_for(&topic_scoped(&["type:banana", "type:note"]), 29.5),
+            14.0
+        );
     }
 
     /// R5: the floor is lower for other kinds — this pair is what proves the

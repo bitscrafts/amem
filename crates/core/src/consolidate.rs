@@ -460,6 +460,20 @@ async fn apply_merge(
     // Build merged metadata from the canonical item.
     let mut metadata = canonical.metadata.clone();
     metadata.tags = merged.tags.clone();
+    // spec-03 (opus re-review #3): the model's `merged.tags` REPLACED the
+    // canonical item's tags, so a merge silently dropped `pinned` and every
+    // `type:` tag — reverting the survivor to the 29.5d default and losing its
+    // protection. Carry both across.
+    for t in canonical
+        .metadata
+        .tags
+        .iter()
+        .filter(|t| *t == "pinned" || t.starts_with(crate::types::TYPE_TAG_PREFIX))
+    {
+        if !metadata.tags.iter().any(|m| m == t) {
+            metadata.tags.push(t.clone());
+        }
+    }
     metadata.timestamp = Utc::now();
 
     // Construct and persist the merged item (overwrites canonical key in place).
@@ -700,6 +714,23 @@ fn run_lint_pass(corpus: &HashMap<String, MemoryItem>) -> Result<Vec<LintIssue>>
 /// Weight applied to the recurrence score when re-scoring importance:
 /// a machine-derived raise can never exceed `0.85 * score < 0.85`, so it
 /// can never outrank a human- or orchestrator-set high importance (R5).
+/// spec-03 follow-up (opus re-review #3): which of a duplicate pair survives a
+/// merge. `pinned` beats importance, because `pinned` otherwise only guarded the
+/// decay path — a pinned item with the lower importance was archived by a merge,
+/// silently defeating the protection.
+///
+/// With neither or both pinned, the higher-importance item wins (unchanged).
+pub fn merge_winner_is_a(a: &crate::types::MemoryItem, b: &crate::types::MemoryItem) -> bool {
+    let (pa, pb) = (
+        a.metadata.tags.iter().any(|t| t == "pinned"),
+        b.metadata.tags.iter().any(|t| t == "pinned"),
+    );
+    if pa != pb {
+        return pa;
+    }
+    a.metadata.importance >= b.metadata.importance
+}
+
 const RESCORE_SCORE_WEIGHT: f32 = 0.85;
 
 /// Recurrence score for an item observed alongside `others` other live
@@ -853,6 +884,11 @@ fn infer_type(key: &str, tags: &[String]) -> Option<String> {
         match w {
             "specs" => "spec".to_string(),
             "rules" => "rule".to_string(),
+            // `ops` is a word, not a plural: blind `trim_end_matches('s')`
+            // produced `op`, which the retention ladder does not recognise, so
+            // every typed amem/ops/... item silently fell to the default
+            // half-life (opus re-review finding #1).
+            "ops" => "ops".to_string(),
             other => other.trim_end_matches('s').to_string(),
         }
     };
@@ -1227,12 +1263,13 @@ pub async fn consolidate(
                             None => continue,
                         };
 
-                        let (winner, loser) =
-                            if item_a.metadata.importance >= item_b.metadata.importance {
-                                (item_a, item_b)
-                            } else {
-                                (item_b, item_a)
-                            };
+                        // spec-03 (opus re-review #3): a pinned item must never
+                        // LOSE a merge — `pinned` otherwise only guarded decay.
+                        let (winner, loser) = if merge_winner_is_a(&item_a, &item_b) {
+                            (item_a, item_b)
+                        } else {
+                            (item_b, item_a)
+                        };
                         let loser_key = loser.key.clone();
 
                         let mut merged_related = winner.metadata.related_topics.clone();
@@ -1748,9 +1785,16 @@ mod infer_type_tests {
     #[test]
     fn already_type_words_in_first_segment_with_depth() {
         // `ops/...` inside topic amem: first segment names the kind.
+        // `ops` must stay `ops` — the retention ladder keys on it, and a blind
+        // plural-strip produced `op`, which the ladder does not know, silently
+        // dropping every typed amem/ops/... item to the default half-life
+        // (opus re-review finding #1).
         assert_eq!(
             t("ops/llamacpp-laguna-pi-couple-live-2026-09-20", &[]),
-            Some("op".into())
+            Some("ops".into())
         );
+        // The real plurals still singularise.
+        assert_eq!(t("specs/01-thing", &[]), Some("spec".into()));
+        assert_eq!(t("rules/some-rule", &[]), Some("rule".into()));
     }
 }

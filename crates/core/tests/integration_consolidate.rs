@@ -7,10 +7,10 @@
 mod test_support;
 
 use agent_memory_core::config::{MemoryConfig, VectorBackendKind};
-use agent_memory_core::consolidate::ConsolidateOptions;
+use agent_memory_core::consolidate::{merge_winner_is_a, ConsolidateOptions};
 use agent_memory_core::embedder::MockEmbedder;
 use agent_memory_core::memory::AgentMemory;
-use agent_memory_core::types::{MemoryScope, Metadata};
+use agent_memory_core::types::{MemoryItem, MemoryScope, Metadata};
 use chrono::{Duration, Utc};
 
 /// Store an item with very low `importance` and an old `timestamp` (well
@@ -689,7 +689,7 @@ async fn pin_skip_counter_is_zero_without_candidates() {
     let meta = Metadata {
         topic: "test".to_string(),
         related_topics: vec![],
-        tags: vec!["pinned".to_string()],
+        tags: vec!["pinned".to_string(), "dupe".to_string()],
         scope: MemoryScope::Topic("test".to_string()),
         timestamp: Utc::now(),
         importance: 0.9_f32,
@@ -805,4 +805,69 @@ fn the_default_grace_stays_short() {
         14.0,
         "the default grace must stay 14.0; production opts in explicitly"
     );
+}
+
+// ---------------------------------------------------------------------------
+// spec-03 follow-up (opus re-review #3) — `pinned` must survive the MERGE
+// lanes, not just the decay lane. Without these, a pinned item with the lower
+// importance was archived by Layer 1/2 and its protection was silently lost.
+// ---------------------------------------------------------------------------
+
+/// spec-03 follow-up (opus re-review #3) — the MERGE lane's winner rule must
+/// respect `pinned`, because `pinned` otherwise only guarded the decay path: a
+/// pinned item with the lower importance was archived by a merge, silently
+/// defeating the protection.
+///
+/// This calls the REAL function the merge lane uses (`merge_winner_is_a`).
+/// It is not driven through `consolidate()` because a pinned item cannot be a
+/// duplicate partner in practice: its own `pinned` tag adds a concept, dropping
+/// the lexical Jaccard below the 0.95 default (measured 0.889).
+#[test]
+fn a_pinned_item_wins_a_merge_against_a_higher_importance_partner() {
+    let mk = |key: &str, tags: Vec<&str>, importance: f32| MemoryItem {
+        key: key.to_string(),
+        content: "content".to_string(),
+        metadata: Metadata {
+            topic: "t".to_string(),
+            related_topics: vec![],
+            tags: tags.into_iter().map(|t| t.to_string()).collect(),
+            scope: MemoryScope::Topic("t".to_string()),
+            timestamp: Utc::now(),
+            importance,
+        },
+    };
+
+    let pinned_low = mk("pinned-low", vec!["pinned"], 0.1);
+    let unpinned_high = mk("unpinned-high", vec![], 0.9);
+
+    // Precondition: importance alone would lose the pinned item.
+    assert!(
+        unpinned_high.metadata.importance > pinned_low.metadata.importance,
+        "precondition: the unpinned item must be the higher-importance one"
+    );
+    assert!(
+        merge_winner_is_a(&pinned_low, &unpinned_high),
+        "the pinned item must win the merge regardless of importance"
+    );
+    assert!(
+        !merge_winner_is_a(&unpinned_high, &pinned_low),
+        "and the unpinned item must not win against a pinned partner"
+    );
+
+    // Two unpinned items fall back to importance exactly as before.
+    let low = mk("low", vec![], 0.3);
+    let high = mk("high", vec![], 0.7);
+    assert!(
+        merge_winner_is_a(&high, &low),
+        "with neither pinned, the higher-importance item wins as before"
+    );
+    assert!(
+        !merge_winner_is_a(&low, &high),
+        "with neither pinned, the lower-importance item loses as before"
+    );
+
+    // Both pinned: falls back to importance (neither is privileged).
+    let both_a = mk("a", vec!["pinned"], 0.2);
+    let both_b = mk("b", vec!["pinned"], 0.8);
+    assert!(merge_winner_is_a(&both_b, &both_a), "both pinned -> importance decides");
 }

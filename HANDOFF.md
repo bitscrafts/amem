@@ -1,100 +1,113 @@
-# Handoff: agent-memory (`amem`) — deployed, observable, installable
+# Handoff: agent-memory (`amem`) — retention law landed; memory-quality roadmap underway
 
-**Date**: 2026-09-21
-**Status**: **GREEN** — consolidation intervention complete: every found defect
-is closed, deployed, and live-verified; the nightly cron now produces a fully
-self-explaining report.
-**Repo**: `/projects/amem` · latest `5ccc5f6`; tree clean.
+**Date**: 2026-09-22
+**Status**: **GREEN** — spec-02 and spec-03 (all 3 parts) implemented, verified,
+deployed. Production is on `0.1.0+acc9098`. The memory-design roadmap has its
+first three stages landed; five remain and are known-planned, not defects.
+**Repo**: `/projects/amem` · latest `acc9098`; tree clean.
 **Deployed**: lnx `10.10.10.217`, one native process `amem` on `:7420`,
-`amem 0.1.0+5ccc5f6` (clean, `git_dirty=false`).
+`amem 0.1.0+acc9098` (clean, `git_dirty=false`), ~1060 live items.
 
-Supersedes the handoff dated 2026-09-20 (which described repo state `2fc9a41`).
+Supersedes the handoff dated 2026-09-21 (repo state `5ccc5f6`).
 
-## What this intervention (2026-09-20/21) did — 7 commits, all deployed
+## What this session (2026-09-21/22) did
+
+### 1. spec-02 — the knowledge-loss regression and its edges
+
+An opus review of `e8c42d4` found that the truncation-recovery **fallback was
+silently destructive**: the merge schema emits `merged_content` first and it is
+the only required field, so a repaired *fragment* parsed as a valid
+`MergedContent`; `apply_merge` then overwrote a live item's content with cut-off
+text and replaced its tags with `[]`, dropping the `type:` tag. The re-review of
+my first fix found the same path survived one level deeper (a repaired *retry*
+was still accepted). Final contract: **recovery by retry only, never by salvage.**
 
 ```
-f296fe0  C22  a validator returning zero verdicts is now an ERROR (was silent HTTP 200)
-1a7bd92  C32  `think` sent at top level, not nested in options (was silently ignored)
-aa1f5aa  C33  OpenAI-compatible dialect → local llama.cpp (llamacpp-laguna) can serve consolidation
-a4d6d6c  C23  count every dropped plan; normalise the action token; trust code, not the model's auto_resolvable
-64a9956  C34  unit gains EnvironmentFile for the LLM key (C25's fix had never landed in the unit)
-5a859b4  S1/C36  write-path type inference + backfill (infer_types), cron default ON
-5ccc5f6  C36  expose memories_typed in the REST DTO
+3466eb1  fix(llm): close the truncated-merge knowledge-loss path; retry on length stops
 ```
 
-Config fix (host, not repo): `llm-config.json` `num_predict: 256 → 512`
-(C35 — the root cause of the 25-run `plans_merged` stop: JSON truncated
-mid-plan at 256 tokens). Backup kept: `llm-config.json.bak-20260921T040700Z`.
+- no fragment is returned from either attempt; a failed retry is `Ok(None)`
+- the retry also fires on `done_reason`/`finish_reason == "length"` (the
+  empty-body C31 shape a structural walk cannot detect)
+- the retry goes through `complete_with_budget` → inherits 429/5xx backoff, and
+  a transport failure is an `Err` (`call_failures`), not a misleading `unparseable`
+- hold keys are order-independent; `amem-hold` is excluded from the corpus
+- **a KEY-SET parity test caught a second, unknown drift**: `tombstone_rebuild_triggered`
+  was counted in core and never reached the REST DTO
+
+### 2. spec-03 — the retention law (opus memory-design stages 0–2)
+
+The design review's finding: decay is keyed on **age since last WRITE**, so a
+true fact that is never re-stated is archived at ~98 days (importance 0.5) while
+churn — anything constantly re-written — lives forever. The same multiplier also
+scaled query-time ranking, so a 180-day-old item ranked at ×0.0146 and was
+unretrievable long before archival.
+
+```
+a49d229  feat(consolidate): pinned items are spared from decay archival (part 1)
+b03a7fd  test(search): RED tests for the retention-law half-life ladder (part 2)
+c96b68f  feat(search): per-kind retention half-life + query-time decay floor (part 2)
+acc9098  fix(cron): keep archived items for 365 days instead of 14 (part 3)
+f0450ae  docs(specs): spec-03 in 3 parts + shared conventions
+```
+
+- **`pinned`** tag: never archived by decay; `memories_pinned_skipped` counts the
+  candidates spared (inside the decay-floor branch, so it counts only real ones)
+- **`half_life_for`** ladder: rule/decision/architecture/spec/strategy 365d,
+  synthesis/summary 180d, finding/insight/research/review/paper/doc/experiment
+  90d, fix/incident/task/validation/benchmark/ops 45d, activity/note 14d;
+  **absent/unknown `type:` falls back to the default**, so untagged items decay
+  exactly as before. `Global` scope doubles.
+- **`query_decay_floor`**: `floor + (1-floor)·0.5^(age/H)`, 0.3 durable / 0.1
+  otherwise — recency still wins ties, it just stops erasing
+- **`archive_grace_days 14 → 365`** in the cron body (host installed, rollback
+  kept, hash `e83fdebfc151e894` matched)
+
+**Honest scope on the grace change:** the hard-delete had **never fired** —
+`hard_deleted=0` in all five recorded runs and the newest item was 70 days old.
+It is insurance against a latent risk, not a fix for observed loss.
 
 ## Verified live (production, `:7420`)
 
 | probe | result |
 |---|---|
-| health `build_id` | `0.1.0+5ccc5f6`, `git_dirty=false` (trap: `install` swaps the file but the old process keeps its inode — always verify `health.build_id`, not `--version`) |
-| first post-deploy cron | `plans_merged 0→18` (vs the 256-token night), `unparseable 234→54` |
-| same store, 301 pairs, only num_predict changed | `validated 67→247`, `plans_merged 0→18`; 17 of 74 merge pairs verified absorbed read-only |
-| S1 backfill (hand-run) | `typed=6`, `lint_issues 751→327`; second pass types 0 (idempotent) |
-| cron script | `amem-consolidate-cron.sh` with `-m 1800` (runs measured 9–12 min), opts `{"rescore_importance":true,"infer_types":true}` |
+| health `build_id` | `0.1.0+acc9098`, `git_dirty=false` (always compare `health.build_id`, never `--version` — a swapped file keeps the old inode) |
+| post-deploy cron | `rescored=278 typed=25 archived=51 hard_deleted=0 plans_merged=51 plans_held=144 unparseable=7/242 call_failures=0 lint_issues=450` |
+| `unparseable` after the retry work | `7 of 242` (was 24–33 of 301 before) |
+| spec-03 tests | 10 added, each falsified by reverting its fix |
+| control-test proof | with the over-application bug planted (archive nothing), R1 **passes** and R2 **catches it** |
+| rollback copies | `amem.rollback-e8c42d4-20260922-003415`, `amem.rollback-a4d6d6c`, `amem.rollback-c2f759b`, cron `.rollback-pre-grace-20260922-001830` |
 
-Cron history during the intervention (oldest→newest): scheduled 02:05 UTC on
-the OLD binary (ambiguous, void as evidence) → HTTP 500/exit 2 (C34 found:
-no credential — fixed with `EnvironmentFile`) → 256-token run
-(`unparseable=234`, `plans_merged=0`) → 512 run (`plans_merged=18`) →
-a4d6d6c run (`plans_merged=39`) → S1 run (`typed=6`, `lint=327`).
+## Not built (known-planned, from the C39 memory-design roadmap)
 
-## Infrastructure added
+Stages 3–7: the `USAGE` read-side-counter table (`retrieved_count`,
+`last_retrieved_at`, `acted_on`), the measurement harness (ledger-mined recall@k
+with a shuffled-importance control and a no-loss probe), condense-before-evict
+with a `COLD` table, the synthesis/proposals pass, supersession records, and the
+dream pass. These are **not defects** — do not re-derive them as findings.
 
-- **llamacpp-laguna** podman quadlet on lnx (`:8082`, GGUF mounted read-only,
-  ~20 MiB Alpine image) — measured `~17s/call`, `4/4` valid JSON plans at
-  `response_format=json_object`; a full production pass ≈ 85–96 min
-  (extrapolated). Use for small stores / targeted re-validation / overnight /
-  when Ollama quota is exhausted. amem reaches it via
-  `llm-config.json` `{"api":"openai","base_url":"http://127.0.0.1:8082",...}`.
+Report: `docs/04-development/2026-09-21-opus-memory-design-review.txt`.
 
-## Items 1–3 closed (commit e8c42d4, live-verified 2026-09-21)
+## Next steps
 
-- **Retry-on-truncation (C35 durable fix)**: a response cut mid-object is
-  repaired (stack-based walk, string-literal aware) and retried once with a
-  doubled `num_predict`; the repaired fragment is salvaged if the retry fails.
-- **Cosine lane capped** at `MAX_CANDIDATES` (C37), overflow visible as
-  `conflict_candidates_overflow`.
-- **Withholds inbox (C38)**: refused plans persist to topic `amem-hold`
-  (tag `#conflict-hold`, pair-derived keys); 48 hold records live-proven;
-  review via `GET /v1/memory/amem-hold/catalog`.
+1. Re-analysis in flight: opus resumed on session `a3981d76` to verify the
+   spec-02/03 work against the deployed tree.
+2. Then build stage 3 (`USAGE` table) — it is the prerequisite the design names
+   for principled decay and for free evaluation labels.
+3. `graphify update .` after any code change (graph is local, gitignored).
 
-## What remains (next intervention — features, not defects)
+## Harness lessons this session (cost real time)
 
-Research doc Part 7 ranking, updated for what this intervention closed:
-
-1. **S4 read-side counters** (`retrieved_count`, `last_retrieved_at`,
-   `acted_on`) — importance that means *useful*, not *loud*.
-2. **R2 minimal eval**: mine `workspace/activity` ledger → recall@k
-   regression set (prerequisite for the generator work).
-3. Then S3/S5/S6 (generalisation pass, value-based forgetting, temporal
-   contradiction records) — each gated on 2.
-
-## Guardrails (unchanged, still enforced)
-
-- Workers never commit; orchestrator-only commits.
-- Never probe a MUTATING endpoint (`consolidate`, `insights`, `upsert`,
-  `delete`) against production — copy the store, bind a spare port, kill
-  the probe server afterwards (and RE-CHECK the port range; a 2026-09-21
-  cleanup initially missed two live probes).
-- redb is single-writer; read stores via a copy.
-- Never print or store the LLM key; `[REDACTED]` only.
-- Test with `--test-threads=1`; baselines: clippy ≤ 29, fmt `Diff in` ≤ 169.
-- Deploy = install new binary, RENAME the old one (`amem.rollback-<build>`),
-  restart, verify `health.build_id` has no `.dirty` suffix.
-
-## Memory keys (agent-memory)
-
-`amem/fix/c22-zero-verdicts-is-now-an-error-2026-09-21` ·
-`amem/fix/c32-think-was-nested-in-options-silently-ignored-2026-09-21` ·
-`amem/fix/c23-plan-apply-drop-points-and-allowlist-2026-09-21` ·
-`amem/ops/deploy-a4d6d6c-plus-c34-credential-and-c35-num_predict-truncation-2026-09-21` ·
-`amem/findings/laguna-for-amem-consolidation-measured-verdict-2026-09-21` ·
-`amem/findings/laguna-usefulness-measured-verdict-2026-09-21` ·
-`amem/ops/s1-type-inference-deployed-live-verified-2026-09-21`
-
-Rollback artefacts on lnx: `~/.local/bin/amem.rollback-{c2f759b,a4d6d6c,
-64a9956dirty,5a859b4dirty}` and `amem-consolidate-cron.sh.rollback*`.
+- **Never trust a weak model's exit code.** nemotron-3-nano:30b exited 0 three
+  times having made **zero edits** (it printed a JSON plan or a bare
+  `{"action":"read"}` as text instead of calling tools). Always assert
+  `git diff --stat` is non-empty and run the tests.
+- **It once deleted 117 lines** (plus 31 later) — commit tests BEFORE dispatching
+  so a file-nuke is recoverable, and verify any restore with
+  `git hash-object <file>` vs `git rev-parse HEAD:<file>` (a plain
+  `git checkout --` raced a live writer and silently restored a mid-write state).
+- **`pgrep -f "pi --provider"` self-matches the probe shell** — filter
+  `grep -v hermes-snap` or you will report a phantom RUNNING process.
+- **Token volume is not billed cost**, and a quota bar dropping is not evidence
+  about any model: the Ollama weekly reset is **Sunday 21:00 local**
+  (00:00 UTC Monday), the Anthropic one **Monday 07:00 local** (10:00 UTC).
