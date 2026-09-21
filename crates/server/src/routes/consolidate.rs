@@ -48,6 +48,7 @@ pub struct ConsolidationReportDto {
     pub llm_calls_made: usize,
     /// Items archived (soft-deleted) this run.
     pub memories_archived: usize,
+    pub memories_pinned_skipped: usize,
     /// Items hard-deleted from ARCHIVE this run.
     pub memories_hard_deleted: usize,
     /// Whether the quantization codebook was refit.
@@ -109,6 +110,7 @@ impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
             llm_calls_made: report.llm_calls_made,
             memories_archived: report.memories_archived,
             memories_hard_deleted: report.memories_hard_deleted,
+            memories_pinned_skipped: report.memories_pinned_skipped,
             quantizer_recalibrated: report.quantizer_recalibrated,
             tombstone_rebuild_triggered: report.tombstone_rebuild_triggered,
             plans_merged: report.plans_merged,

@@ -122,7 +122,7 @@ All commands are run from `/projects/amem`.
 - [ ] `cargo test --quiet --all-features a_pinned_item_is_not_archived 2>&1 | grep -qE "^test result: ok\. [1-9]"` — R1, non-vacuous
 - [ ] `cargo test --quiet --all-features an_unpinned_item_archives_exactly_as_before 2>&1 | grep -qE "^test result: ok\. [1-9]"` — R2 control, non-vacuous
 - [ ] `cargo test --quiet --all-features pin_matching_is_exact 2>&1 | grep -qE "^test result: ok\. [1-9]"` — R5, non-vacuous
-- [ ] `cargo test --quiet --all-features consolidate_report_wire 2>&1 | grep -qE "^test result: ok\. [1-9]"` — R4 parity still passes
+- [ ] `cargo test --quiet --all-features -p agent-memory-server --test consolidate_report_wire 2>&1 | grep -qE "^test result: ok\. [1-9]"` — R4 parity still passes. **The `-p` and `--test` are required**: without them the filter matches 0 tests (the binary is not selected) and the non-vacuity guard reports a false FAIL. Verified: this exact command exits 0 now.
 - [ ] `grep -q "memories_pinned_skipped" crates/core/src/consolidate.rs` — R3 core field
 - [ ] `grep -q "memories_pinned_skipped" crates/server/src/routes/consolidate.rs` — R4 wire field
 - [ ] `grep -q '"pinned"' crates/core/src/consolidate.rs` — R1 tag literal present

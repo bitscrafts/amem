@@ -560,3 +560,156 @@ async fn test_rescore_disabled_by_default() {
         after.metadata.importance
     );
 }
+
+// ---------------------------------------------------------------------------
+// spec-03 part 1 — protected items (`pinned`) and the skip counter.
+// ---------------------------------------------------------------------------
+
+/// Build a memory with one item whose decayed importance is far below
+/// `decay_floor` (importance 0.01, timestamp 300 days old → 0.01 × 0.5^(300/29.5)
+/// ≈ 0.0000095 < 0.05), and return the memory plus the key.
+async fn pinned_case(
+    name: &str,
+    tags: Vec<&str>,
+) -> (AgentMemory, String, ConsolidateOptions) {
+    let data_dir = test_support::tmp_workspace(name);
+    let config = MemoryConfig {
+        data_dir,
+        embedding_dim: 8,
+        calibration_sample_size: 4,
+        vector_backend: VectorBackendKind::Hnsw,
+    };
+    let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
+        .await
+        .unwrap();
+
+    let meta = Metadata {
+        topic: "test".to_string(),
+        related_topics: vec![],
+        tags: tags.into_iter().map(|t| t.to_string()).collect(),
+        scope: MemoryScope::Topic("test".to_string()),
+        timestamp: Utc::now() - Duration::days(300),
+        importance: 0.01_f32,
+    };
+    let key = "spec03-item".to_string();
+    memory
+        .store_insight(&key, "a stale item deep below the decay floor", meta)
+        .await
+        .unwrap();
+
+    let opts = ConsolidateOptions {
+        disable_llm: true,
+        ..Default::default()
+    };
+    (memory, key, opts)
+}
+
+/// R1 (spec-03 part 1): a `pinned` item is NOT archived, however low its
+/// decayed importance is, and the skip is counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pinned_item_is_not_archived() {
+    let (memory, key, opts) = pinned_case("spec03-pinned", vec!["pinned"]).await;
+
+    let report = memory.consolidate(opts).await.unwrap();
+
+    assert_eq!(
+        report.memories_archived, 0,
+        "a pinned item must never be archived by decay"
+    );
+    assert_eq!(
+        report.memories_pinned_skipped, 1,
+        "the spared archive candidate must be counted"
+    );
+    let still_there = memory.get_item(&key).await.unwrap();
+    assert!(
+        still_there.is_some(),
+        "the pinned item must still be retrievable after consolidation"
+    );
+}
+
+/// R2 (spec-03 part 1) — THE CONTROL. The same item WITHOUT the tag must
+/// archive exactly as before. This fails if the `pinned` check is written so
+/// that nothing is ever archived.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unpinned_item_archives_exactly_as_before() {
+    let (memory, key, opts) = pinned_case("spec03-unpinned", vec![]).await;
+
+    let report = memory.consolidate(opts).await.unwrap();
+
+    assert_eq!(
+        report.memories_archived, 1,
+        "an unpinned item below the floor must still be archived"
+    );
+    assert_eq!(
+        report.memories_pinned_skipped, 0,
+        "nothing was spared, so nothing may be counted"
+    );
+    let gone = memory.get_item(&key).await.unwrap();
+    assert!(
+        gone.is_none(),
+        "the unpinned item must be gone from the live store"
+    );
+}
+
+/// R5 (spec-03 part 1): the tag is matched EXACTLY. `type:pinned` and
+/// `"pinned "` (trailing space) are NOT the pin tag.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pin_matching_is_exact() {
+    let (memory, _key, opts) =
+        pinned_case("spec03-exact", vec!["type:pinned", "pinned "]).await;
+
+    let report = memory.consolidate(opts).await.unwrap();
+
+    assert_eq!(
+        report.memories_pinned_skipped, 0,
+        "`type:pinned` and `\"pinned \"` must NOT pin: only the exact tag does"
+    );
+    assert_eq!(
+        report.memories_archived, 1,
+        "an item whose tags only resemble the pin tag is archived as usual"
+    );
+}
+
+/// R3 (spec-03 part 1): the counter is zero when there was no archive
+/// candidate to spare — a pinned item nowhere near the floor is not an event.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pin_skip_counter_is_zero_without_candidates() {
+    let data_dir = test_support::tmp_workspace("spec03-nocand");
+    let config = MemoryConfig {
+        data_dir,
+        embedding_dim: 8,
+        calibration_sample_size: 4,
+        vector_backend: VectorBackendKind::Hnsw,
+    };
+    let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
+        .await
+        .unwrap();
+
+    // Fresh and important: nowhere near the archive floor.
+    let meta = Metadata {
+        topic: "test".to_string(),
+        related_topics: vec![],
+        tags: vec!["pinned".to_string()],
+        scope: MemoryScope::Topic("test".to_string()),
+        timestamp: Utc::now(),
+        importance: 0.9_f32,
+    };
+    memory
+        .store_insight("spec03-healthy", "fresh and important", meta)
+        .await
+        .unwrap();
+
+    let report = memory
+        .consolidate(ConsolidateOptions {
+            disable_llm: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        report.memories_pinned_skipped, 0,
+        "a pinned item that was never an archive candidate must not be counted"
+    );
+    assert_eq!(report.memories_archived, 0, "nothing should be archived");
+}

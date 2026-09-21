@@ -216,6 +216,10 @@ pub struct ConsolidationReport {
     /// decayed importance falling below `decay_floor`, or as a result of a
     /// merge).
     pub memories_archived: usize,
+    /// Number of items pinned (tagged with `pinned`) that were spared from
+    /// archival despite meeting the decay condition. Incremented once per
+    /// archive candidate skipped because it is pinned.
+    pub memories_pinned_skipped: usize,
     /// Number of items permanently removed from `ARCHIVE` this run (past
     /// `archive_grace_days`).
     pub memories_hard_deleted: usize,
@@ -1507,6 +1511,13 @@ pub async fn consolidate(
                 temporal_decay_multiplier(item.metadata.timestamp, opts.half_life_days);
             let decayed_importance = item.metadata.importance as f64 * decay_multiplier;
             if decayed_importance < opts.decay_floor {
+                // spec-03 part 1 R1/R3: a pinned item is spared archival. The
+                // counter increments HERE — only for an item that WOULD have
+                // been archived — not for every pinned item in the store.
+                if item.metadata.tags.iter().any(|t| t == "pinned") {
+                    report.memories_pinned_skipped += 1;
+                    continue;
+                }
                 tokio::task::block_in_place(|| store.archive_item(&item.key))?;
                 // Remove from vector index (best-effort; ignore errors for missing entries).
                 let _ = vector.remove(&item.key);
