@@ -47,7 +47,7 @@ set -uo pipefail
 
 STATE_DIR="${AMEM_STATE_DIR:-$HOME/.local/state/amem}"
 URL="${AMEM_URL:-http://127.0.0.1:7420}"
-OPTS="${AMEM_CONSOLIDATE_OPTS:-{\"rescore_importance\":true}}"
+OPTS="${AMEM_CONSOLIDATE_OPTS:-{\"rescore_importance\":true,\"infer_types\":true}}"
 KEEP="${AMEM_CONSOLIDATE_KEEP:-4}"
 
 LOG="$STATE_DIR/consolidation.log"
@@ -101,7 +101,10 @@ fi
 
 # ------------------------------------------------------------------- POST ---
 part="$(mktemp "$STATE_DIR/.consolidate.XXXXXX")" || exit 2
-http="$(curl -s -m 900 -o "$part" -w '%{http_code}' \
+# Headroom: with num_predict=512 the production pass measured ~9-12 min and
+# grows with the store; 900s had no margin left. 1800s bounds the wait while
+# still failing loudly (never hangs cron) if the service stalls.
+http="$(curl -s -m 1800 -o "$part" -w '%{http_code}' \
           -X POST "$URL/v1/memory/consolidate" \
           -H 'Content-Type: application/json' -d "$OPTS" 2>/dev/null || echo 000)"
 
@@ -132,6 +135,7 @@ out = sys.argv[2]
 live = report.get("live_items")
 fields = [
     ("rescored", report.get("memories_rescored")),
+    ("typed", report.get("memories_typed")),
     ("archived", report.get("memories_archived")),
     ("hard_deleted", report.get("memories_hard_deleted")),
     ("merged", report.get("duplicates_merged")),

@@ -209,6 +209,11 @@ pub struct ConsolidateMemoryInput {
     /// (default `false`).
     #[serde(default)]
     pub rescore_importance: Option<bool>,
+    /// Include the LLM-free type-inference backfill pass in this run
+    /// (default `false`): appends a conservatively inferred `type:*` tag
+    /// to untyped live items (research #2 S1).
+    #[serde(default)]
+    pub infer_types: Option<bool>,
     /// Optional per-request LLM configuration override. When provided,
     /// overrides any `llm-config.json` loaded at startup for this run only.
     /// Gated on the `llm` feature (part of this crate's default feature
@@ -324,6 +329,7 @@ impl ConsolidateMemoryInput {
                 .cosine_llm_threshold
                 .unwrap_or(d.cosine_llm_threshold),
             rescore_importance: self.rescore_importance.unwrap_or(d.rescore_importance),
+            infer_types: self.infer_types.unwrap_or(d.infer_types),
             #[cfg(feature = "llm")]
             llm_config: llm_config_override,
             #[cfg(feature = "llm")]

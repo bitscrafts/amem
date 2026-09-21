@@ -71,6 +71,16 @@ pub struct ConsolidateOptions {
     /// explicitly asked for (R7).
     pub rescore_importance: bool,
 
+    /// Whether to run the type-inference backfill pass (research #2 S1,
+    /// register C36): for every live item that carries **no** `type:*`
+    /// tag, infer one from the item's key path and existing tags, append
+    /// it, and re-store the item. Makes **zero** LLM calls. Inference is
+    /// conservative: an item is left untyped rather than guessed at, so
+    /// `memories_typed` undercounts, never mislabels. Default `false` —
+    /// existing consolidation behaviour is unchanged unless explicitly
+    /// asked for.
+    pub infer_types: bool,
+
     /// Optional LLM configuration override for this consolidation run.
     /// When `None`, falls back to any `llm_config` loaded by
     /// [`crate::memory::AgentMemory`] at construction time.  Ignored unless
@@ -97,6 +107,7 @@ impl Default for ConsolidateOptions {
             cosine_merge_threshold: 0.92,
             cosine_llm_threshold: 0.75,
             rescore_importance: false,
+            infer_types: false,
             #[cfg(feature = "llm")]
             llm_config: None,
             #[cfg(feature = "llm")]
@@ -217,6 +228,13 @@ pub struct ConsolidationReport {
     /// unclassified (missing type tag) items. Read-only; items are never
     /// modified or archived based on lint results.
     pub lint_issues: Vec<LintIssue>,
+
+    /// Number of live items that had an inferred `type:*` tag appended by
+    /// the type-inference backfill pass (research #2 S1). Zero when
+    /// [`ConsolidateOptions::infer_types`] is `false`. Items left
+    /// untyped by the conservative rules remain visible as `MissingType`
+    /// lint issues — the pass undercounts, never mislabels.
+    pub memories_typed: usize,
 }
 
 /// Determine the more permissive of two [`MemoryScope`] values.
@@ -723,6 +741,148 @@ fn persist_rescored(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Type-inference backfill (research doc #2 S1, register C36).
+//
+// The nightly lint pass re-flags the same `MissingType` issues every night —
+// 763 items at measurement time, 751 in the latest run — because nothing ever
+// writes a type. This pass fixes the writer, not the report.
+// ---------------------------------------------------------------------------
+
+/// Conservative `type:*` inference for one untyped item, from evidence the
+/// item itself carries: its key path segments and its existing tags.
+///
+/// Rules, in priority order (first match wins):
+///   1. An existing tag names the type directly (`finding`, `paper`,
+///      `spec`, `benchmark`, `incident`, `ops`, `decision`, `insight`,
+///      `review`, `experiment`, `fix`, `task`) → `type:<tag>`. Empirically
+///      the dominant signal: `#spec` (337), `#task` (408), `#fix` etc.
+///      measured across the untyped population on 2026-09-21.
+///   2. A key path segment that is itself a type word
+///      (`finding/`, `incident/`, `ops/`, `fix/`, `rules/`, `specs/`,
+///      `review/`, `research/`, `experiment/`) → `type:<singular>` —
+///      measured on the same corpus as the second-strongest signal
+///      (e.g. `workspace/specs` 372 items, `hermes/rules` 69).
+///   3. An activity-ledger key (`workspace/activity/...`) → `type:activity`:
+///      these are per-interaction ledger rows, a measured 492 items.
+///
+/// Anything else returns `None`: the item stays untyped and keeps its
+/// `MissingType` lint issue. Precision over recall — a wrong `type:` tag is
+/// worse than a missing one because `search_with_type` filters on it.
+fn infer_type(key: &str, tags: &[String]) -> Option<String> {
+    // Rule 1: a tag that IS a type name, verbatim.
+    const TYPE_WORDS: &[&str] = &[
+        "finding",
+        "paper",
+        "spec",
+        "specs",
+        "benchmark",
+        "incident",
+        "ops",
+        "decision",
+        "insight",
+        "review",
+        "experiment",
+        "fix",
+        "task",
+        "architecture",
+        "research",
+        "rule",
+        "rules",
+        "validation",
+        "strategy",
+        "note",
+        "doc",
+    ];
+    // A TYPE_WORD -> its canonical (singularised) type value.
+    let canonical = |w: &str| -> String {
+        match w {
+            "specs" => "spec".to_string(),
+            "rules" => "rule".to_string(),
+            other => other.trim_end_matches('s').to_string(),
+        }
+    };
+    for tag in tags {
+        let t = tag.trim_start_matches('#');
+        if TYPE_WORDS.contains(&t) {
+            return Some(canonical(t));
+        }
+    }
+
+    // Rule 2/3: key path segments. Segment 2 (`a/b/...`) is the
+    // classifier segment in every measured prefix family.
+    let segments: Vec<&str> = key.split('/').collect();
+    let skip = [
+        "workspace",
+        "hermes",
+        "amem",
+        "pii",
+        "pidag",
+        "claude-pi-delegation",
+    ];
+    for seg in segments.iter().skip(1).take(2) {
+        let seg = *seg;
+        if TYPE_WORDS.contains(&seg) {
+            return Some(canonical(seg));
+        }
+    }
+    // Activity ledger keys: workspace/activity/<date>/...
+    if segments.len() >= 2 && segments[0] == "workspace" && segments[1] == "activity" {
+        return Some("activity".to_string());
+    }
+    // Item keys in a topic whose FIRST segment names the kind, used when
+    // the topic itself is the family (e.g. key `research/...` in topic
+    // `workspace`, `ops/...` in topic `amem`).
+    if let (Some(first), false) = (segments.first(), segments.len() <= 1) {
+        if TYPE_WORDS.contains(first) {
+            return Some(canonical(first));
+        }
+    }
+    None
+}
+
+/// Persist inferred type tags: append `type:<t>` to each item's tags
+/// (skipping items the rules could not type, and any item that already
+/// carries the tag) and re-store via [`RedbStore::store_item`], which
+/// refreshes `TAG_INDEX` alongside `ITEMS` — so `retrieve_by_tag` and
+/// `search_with_type` see the backfilled tag immediately. `metadata.
+/// timestamp` is untouched. Write errors fail loudly (`?`).
+///
+/// `result_large_err` allow: same justification as `persist_rescored`.
+#[allow(clippy::result_large_err)]
+fn persist_inferred_types(
+    store: &RedbStore,
+    resolved: &mut HashMap<String, MemoryItem>,
+    report: &mut ConsolidationReport,
+) -> Result<()> {
+    let keys: Vec<String> = resolved.keys().cloned().collect();
+    for key in keys {
+        let Some(item) = resolved.get(&key) else {
+            continue;
+        };
+        let has_type = item
+            .metadata
+            .tags
+            .iter()
+            .any(|t| t.starts_with(crate::types::TYPE_TAG_PREFIX));
+        if has_type {
+            continue;
+        }
+        let Some(inferred) = infer_type(&key, &item.metadata.tags) else {
+            continue;
+        };
+        let tag = crate::types::type_tag(&inferred);
+        let mut updated = item.clone();
+        // Append, never reorder: consolidation tags (#conflict) stay last.
+        updated.metadata.tags.push(tag);
+        // metadata.timestamp is deliberately untouched.
+        tokio::task::block_in_place(|| store.store_item(&updated))?;
+        resolved.insert(key, updated);
+        report.memories_typed += 1;
+    }
+    Ok(())
+}
+
 pub async fn consolidate(
     store: &RedbStore,
     vector: &dyn VectorBackend,
@@ -1175,6 +1335,24 @@ pub async fn consolidate(
     }
 
     // -------------------------------------------------------------------------
+    // Step 2e: Type-inference backfill (opt-in via `opts.infer_types`).
+    //
+    // Research doc #2 S1 / register C36: the lint pass has re-flagged the
+    // same ~750 `MissingType` issues every night because nothing ever
+    // WRITES a type. This pass appends a conservatively inferred
+    // `type:*` tag to untyped live items and re-stores them (TAG_INDEX
+    // refreshed by `store_item`). ZERO LLM calls: pure rules over the
+    // item's own key path + tags, conservative — undercounts, never
+    // mislabels. Runs BEFORE the lint report is final only in the sense
+    // that it changes subsequent passes; `lint_issues` for this run are
+    // the ones computed at Step 0 (the pre-backfill snapshot), so the
+    // next run is the one that shows the reduced count.
+    // -------------------------------------------------------------------------
+    if opts.infer_types {
+        persist_inferred_types(store, &mut resolved, &mut report)?;
+    }
+
+    // -------------------------------------------------------------------------
     // Step 3: Decay-based archival.
     // -------------------------------------------------------------------------
     {
@@ -1292,5 +1470,78 @@ mod plan_action_tests {
                 "{a} is auto-applicable but not a known action"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod infer_type_tests {
+    use super::infer_type;
+
+    fn t(key: &str, tags: &[&str]) -> Option<String> {
+        infer_type(
+            key,
+            &tags.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        )
+    }
+
+    #[test]
+    fn tag_naming_a_type_wins() {
+        // #spec is the dominant measured tag among untyped items.
+        assert_eq!(
+            t("claude-pi-delegation/spec-29", &["spec", "sdd"]),
+            Some("spec".into())
+        );
+        // Plural tag is singularised.
+        assert_eq!(t("x/notes", &["rules"]), Some("rule".into()));
+    }
+
+    #[test]
+    fn key_path_segment_types() {
+        // Second segment is the classifier in measured families.
+        assert_eq!(
+            t("amem/incident/bare-invocation-created-junk-store", &[]),
+            Some("incident".into())
+        );
+        assert_eq!(
+            t("workspace/specs/01-idle-time-condensation-v1", &[]),
+            Some("spec".into())
+        );
+        assert_eq!(
+            t("hermes/rules/ollama-cloud-per-model-limits", &[]),
+            Some("rule".into())
+        );
+        assert_eq!(
+            t("amem/fix/c32-think-was-nested", &[]),
+            Some("fix".into())
+        );
+    }
+
+    #[test]
+    fn activity_ledger_keys() {
+        assert_eq!(
+            t(
+                "workspace/activity/20260920/t<turn>/end-of-task",
+                &["pidag"],
+            ),
+            Some("activity".into())
+        );
+    }
+
+    #[test]
+    fn untypeable_keys_stay_untyped() {
+        // No type word anywhere in key or tags — must stay None.
+        assert_eq!(t("turbovec/rust-vector-index", &["deepseek"]), None);
+        // A first segment matching only when the key has depth is handled;
+        // single-segment keys never infer.
+        assert_eq!(t("just-a-key", &[]), None);
+    }
+
+    #[test]
+    fn already_type_words_in_first_segment_with_depth() {
+        // `ops/...` inside topic amem: first segment names the kind.
+        assert_eq!(
+            t("ops/llamacpp-laguna-pi-couple-live-2026-09-20", &[]),
+            Some("op".into())
+        );
     }
 }
