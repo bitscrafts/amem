@@ -713,3 +713,96 @@ async fn pin_skip_counter_is_zero_without_candidates() {
     );
     assert_eq!(report.memories_archived, 0, "nothing should be archived");
 }
+
+// ---------------------------------------------------------------------------
+// spec-03 part 3 — the archive grace period is honoured.
+// ---------------------------------------------------------------------------
+
+/// Build a memory holding one item that will be archived by decay, store it,
+/// and return the memory so the caller can run consolidations against it.
+///
+/// `archive_item` stamps `archived_at: Utc::now()` with no injection path, so
+/// the two-run shape below is how a grace expiry is exercised without a
+/// production test hook: run 1 archives the item; run 2's cutoff is then
+/// compared against an `archived_at` that is strictly in the past.
+async fn memory_with_one_archivable(name: &str) -> AgentMemory {
+    let data_dir = test_support::tmp_workspace(name);
+    let config = MemoryConfig {
+        data_dir,
+        embedding_dim: 8,
+        calibration_sample_size: 4,
+        vector_backend: VectorBackendKind::Hnsw,
+    };
+    let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
+        .await
+        .unwrap();
+
+    let meta = Metadata {
+        topic: "test".to_string(),
+        related_topics: vec![],
+        tags: vec![],
+        scope: MemoryScope::Topic("test".to_string()),
+        timestamp: Utc::now() - Duration::days(300),
+        importance: 0.01_f32,
+    };
+    memory
+        .store_insight("grace-item", "stale content", meta)
+        .await
+        .unwrap();
+    memory
+}
+
+/// R4 (spec-03 part 3) — THE ACCEPTANCE TEST, both branches.
+///
+/// A long grace must spare the archived item; the short default must let it go.
+/// Testing only the "spared" side would pass if Step 4 were deleted outright.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archive_grace_days_is_honoured() {
+    // Branch 1: the production grace of 365 days spares a just-archived item.
+    let memory = memory_with_one_archivable("spec03-grace-long").await;
+    let first = memory
+        .consolidate(ConsolidateOptions {
+            disable_llm: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(first.memories_archived, 1, "run 1 must archive the stale item");
+
+    let long_grace = memory
+        .consolidate(ConsolidateOptions {
+            disable_llm: true,
+            archive_grace_days: 365.0,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        long_grace.memories_hard_deleted, 0,
+        "with a 365-day grace nothing may be hard-deleted"
+    );
+
+    // Branch 2: a zero grace lets the same item go — proving Step 4 runs.
+    let gone = memory
+        .consolidate(ConsolidateOptions {
+            disable_llm: true,
+            archive_grace_days: 0.0,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        gone.memories_hard_deleted, 1,
+        "with a zero grace the archived item must be hard-deleted"
+    );
+}
+
+/// R3 (spec-03 part 3): the code default stays short — do NOT raise it here.
+#[test]
+fn the_default_grace_stays_short() {
+    assert_eq!(
+        ConsolidateOptions::default().archive_grace_days,
+        14.0,
+        "the default grace must stay 14.0; production opts in explicitly"
+    );
+}

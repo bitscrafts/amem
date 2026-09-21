@@ -47,7 +47,7 @@ set -uo pipefail
 
 STATE_DIR="${AMEM_STATE_DIR:-$HOME/.local/state/amem}"
 URL="${AMEM_URL:-http://127.0.0.1:7420}"
-OPTS="${AMEM_CONSOLIDATE_OPTS:-{\"rescore_importance\":true,\"infer_types\":true}}"
+OPTS="${AMEM_CONSOLIDATE_OPTS:-{\"rescore_importance\":true,\"infer_types\":true,\"archive_grace_days\":365}}"
 KEEP="${AMEM_CONSOLIDATE_KEEP:-4}"
 
 LOG="$STATE_DIR/consolidation.log"
