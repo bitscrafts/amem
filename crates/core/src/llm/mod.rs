@@ -173,6 +173,46 @@ impl OllamaClient {
         Ok(Self { config, client })
     }
 
+    /// Build the request body for Ollama's `/api/generate`.
+    ///
+    /// Extracted so the wire shape is testable without a network call —
+    /// this bug was invisible precisely because nothing asserted on the
+    /// request the client actually sends.
+    ///
+    /// **`num_predict` belongs INSIDE `options` (a model option), but `think`
+    /// is a TOP-LEVEL request field.** Passing `think` nested inside `options`
+    /// is silently ignored: the server neither rejects nor honours it, so a
+    /// caller asking for `think: false` got chain-of-thought anyway. Measured
+    /// on `nemotron-3-nano:30b-cloud` (register C32), prompt "Reply with
+    /// exactly: OK":
+    ///
+    /// ```text
+    ///   think nested in options : eval=220 tokens, thinking=969 chars, response="OK"
+    ///   think at top level      : eval=2   tokens, thinking=0   chars, response="OK"
+    /// ```
+    ///
+    /// The reasoning trace consumed the whole `num_predict` budget, so a real
+    /// (much longer) conflict prompt came back truncated mid-JSON — which the
+    /// validator could only report as an unparseable verdict, and which the
+    /// C22 fix then surfaced as `validation_unparseable`.
+    ///
+    /// `think` is omitted entirely when `None`, so the server default applies
+    /// (an explicit JSON `null` is not the same as an absent key).
+    fn request_body(&self, system: &str, user: &str) -> serde_json::Value {
+        let mut body = serde_json::json!({
+            "model":   self.config.model,
+            "system":  system,
+            "prompt":  user,
+            "stream":  false,
+            "format":  "json",
+            "options": { "num_predict": self.config.num_predict },
+        });
+        if let Some(think) = self.config.think {
+            body["think"] = serde_json::Value::Bool(think);
+        }
+        body
+    }
+
     /// Send `system` + `user` to Ollama's `/api/generate` endpoint and
     /// return the response text.
     ///
@@ -181,24 +221,7 @@ impl OllamaClient {
     /// occurs.
     pub async fn complete(&self, system: &str, user: &str) -> crate::error::Result<String> {
         let url = format!("{}/api/generate", self.config.base_url.trim_end_matches('/'));
-
-        // Build options block — always include num_predict; conditionally include
-        // "think" so thinking models (GLM-5.2, Qwen3) skip chain-of-thought and
-        // emit the JSON response directly without consuming all num_predict tokens
-        // on reasoning traces.
-        let mut options = serde_json::json!({ "num_predict": self.config.num_predict });
-        if let Some(think) = self.config.think {
-            options["think"] = serde_json::Value::Bool(think);
-        }
-
-        let body = serde_json::json!({
-            "model":   self.config.model,
-            "system":  system,
-            "prompt":  user,
-            "stream":  false,
-            "format":  "json",
-            "options": options
-        });
+        let body = self.request_body(system, user);
 
         let mut last_err: Option<String> = None;
         for attempt in 0..=self.config.max_retries {
@@ -363,5 +386,57 @@ mod tests {
         let none = cfg_with(None);
         assert!(none.redacted_summary().contains("<none>"));
         assert!(!none.has_api_key());
+    }
+
+    /// Register C32: `think` is a TOP-LEVEL field of Ollama's `/api/generate`
+    /// request, NOT a member of `options`. Nested inside `options` it is
+    /// silently ignored, so `think: false` bought nothing and the model spent
+    /// its whole `num_predict` budget on a reasoning trace — truncating the
+    /// JSON response that the conflict validator needs to parse.
+    ///
+    /// This assertion is on the request the client actually BUILDS. The bug
+    /// survived because nothing looked at the wire shape: the pre-existing
+    /// tests covered URL/key handling and the response path, and the failure
+    /// only appeared as an unparseable verdict downstream.
+    #[test]
+    fn think_is_a_top_level_field_not_a_model_option() {
+        let mut c = cfg_with(None);
+        c.think = Some(false);
+        c.num_predict = 256;
+        let body = OllamaClient::new(c)
+            .expect("client")
+            .request_body("sys", "usr");
+
+        assert_eq!(
+            body.get("think").and_then(|v| v.as_bool()),
+            Some(false),
+            "think must be a top-level field, got: {body}"
+        );
+        assert!(
+            body.get("options").and_then(|o| o.get("think")).is_none(),
+            "think must NOT be nested inside options — it is ignored there: {body}"
+        );
+        assert_eq!(
+            body.get("options")
+                .and_then(|o| o.get("num_predict"))
+                .and_then(|v| v.as_u64()),
+            Some(256),
+            "num_predict DOES belong inside options: {body}"
+        );
+    }
+
+    /// When `think` is `None` the key must be absent entirely, so the server
+    /// default applies. An explicit JSON `null` is not the same request.
+    #[test]
+    fn absent_think_is_omitted_from_the_request() {
+        let mut c = cfg_with(None);
+        c.think = None; // `cfg_with` defaults to Some(false); unset is the case here.
+        let body = OllamaClient::new(c)
+            .expect("client")
+            .request_body("sys", "usr");
+        assert!(
+            !body.as_object().expect("object").contains_key("think"),
+            "an unset think must be omitted, not sent as null: {body}"
+        );
     }
 }
