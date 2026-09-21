@@ -77,6 +77,10 @@ pub struct ConsolidationReportDto {
     /// Items whose importance was raised by the re-scoring pass (zero
     /// unless `rescore_importance` was requested).
     pub memories_rescored: usize,
+    /// Items that had an inferred `type:*` tag appended by the
+    /// type-inference backfill pass (zero unless `infer_types` was
+    /// requested; research #2 S1 / register C36).
+    pub memories_typed: usize,
 }
 
 impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
@@ -105,6 +109,7 @@ impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
             conflict_candidates_evaluated: report.conflict_candidates_evaluated,
             conflict_candidates_capped: report.conflict_candidates_capped,
             memories_rescored: report.memories_rescored,
+            memories_typed: report.memories_typed,
         }
     }
 }
