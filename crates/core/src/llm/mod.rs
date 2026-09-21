@@ -361,6 +361,150 @@ impl OllamaClient {
         ))
     }
 
+    /// Repair a JSON object truncated mid-plan (register C35: the model hit
+    /// `done_reason=length` and the body was cut off mid-object — verified to
+    /// happen inside `resolution_options` and mid-explanation).
+    ///
+    /// Walks the text tracking brace/bracket depth while skipping string
+    /// literals (so braces inside `\"...\"` do not confuse the counter), then
+    /// closes every open container in reverse order. Returns `None` when the
+    /// text contains no `{` at all or the repair produces unparseable text.
+    /// Recovery is genuine, not cosmetic: the model emitted a complete
+    /// `explanation` and most fields before the cut; only the tail is damaged.
+    fn repair_truncated_object(text: &str) -> Option<String> {
+        // Fast rejection: nothing that looks like JSON.
+        let start = text.find('{')?;
+        // Stack-based structure walk: every open `{`/`[` is pushed, every
+        // legal close pops. Braces inside string literals are skipped, so
+        // prose like "a } b" cannot confuse the shape.
+        let mut stack: Vec<char> = Vec::new();
+        let mut in_string = false;
+        let mut escaped = false;
+        let mut last_quote: Option<usize> = None;
+        for (i, ch) in text.char_indices().skip_while(|(i, _)| *i < start) {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' => {
+                    in_string = true;
+                    last_quote = Some(i);
+                }
+                '{' | '[' => stack.push(ch),
+                '}' | ']' => {
+                    stack.pop();
+                }
+                _ => {}
+            }
+        }
+        // Only repair when the structure was left UNCLOSED: the model was
+        // cut mid-object. An empty stack means the object is complete and
+        // the normal extraction path handles it.
+        if stack.is_empty() {
+            return None;
+        }
+        let close = || -> String {
+            stack
+                .iter()
+                .rev()
+                .map(|o| if *o == '{' { '}' } else { ']' })
+                .collect()
+        };
+        // Salvage: if the text ends inside a string literal (odd unterminated
+        // final quote), the incomplete string's opener is `last_quote`.
+        let mut repaired = String::new();
+        if in_string {
+            let q = last_quote.expect("in_string implies an opening quote");
+            let opener_is_last = q + 1 >= text.len();
+            if !opener_is_last {
+                // Content follows the opener: the string VALUE was cut
+                // mid-way. Preserve the partial content by closing the quote
+                // at the end of the text — the salvaged fields keep their
+                // emitted text; only the cut value's tail is missing.
+                let mut t = text.to_string();
+                t.push('"');
+                let (st2, _) = walk_shape(&t);
+                repaired.push_str(&t);
+                for open in st2.iter().rev() {
+                    repaired.push(match *open {
+                        '{' => '}',
+                        _ => ']',
+                    });
+                }
+                return Some(repaired);
+            }
+            let head = &text[start..q];
+            if head.trim_end().ends_with(':') {
+                // empty string value right after the colon
+                repaired.push_str(head);
+                repaired.push_str("\"\"");
+                repaired.push_str(&close());
+                return Some(repaired);
+            }
+            // It was a KEY: cut back before the key, then strip a trailing
+            // separator so the JSON stays valid.
+            let p = head.rfind([':', ',']).unwrap_or(0);
+            let trimmed = head[..p].trim_end_matches([',', ':']);
+            repaired.push_str(trimmed);
+            repaired.push_str(&close());
+            Some(repaired)
+        } else {
+            // Not in a string: find the last STRUCTURAL char outside string
+            // literals (a raw rfind would match braces inside prose), then
+            // strip a trailing comma before closing. When none exists, the
+            // whole tail is the salvage head.
+            let mut cut = start; // "nothing found" → whole tail
+            {
+                let mut s = false;
+                let mut esc = false;
+                for (i, ch) in text.char_indices().skip_while(|(i, _)| *i < start) {
+                    if s {
+                        if esc {
+                            esc = false;
+                        } else if ch == '\\' {
+                            esc = true;
+                        } else if ch == '"' {
+                            s = false;
+                        }
+                        continue;
+                    }
+                    match ch {
+                        '"' => s = true,
+                        ',' | '}' | ']' => {
+                            cut = i + 1; // keep the latest match (last structural)
+                        }
+                        _ => {}
+                    }
+                }
+                if cut <= start {
+                    cut = text.len(); // ended cleanly inside an unclosed outer
+                }
+            }
+            let head = text[start..cut].trim_end();
+            if head.trim_end().ends_with(':') {
+                // dangling `"key": ` with the value cut off before it began
+                let p = head.rfind([':', ',']).unwrap_or(0);
+                let d = &head[..p];
+                repaired.push_str(d.trim_end_matches([',', ':']));
+            } else {
+                repaired.push_str(head);
+            }
+            // A trailing comma right before our new closers is illegal.
+            while repaired.trim_end().ends_with(',') {
+                repaired.pop();
+            }
+            repaired.push_str(&close());
+            Some(repaired)
+        }
+    }
+
     /// Like [`complete`][Self::complete] but parses the response text as JSON.
     ///
     /// Uses a two-attempt extraction strategy to handle models that wrap the
@@ -378,6 +522,58 @@ impl OllamaClient {
         user: &str,
     ) -> crate::error::Result<Option<serde_json::Value>> {
         let text = self.complete(system, user).await?;
+        if let Some(v) = extract_json_object(&text) {
+            return Ok(Some(v));
+        }
+        // Register C35/C37: the model hit `done_reason="length"` and the JSON
+        // was cut mid-object. The text before the cut is well-formed; repair
+        // the trailing structure and retry ONCE with a doubled token budget so
+        // the model can finish. Bounded: one retry, never a loop.
+        let repairable = Self::repair_truncated_object(&text)
+            .filter(|r| extract_json_object(r).is_some());
+        if let Some(repaired) = repairable {
+                let doubled = self.config.num_predict.saturating_mul(2);
+                tracing::info!(
+                    model = %self.config.model,
+                    num_predict = self.config.num_predict,
+                    doubled = doubled,
+                    "LLM response truncated mid-JSON (register C35/C37); repairing + retrying with doubled num_predict"
+                );
+                let mut retry_body = self.request_body(system, user);
+                match self.config.api {
+                    LlmApi::Ollama => {
+                        retry_body["options"]["num_predict"] = serde_json::json!(doubled);
+                    }
+                    LlmApi::Openai => {
+                        retry_body["max_tokens"] = serde_json::json!(doubled);
+                    }
+                }
+                let url = format!(
+                    "{}{}",
+                    self.config.base_url.trim_end_matches('/'),
+                    self.endpoint_path()
+                );
+                let mut req = self.client.post(&url).json(&retry_body);
+                if let Some(key) = &self.config.api_key {
+                    req = req.bearer_auth(key);
+                }
+                let sent = req.send().await;
+                let ok_resp = sent.ok().filter(|r| r.status().is_success());
+                if let Some(resp) = ok_resp {
+                    if let Ok(json) = resp.json::<serde_json::Value>().await {
+                        let retry_text = Self::extract_text(&json);
+                        if let Some(v) = extract_json_object(&retry_text) {
+                            return Ok(Some(v));
+                        }
+                    }
+                }
+            // The retry failed to produce a full object — fall back to the
+            // repaired fragment so the caller can still salvage the fields
+            // the model emitted before the cut.
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&repaired) {
+                return Ok(Some(v));
+            }
+        }
         Ok(extract_json_object(&text))
     }
 }
@@ -395,11 +591,39 @@ fn extract_json_object(text: &str) -> Option<serde_json::Value> {
     }
     // Slow path: find the outermost brace pair.
     let start = text.find('{')?;
-    let end   = text.rfind('}')?;
+    let end = text.rfind('}')?;
     if end <= start {
         return None;
     }
     serde_json::from_str::<serde_json::Value>(&text[start..=end]).ok()
+}
+
+/// Re-walk JSON structure for `repair_truncated_object`'s retry path.
+fn walk_shape(text: &str) -> (Vec<char>, bool) {
+    let mut stack: Vec<char> = Vec::new();
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in text.chars() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' | '[' => stack.push(ch),
+            '}' | ']' => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    (stack, in_string)
 }
 
 #[cfg(test)]
@@ -632,10 +856,9 @@ mod tests {
     /// exactly as before — the dialect defaults to Ollama.
     #[test]
     fn missing_api_field_defaults_to_ollama() {
-        let c: LlmConfig = serde_json::from_str(
-            r#"{"base_url":"http://localhost:11434","model":"llama3"}"#,
-        )
-        .expect("a pre-existing config must still parse");
+        let c: LlmConfig =
+            serde_json::from_str(r#"{"base_url":"http://localhost:11434","model":"llama3"}"#)
+                .expect("a pre-existing config must still parse");
         assert_eq!(c.api, LlmApi::Ollama, "absent api must mean ollama");
     }
 
@@ -652,6 +875,59 @@ mod tests {
             out.get("api").and_then(|v| v.as_str()),
             Some("openai"),
             "the dialect must round-trip as a readable string: {out}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod truncation_tests {
+    use super::*;
+
+    #[test]
+    fn repair_closes_an_object_cut_inside_resolution_options() {
+        // The exact C35 failure shape: the body was cut inside
+        // resolution_options mid-explanation.
+        let cut = r#"{"is_real_conflict": true, "conflict_type": "temporal",
+            "confidence": 0.9, "explanation": "the scheduler claim changed",
+            "resolution_options": [{"action": "merge", "reasoning": "same concept, comp"#;
+        let repaired = super::extract_json_object(cut).map(|v| v.to_string());
+        assert!(
+            repaired.is_none(),
+            "raw extraction must fail first (that is the premise)"
+        );
+        // repair_truncated_object is an associated fn on OllamaClient; call
+        // it through a zero-config path via a tiny shim:
+        // Directly exercise the repair logic:
+        let repaired = OllamaClient::repair_truncated_object(cut).expect("repairable");
+        let obj: serde_json::Value = serde_json::from_str(&repaired).expect("repaired must parse");
+        assert_eq!(
+            obj.get("is_real_conflict").and_then(|v| v.as_bool()),
+            Some(true),
+            "the fields emitted before the cut must be salvaged"
+        );
+        assert!(
+            obj.get("resolution_options").is_some(),
+            "the truncated array must be closed"
+        );
+        // And the normal extraction path accepts the repaired text.
+        assert!(super::extract_json_object(&repaired).is_some());
+    }
+
+    #[test]
+    fn repair_returns_none_for_complete_objects_and_no_json() {
+        // Complete object: nothing to do (normal extraction handles it).
+        assert!(OllamaClient::repair_truncated_object(r#"{"a":1}"#).is_none());
+        // No braces at all.
+        assert!(OllamaClient::repair_truncated_object("prose only").is_none());
+        // Braces inside strings must not count as containers: the value
+        // closes, the outer object does not (cut before its final `}`).
+        let tricky = r#"{"explanation": "a } brace { inside a string""#;
+        let repaired = OllamaClient::repair_truncated_object(tricky).expect("repairable");
+        let obj: serde_json::Value =
+            serde_json::from_str(&repaired).expect("string-literal braces skipped");
+        assert_eq!(
+            obj.get("explanation").and_then(|v| v.as_str()),
+            Some("a } brace { inside a string"),
         );
     }
 }

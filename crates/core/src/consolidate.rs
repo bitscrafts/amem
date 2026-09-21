@@ -19,6 +19,19 @@ use crate::types::{ConflictResolutionPlan, LintIssue, LintIssueKind, MemoryItem,
 use crate::types::MergedContent;
 use crate::vector::VectorBackend;
 
+/// FNV-1a 64-bit, rendered as 16 lowercase hex chars. Used to derive a
+/// deterministic key for the withholds inbox: the same pair always maps to
+/// the same hold item, so re-runs overwrite rather than duplicate
+/// (register C38). No hash crate needed for this.
+fn fnv1a_hex(input: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in input.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
 /// Tunable parameters for [`consolidate`], with defaults matching
 /// `PLAN.md`'s "Public API" section exactly.
 #[derive(Debug, Clone, PartialEq)]
@@ -166,6 +179,11 @@ pub struct ConsolidationReport {
     /// including the empty-body case from a truncated reasoning model
     /// (register C31).
     pub validation_unparseable: usize,
+    /// Ambiguous cosine-lane pairs that exceeded the candidate cap and were
+    /// NOT validated this run (register C37). Zero when the lane stayed
+    /// within `MAX_CANDIDATES` — nonzero means more candidates existed than
+    /// were evaluated; combine with `conflict_candidates_capped`.
+    pub conflict_candidates_overflow: usize,
     /// Full resolution plans for each LLM-validated conflict pair.
     pub conflict_plans: Vec<ConflictResolutionPlan>,
     /// Number of Ollama API calls made during this consolidation run.
@@ -213,6 +231,12 @@ pub struct ConsolidationReport {
     /// [`AUTO_APPLICABLE_ACTIONS`] (the destructive one-sided archives).
     /// Counted so a withheld plan is visible rather than silent (C23).
     pub plans_not_auto_applicable: usize,
+    /// Withheld plans persisted to the review inbox (topic `amem-hold`,
+    /// tag `#conflict-hold`) during this run (register C38). One item per
+    /// refused plan; keys are pair-derived so re-runs overwrite, not
+    /// duplicate. Review with the normal retrieval surface
+    /// (`/v1/memory/amem-hold/catalog`).
+    pub plans_held_inbox: usize,
     /// Number of `merge` plans that reached synthesis but could not be
     /// executed — the LLM call failed, or its reply carried no parseable
     /// `merged_content`. Previously this path incremented nothing at all, so
@@ -812,14 +836,6 @@ fn infer_type(key: &str, tags: &[String]) -> Option<String> {
     // Rule 2/3: key path segments. Segment 2 (`a/b/...`) is the
     // classifier segment in every measured prefix family.
     let segments: Vec<&str> = key.split('/').collect();
-    let skip = [
-        "workspace",
-        "hermes",
-        "amem",
-        "pii",
-        "pidag",
-        "claude-pi-delegation",
-    ];
     for seg in segments.iter().skip(1).take(2) {
         let seg = *seg;
         if TYPE_WORDS.contains(&seg) {
@@ -833,10 +849,13 @@ fn infer_type(key: &str, tags: &[String]) -> Option<String> {
     // Item keys in a topic whose FIRST segment names the kind, used when
     // the topic itself is the family (e.g. key `research/...` in topic
     // `workspace`, `ops/...` in topic `amem`).
-    if let (Some(first), false) = (segments.first(), segments.len() <= 1) {
-        if TYPE_WORDS.contains(first) {
-            return Some(canonical(first));
-        }
+    if segments.len() > 1
+        && segments
+            .first()
+            .is_some_and(|first| TYPE_WORDS.contains(first))
+    {
+        let first = segments.first().expect("len > 1 implies a first segment");
+        return Some(canonical(first));
     }
     None
 }
@@ -1097,7 +1116,7 @@ pub async fn consolidate(
     // merge decisions.
     // -------------------------------------------------------------------------
     #[cfg(feature = "fastembed-onnx")]
-    let ambiguous_conflict_pairs: Vec<(MemoryItem, MemoryItem)> = {
+    let ambiguous_conflict_pairs: (Vec<(MemoryItem, MemoryItem)>, usize) = {
         use std::collections::BTreeSet;
 
         // Group by topic (same approach as Layer 1).
@@ -1112,6 +1131,13 @@ pub async fn consolidate(
         // Track which keys have been merged away in this pass.
         let mut merged_away: BTreeSet<String> = BTreeSet::new();
         let mut ambiguous: Vec<(MemoryItem, MemoryItem)> = Vec::new();
+        // Register C37: the cosine lane had no cap — pairwise cosine over a
+        // growing store is O(n²) per scan and a ~355-pair candidate set once
+        // starved the nightly pass (`llm_calls=301 vs candidates=26`). The
+        // lexical lane has had MAX_CANDIDATES from the start; the cosine
+        // lane now gets the same bound, with the overflow VISIBLE as
+        // `conflict_candidates_overflow` instead of silent.
+        let mut overflow: usize = 0;
 
         for keys_in_topic in topics_to_keys_l2.values() {
             let n = keys_in_topic.len();
@@ -1205,23 +1231,32 @@ pub async fn consolidate(
                         report.semantic_duplicates_merged += 1;
                         report.memories_archived += 1;
                     } else if cos >= opts.cosine_llm_threshold {
-                        // Ambiguous pair — queue for optional LLM validation.
-                        if let (Some(a), Some(b)) =
-                            (resolved.get(key_a), resolved.get(key_b))
-                        {
-                            ambiguous.push((a.clone(), b.clone()));
+                        // Ambiguous pair — queue for optional LLM validation,
+                        // bounded by MAX_CANDIDATES like the lexical lane
+                        // (register C37). Overflow is counted, never silent.
+                        if ambiguous.len() < crate::conflict::MAX_CANDIDATES {
+                            if let (Some(a), Some(b)) = (resolved.get(key_a), resolved.get(key_b)) {
+                                ambiguous.push((a.clone(), b.clone()));
+                            }
+                        } else {
+                            overflow += 1;
                         }
                     }
                 }
             }
         }
-        ambiguous
+        (ambiguous, overflow)
     };
 
     // When `fastembed-onnx` is absent, produce an empty candidates list so
     // the LLM enhancer call below compiles cleanly.
     #[cfg(not(feature = "fastembed-onnx"))]
     let ambiguous_conflict_pairs: Vec<(MemoryItem, MemoryItem)> = Vec::new();
+    #[cfg(not(feature = "fastembed-onnx"))]
+    let cosine_overflow: usize = 0;
+    #[cfg(feature = "fastembed-onnx")]
+    let (ambiguous_conflict_pairs, cosine_overflow) = ambiguous_conflict_pairs;
+    report.conflict_candidates_overflow = cosine_overflow;
 
     // -------------------------------------------------------------------------
     // Step 2: Conflict detection — group live items by topic, scan pairs.
@@ -1275,9 +1310,7 @@ pub async fn consolidate(
             // can look up content without additional store I/O.
             let items_snapshot: HashMap<String, MemoryItem> = all_llm_candidates
                 .iter()
-                .flat_map(|(a, b)| {
-                    [(a.key.clone(), a.clone()), (b.key.clone(), b.clone())]
-                })
+                .flat_map(|(a, b)| [(a.key.clone(), a.clone()), (b.key.clone(), b.clone())])
                 .collect();
 
             if let Some(enh) = enhancer {
@@ -1314,6 +1347,67 @@ pub async fn consolidate(
                 report.plans_unrecognized = apply_result.unrecognized;
                 report.plans_not_auto_applicable = apply_result.not_auto_applicable;
                 report.plans_merge_synthesis_failed = apply_result.merge_synthesis_failed;
+
+                // Step 2c-bis: withholds inbox (register C38). Every plan the
+                // allowlist REFUSED (destructive one-sided actions, or the
+                // model itself said `auto_resolvable: false`) is persisted as
+                // a review item under the `amem-hold` topic, tagged
+                // `#conflict-hold`, so a human can find, review and act on it
+                // with the normal retrieval surface — instead of the old
+                // state where the decision was only a counter. Idempotent:
+                // the key is derived from the pair, so a re-run overwrites
+                // the same hold record rather than duplicating it.
+                for plan in &plans {
+                    let action = match normalize_action(&plan.recommended_action) {
+                        Some(a) => a,
+                        None => continue, // unrecognized → counted, not actionable
+                    };
+                    if plan.auto_resolvable && AUTO_APPLICABLE_ACTIONS.contains(&action) {
+                        continue; // applied (or counted in the merge path)
+                    }
+                    let hold_key = format!(
+                        "amem-hold/{}",
+                        fnv1a_hex(&format!("{}\0{}", plan.key_a, plan.key_b))
+                    );
+                    let content = format!(
+                        "WITHHELD CONFLICT PLAN — human review required.\n\n\
+                         pair: {} || {}\n\
+                         action: {} (model auto_resolvable={})\n\
+                         is_real_conflict: {}  type: {}  confidence: {:.2}\n\
+                         explanation: {}\n\
+                         resolution_options: {}\n\n\
+                         Act by applying the action manually (archive_item / merge), \
+                         or discard this item once handled.",
+                        plan.key_a,
+                        plan.key_b,
+                        action,
+                        plan.auto_resolvable,
+                        plan.is_real_conflict,
+                        plan.conflict_type,
+                        plan.confidence,
+                        plan.explanation,
+                        plan.resolution_options
+                            .iter()
+                            .map(|o| format!("{} ({})", o.action, o.reasoning))
+                            .collect::<Vec<_>>()
+                            .join("; "),
+                    );
+                    let item = MemoryItem {
+                        key: hold_key.clone(),
+                        content,
+                        metadata: Metadata {
+                            topic: "amem-hold".to_string(),
+                            related_topics: vec![],
+                            tags: vec!["conflict-hold".to_string(), format!("pair:{}", plan.key_a)],
+                            scope: MemoryScope::Topic("amem-hold".to_string()),
+                            timestamp: Utc::now(),
+                            importance: 0.7,
+                        },
+                    };
+                    if tokio::task::block_in_place(|| store.store_item(&item)).is_ok() {
+                        report.plans_held_inbox += 1;
+                    }
+                }
 
                 report.conflict_plans = plans;
             }
@@ -1407,11 +1501,20 @@ mod plan_action_tests {
         assert_eq!(normalize_action("merge"), Some("merge"));
         assert_eq!(normalize_action("  MERGE  "), Some("merge"));
         // The measured production shapes.
-        assert_eq!(normalize_action("merge — they describe the same work"), Some("merge"));
-        assert_eq!(normalize_action("merge: because they overlap"), Some("merge"));
+        assert_eq!(
+            normalize_action("merge — they describe the same work"),
+            Some("merge")
+        );
+        assert_eq!(
+            normalize_action("merge: because they overlap"),
+            Some("merge")
+        );
         assert_eq!(normalize_action("`keep_both`"), Some("keep_both"));
         assert_eq!(normalize_action("archive_a."), Some("archive_a"));
-        assert_eq!(normalize_action("tag_conflict (both are true)"), Some("tag_conflict"));
+        assert_eq!(
+            normalize_action("tag_conflict (both are true)"),
+            Some("tag_conflict")
+        );
     }
 
     /// Normalisation must not *invent* an action. A leading token that merely
@@ -1478,10 +1581,7 @@ mod infer_type_tests {
     use super::infer_type;
 
     fn t(key: &str, tags: &[&str]) -> Option<String> {
-        infer_type(
-            key,
-            &tags.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-        )
+        infer_type(key, &tags.iter().map(|s| s.to_string()).collect::<Vec<_>>())
     }
 
     #[test]
@@ -1510,10 +1610,7 @@ mod infer_type_tests {
             t("hermes/rules/ollama-cloud-per-model-limits", &[]),
             Some("rule".into())
         );
-        assert_eq!(
-            t("amem/fix/c32-think-was-nested", &[]),
-            Some("fix".into())
-        );
+        assert_eq!(t("amem/fix/c32-think-was-nested", &[]), Some("fix".into()));
     }
 
     #[test]

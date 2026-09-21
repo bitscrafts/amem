@@ -149,6 +149,7 @@ fields = [
     ("plans_merged", report.get("plans_merged")),
     ("plans_unrecognized", report.get("plans_unrecognized")),
     ("plans_held", report.get("plans_not_auto_applicable")),
+    ("plans_inbox", report.get("plans_held_inbox")),
     ("merge_synth_failed", report.get("plans_merge_synthesis_failed")),
     ("llm_calls", report.get("llm_calls_made")),
     ("candidates", report.get("conflict_candidates_evaluated")),

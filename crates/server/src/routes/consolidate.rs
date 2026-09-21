@@ -67,6 +67,10 @@ pub struct ConsolidationReportDto {
     /// `merge` plans that reached synthesis but produced no usable merged
     /// content. Previously an entirely silent path (C23).
     pub plans_merge_synthesis_failed: usize,
+    /// Withheld plans persisted to the review inbox (topic `amem-hold`,
+    /// tag `#conflict-hold`) this run — the human-review surface for the
+    /// destructive actions the allowlist refuses to auto-apply (C38).
+    pub plans_held_inbox: usize,
     /// Read-only lint pass results (orphans, stale high-importance,
     /// missing type classification).
     pub lint_issues: Vec<agent_memory_core::types::LintIssue>,
@@ -105,6 +109,7 @@ impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
             plans_unrecognized: report.plans_unrecognized,
             plans_not_auto_applicable: report.plans_not_auto_applicable,
             plans_merge_synthesis_failed: report.plans_merge_synthesis_failed,
+            plans_held_inbox: report.plans_held_inbox,
             lint_issues: report.lint_issues,
             conflict_candidates_evaluated: report.conflict_candidates_evaluated,
             conflict_candidates_capped: report.conflict_candidates_capped,
