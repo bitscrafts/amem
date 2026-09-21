@@ -58,6 +58,15 @@ pub struct ConsolidationReportDto {
     pub plans_archived: usize,
     /// Number of items tagged `#conflict` due to a `tag_conflict` plan.
     pub plans_tagged: usize,
+    /// Plans whose action was unrecognisable even after normalising prose
+    /// answers (register C23).
+    pub plans_unrecognized: usize,
+    /// Plans withheld from automatic application — destructive actions, or
+    /// ones the model itself marked `auto_resolvable: false` (C23).
+    pub plans_not_auto_applicable: usize,
+    /// `merge` plans that reached synthesis but produced no usable merged
+    /// content. Previously an entirely silent path (C23).
+    pub plans_merge_synthesis_failed: usize,
     /// Read-only lint pass results (orphans, stale high-importance,
     /// missing type classification).
     pub lint_issues: Vec<agent_memory_core::types::LintIssue>,
@@ -89,6 +98,9 @@ impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
             plans_merged: report.plans_merged,
             plans_archived: report.plans_archived,
             plans_tagged: report.plans_tagged,
+            plans_unrecognized: report.plans_unrecognized,
+            plans_not_auto_applicable: report.plans_not_auto_applicable,
+            plans_merge_synthesis_failed: report.plans_merge_synthesis_failed,
             lint_issues: report.lint_issues,
             conflict_candidates_evaluated: report.conflict_candidates_evaluated,
             conflict_candidates_capped: report.conflict_candidates_capped,

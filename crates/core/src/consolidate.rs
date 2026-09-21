@@ -193,6 +193,20 @@ pub struct ConsolidationReport {
     /// plan's `recommended_action` was `tag_conflict`.  Zero when the `llm`
     /// feature is absent.
     pub plans_tagged: usize,
+    /// Number of plans whose `recommended_action` was not recognisable as any
+    /// known action, even after normalising prose answers (register C23).
+    /// A non-zero value means the model answered outside the vocabulary.
+    pub plans_unrecognized: usize,
+    /// Number of plans that were **not** applied automatically: either the
+    /// model marked them `auto_resolvable: false`, or their action is outside
+    /// [`AUTO_APPLICABLE_ACTIONS`] (the destructive one-sided archives).
+    /// Counted so a withheld plan is visible rather than silent (C23).
+    pub plans_not_auto_applicable: usize,
+    /// Number of `merge` plans that reached synthesis but could not be
+    /// executed — the LLM call failed, or its reply carried no parseable
+    /// `merged_content`. Previously this path incremented nothing at all, so
+    /// `plans_merged = 0` was indistinguishable from "nothing to merge" (C23).
+    pub plans_merge_synthesis_failed: usize,
 
     // ------------------------------------------------------------------
     // lint pass results (populated by run_lint_pass)
@@ -262,12 +276,97 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
 // ---------------------------------------------------------------------------
 
 /// Summary counters produced by [`apply_plans`].
+///
+/// The three `*_failed`/`*_skipped` fields exist so that a plan which does
+/// **not** take effect is visible rather than silent (register C23). Before
+/// them, `apply_plans` had three independent paths that dropped a plan without
+/// incrementing anything, so `plans_merged = 0` was indistinguishable from
+/// "there was nothing to merge".
 #[cfg(feature = "llm")]
 #[derive(Default)]
 struct ApplyPlansResult {
     merged: usize,
     archived: usize,
     tagged_conflict: usize,
+    /// Plans whose `recommended_action` matched no known action, even after
+    /// normalisation — the model answered with something unrecognisable.
+    unrecognized: usize,
+    /// Plans whose action **is** known but which the code declined to apply
+    /// automatically (see [`AUTO_APPLICABLE_ACTIONS`]), or which the model
+    /// itself marked `auto_resolvable: false`.
+    not_auto_applicable: usize,
+    /// Plans that selected `merge` and reached synthesis, but for which the
+    /// merge could not be produced (LLM call failed, or the reply carried no
+    /// parseable `merged_content`). Previously this was completely silent.
+    merge_synthesis_failed: usize,
+}
+
+/// The action tokens [`apply_plans`] understands.
+///
+/// Used both to normalise the model's answer and to classify an unrecognised
+/// one, so a new action cannot be added to one list and forgotten in the
+/// other.
+#[cfg(feature = "llm")]
+const KNOWN_ACTIONS: &[&str] = &[
+    "keep_both",
+    "archive_a",
+    "archive_b",
+    "deprecate_a",
+    "deprecate_b",
+    "tag_conflict",
+    "merge",
+];
+
+/// The actions this code will apply automatically — the allowlist, derived in
+/// code rather than taken from the model's own `auto_resolvable` claim
+/// (register C23(b)).
+///
+/// Included:
+/// - `keep_both` — a no-op; nothing is written.
+/// - `tag_conflict` — additive: appends a `#conflict` tag, removes nothing.
+/// - `merge` — consolidates two items and archives the absorbed one, which
+///   remains recoverable for `archive_grace_days`.
+///
+/// Deliberately **excluded**: `archive_a`/`archive_b`/`deprecate_a`/
+/// `deprecate_b`. A one-sided archive is destructive, and the model that
+/// recommends it also marked `auto_resolvable: true` for **45,462 of 45,562**
+/// measured plans — so its self-authorisation carries no signal at all. Those
+/// plans are now counted in `not_auto_applicable` and left for a human or a
+/// future review surface, rather than silently executed on the model's word.
+///
+/// `mark_conditional` and `update_a`/`update_b` appear in the prompt's action
+/// list but are not implemented; they fall to `unrecognized` if the model
+/// selects them, which is the honest report.
+#[cfg(feature = "llm")]
+const AUTO_APPLICABLE_ACTIONS: &[&str] = &["keep_both", "tag_conflict", "merge"];
+
+/// Extract a canonical action token from the model's raw `recommended_action`.
+///
+/// The model frequently answers with **prose** rather than a bare token —
+/// across 45,562 measured plans, 20 genuine `merge` answers arrived as
+/// `"merge — …"` and were dropped into the `_ =>` catch-all because the
+/// matcher compared with exact string equality (register C23(a)).
+///
+/// Returns `None` when the answer is not recognisable as any known action.
+/// A leading token that merely *starts* like an action does not match
+/// (`"merging"` is not `"merge"`), so this cannot manufacture a decision the
+/// model did not make.
+#[cfg(feature = "llm")]
+fn normalize_action(raw: &str) -> Option<&'static str> {
+    let lowered = raw.trim().to_ascii_lowercase();
+
+    // Exact match first — the common, well-behaved case.
+    if let Some(a) = KNOWN_ACTIONS.iter().copied().find(|a| lowered == *a) {
+        return Some(a);
+    }
+
+    // Otherwise take the leading token, splitting on anything that is not
+    // part of an action name (so `"merge — …"`, `"merge: because …"` and
+    // `"`merge`"` all resolve), and require an exact match against it.
+    let lead = lowered
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .find(|s| !s.is_empty())?;
+    KNOWN_ACTIONS.iter().copied().find(|a| *a == lead)
 }
 
 /// Write the merged content into the canonical key and archive the absorbed one.
@@ -361,10 +460,30 @@ async fn apply_plans(
 ) -> ApplyPlansResult {
     let mut result = ApplyPlansResult::default();
 
-    for plan in plans.iter().filter(|p| p.auto_resolvable) {
-        match plan.recommended_action.as_str() {
+    for plan in plans {
+        // Normalise the model's answer before matching. Exact-token equality
+        // dropped 20 genuine `merge` plans whose answer was prose (`"merge —
+        // …"`) into the catch-all, uncounted (register C23(a)).
+        let Some(action) = normalize_action(&plan.recommended_action) else {
+            result.unrecognized += 1;
+            continue;
+        };
+
+        // The allowlist is derived in code, NOT from the model's own
+        // `auto_resolvable` claim: that field returned `true` for 45,462 of
+        // 45,562 measured plans, so it carries no signal about safety
+        // (register C23(b)). A plan the code declines is counted, not
+        // silently dropped — including one the model itself refused
+        // (`auto_resolvable: false`) for a destructive action.
+        if !plan.auto_resolvable || !AUTO_APPLICABLE_ACTIONS.contains(&action) {
+            result.not_auto_applicable += 1;
+            continue;
+        }
+
+        match action {
             "keep_both" => {
-                // No-op — both items remain unchanged.
+                // No-op — both items remain unchanged. Still a successful
+                // application: the plan's instruction was honoured.
             }
             "archive_a" | "deprecate_a" => {
                 if tokio::task::block_in_place(|| store.archive_item(&plan.key_a)).is_ok() {
@@ -390,26 +509,36 @@ async fn apply_plans(
                     (Some(enh), Some(a), Some(b)) => Some((enh, a, b)),
                     _ => None,
                 };
-                if let Some((enh, a, b)) = maybe {
-                    let maybe_merged =
-                        enh.synthesise_merge(a, b, &plan.explanation).await;
-                    // Use an async block returning bool to avoid nested if-let.
-                    let applied = async {
-                        let merged = maybe_merged?;
-                        apply_merge(store, a, b, &merged).await.ok()?;
-                        Some(())
-                    }
-                    .await;
-                    if applied.is_some() {
-                        result.merged += 1;
-                        // The absorbed item was archived inside apply_merge.
-                        result.archived += 1;
-                    }
+                let Some((enh, a, b)) = maybe else {
+                    // A merge plan whose items are not in the snapshot cannot
+                    // be synthesised — previously an entirely silent path.
+                    result.merge_synthesis_failed += 1;
+                    continue;
+                };
+
+                let maybe_merged = enh.synthesise_merge(a, b, &plan.explanation).await;
+                // Use an async block returning bool to avoid nested if-let.
+                let applied = async {
+                    let merged = maybe_merged?;
+                    apply_merge(store, a, b, &merged).await.ok()?;
+                    Some(())
+                }
+                .await;
+                if applied.is_some() {
+                    result.merged += 1;
+                    // The absorbed item was archived inside apply_merge.
+                    result.archived += 1;
+                } else {
+                    // Synthesis failed or returned no parseable `merged_content`
+                    // (the model omits `merged_content` under a tight token
+                    // budget — register C32). Counted, never silent.
+                    result.merge_synthesis_failed += 1;
                 }
             }
-            _ => {
-                // mark_conditional, unknown actions — no automatic action.
-            }
+            // `KNOWN_ACTIONS` and this match are kept in step by the
+            // catch-all: any action added to the const without an arm here
+            // surfaces as unrecognized rather than being quietly ignored.
+            _ => result.unrecognized += 1,
         }
     }
 
@@ -1022,6 +1151,9 @@ pub async fn consolidate(
                 report.plans_merged = apply_result.merged;
                 report.plans_archived = apply_result.archived;
                 report.plans_tagged = apply_result.tagged_conflict;
+                report.plans_unrecognized = apply_result.unrecognized;
+                report.plans_not_auto_applicable = apply_result.not_auto_applicable;
+                report.plans_merge_synthesis_failed = apply_result.merge_synthesis_failed;
 
                 report.conflict_plans = plans;
             }
@@ -1083,4 +1215,82 @@ pub async fn consolidate(
     report.quantizer_recalibrated = false;
 
     Ok(report)
+}
+
+#[cfg(all(test, feature = "llm"))]
+mod plan_action_tests {
+    use super::*;
+
+    /// The exact-token matcher dropped genuine plans whose answer was prose.
+    /// Across 45,562 measured plans, 20 real `merge` answers arrived as
+    /// `"merge — …"` and fell into the catch-all uncounted (register C23(a)).
+    #[test]
+    fn prose_answers_normalize_to_the_action_they_name() {
+        assert_eq!(normalize_action("merge"), Some("merge"));
+        assert_eq!(normalize_action("  MERGE  "), Some("merge"));
+        // The measured production shapes.
+        assert_eq!(normalize_action("merge — they describe the same work"), Some("merge"));
+        assert_eq!(normalize_action("merge: because they overlap"), Some("merge"));
+        assert_eq!(normalize_action("`keep_both`"), Some("keep_both"));
+        assert_eq!(normalize_action("archive_a."), Some("archive_a"));
+        assert_eq!(normalize_action("tag_conflict (both are true)"), Some("tag_conflict"));
+    }
+
+    /// Normalisation must not *invent* an action. A leading token that merely
+    /// starts like one is not a match — otherwise the matcher would
+    /// manufacture a decision the model never made.
+    #[test]
+    fn a_token_that_only_starts_like_an_action_does_not_match() {
+        assert_eq!(normalize_action("merging the two items"), None);
+        assert_eq!(normalize_action("archived"), None);
+        assert_eq!(normalize_action("conservative"), None);
+        assert_eq!(normalize_action(""), None);
+        assert_eq!(normalize_action("   "), None);
+    }
+
+    /// Every action the prompt advertises as implemented must be either known
+    /// (and therefore classified, applied or explicitly held) or reported as
+    /// unrecognized. `mark_conditional` / `update_a` / `update_b` are named in
+    /// the prompt but unimplemented: they must land in `unrecognized`, not be
+    /// silently swallowed as they were before.
+    #[test]
+    fn unimplemented_prompt_actions_are_reported_not_swallowed() {
+        for a in ["mark_conditional", "update_a", "update_b"] {
+            assert_eq!(
+                normalize_action(a),
+                None,
+                "{a} is advertised by the prompt but not implemented, so it must \
+                 be reported as unrecognized rather than silently ignored"
+            );
+        }
+    }
+
+    /// The auto-application allowlist is the safety decision, and it must not
+    /// drift silently: the destructive one-sided archives stay OUT even though
+    /// the model marks them `auto_resolvable: true` (45,462 / 45,562 measured
+    /// plans = the field carries no signal).
+    #[test]
+    fn destructive_actions_are_never_auto_applied() {
+        for a in ["archive_a", "archive_b", "deprecate_a", "deprecate_b"] {
+            assert!(
+                !AUTO_APPLICABLE_ACTIONS.contains(&a),
+                "{a} is destructive and must not be auto-applied on the \
+                 model's own `auto_resolvable` claim"
+            );
+        }
+        for a in ["keep_both", "tag_conflict", "merge"] {
+            assert!(
+                AUTO_APPLICABLE_ACTIONS.contains(&a),
+                "{a} is non-destructive (merge is recoverable within the \
+                 archive grace period) and should be applicable"
+            );
+        }
+        // Nothing may be auto-applicable without being a known action.
+        for a in AUTO_APPLICABLE_ACTIONS {
+            assert!(
+                KNOWN_ACTIONS.contains(a),
+                "{a} is auto-applicable but not a known action"
+            );
+        }
+    }
 }
