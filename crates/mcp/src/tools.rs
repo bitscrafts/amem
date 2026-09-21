@@ -239,6 +239,18 @@ pub struct LlmConfigInput {
     /// Optional bearer token for cloud/authenticated endpoints.
     #[serde(default)]
     pub api_key: Option<String>,
+    /// HTTP dialect: `"ollama"` (native `/api/generate`, the default) or
+    /// `"openai"` (OpenAI-compatible `/v1/chat/completions`, as served by
+    /// llama.cpp). Omitted means `"ollama"`.
+    ///
+    /// The wire type is the enum, so serde **rejects** an unknown value with a
+    /// parse error rather than silently falling back — a typo must not quietly
+    /// select the wrong dialect. `schemars(with = "String")` only affects the
+    /// generated JSON Schema (the MCP tool advertises the allowed values); it
+    /// does not loosen deserialization.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub api: Option<agent_memory_core::llm::LlmApi>,
     /// HTTP timeout per LLM call in seconds (default `60`).
     #[serde(default)]
     pub timeout_secs: Option<u64>,
@@ -267,6 +279,9 @@ impl LlmConfigInput {
             base_url: self.base_url,
             model: self.model,
             api_key: self.api_key,
+            // An omitted dialect means `ollama`, preserving the wire contract
+            // for every caller that predates this field.
+            api: self.api.unwrap_or_default(),
             timeout_secs: self.timeout_secs.unwrap_or(60),
             max_retries: self.max_retries.unwrap_or(3),
             max_concurrent: self.max_concurrent.unwrap_or(2),

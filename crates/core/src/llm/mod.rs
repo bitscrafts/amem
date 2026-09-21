@@ -24,24 +24,53 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-/// Configuration for the Ollama LLM client used by Layer 3 conflict
-/// validation.
+/// Which HTTP dialect the LLM endpoint speaks.
+///
+/// Ollama and llama.cpp both expose an OpenAI-compatible surface, but they do
+/// **not** share Ollama's native one: `llama-server` serves `/v1/*` and
+/// answers `/api/generate` with **404**. Since `/api/generate` was the only
+/// endpoint this client called, a local llama.cpp server could not be used for
+/// consolidation at all (measured, register C32/C33). This enum makes the
+/// dialect explicit rather than guessing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LlmApi {
+    /// Ollama's native `POST /api/generate`, with a top-level `"format":
+    /// "json"` and a top-level `"think"` switch. The default, so every
+    /// existing deployment keeps its current behaviour.
+    #[default]
+    Ollama,
+    /// OpenAI-compatible `POST /v1/chat/completions`, as served by llama.cpp
+    /// (`llama-server`) and most other local runtimes. JSON output is
+    /// requested with `response_format: {"type": "json_object"}`; the
+    /// `think` switch is **not** sent, because the dialect has no such field
+    /// and an unknown key is a needless 400 risk.
+    Openai,
+}
+
+/// Configuration for the LLM client used by Layer 3 conflict validation.
 ///
 /// Loaded from `<data_dir>/llm-config.json` at [`crate::memory::AgentMemory`]
 /// construction time when that file exists; otherwise the field
 /// `AgentMemory::llm_config` remains `None` and Layer 3 is inactive.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LlmConfig {
-    /// Base URL of the Ollama server, e.g. `"http://localhost:11434"`.
-    /// Cloud endpoints are also supported — see `api_key`.
+    /// Base URL of the LLM server, e.g. `"http://localhost:11434"` (Ollama)
+    /// or `"http://localhost:8082"` (llama.cpp). Cloud endpoints are also
+    /// supported — see `api_key`.
     pub base_url: String,
 
-    /// Ollama model tag, e.g. `"llama3"` or `"mistral"`.
+    /// Model tag, e.g. `"llama3"`, `"mistral"`, or `"laguna-xs-2.1"`.
     pub model: String,
 
-    /// Optional Bearer token for cloud/authenticated Ollama endpoints.
+    /// Optional Bearer token for cloud/authenticated endpoints.
     /// `None` for unauthenticated local deployments.
     pub api_key: Option<String>,
+
+    /// Which HTTP dialect to speak. Defaults to [`LlmApi::Ollama`] so an
+    /// existing `llm-config.json` is read unchanged.
+    #[serde(default)]
+    pub api: LlmApi,
 
     /// HTTP request timeout for a single LLM call, in seconds.
     /// Default `60`.
@@ -147,8 +176,8 @@ impl LlmConfig {
             _ => "<none>",
         };
         format!(
-            "base_url={} model={} api_key={key} num_predict={} think={:?}",
-            self.base_url, self.model, self.num_predict, self.think
+            "api={:?} base_url={} model={} api_key={key} num_predict={} think={:?}",
+            self.api, self.base_url, self.model, self.num_predict, self.think
         )
     }
 }
@@ -173,54 +202,115 @@ impl OllamaClient {
         Ok(Self { config, client })
     }
 
-    /// Build the request body for Ollama's `/api/generate`.
+    /// The endpoint path for this dialect, appended to `base_url`.
+    fn endpoint_path(&self) -> &'static str {
+        match self.config.api {
+            LlmApi::Ollama => "/api/generate",
+            LlmApi::Openai => "/v1/chat/completions",
+        }
+    }
+
+    /// Build the request body for this dialect.
     ///
-    /// Extracted so the wire shape is testable without a network call —
-    /// this bug was invisible precisely because nothing asserted on the
-    /// request the client actually sends.
+    /// Extracted so the wire shape is testable without a network call — the
+    /// register-C32 defect (`think` nested in `options`, silently ignored)
+    /// survived precisely because nothing asserted on the request sent.
     ///
-    /// **`num_predict` belongs INSIDE `options` (a model option), but `think`
-    /// is a TOP-LEVEL request field.** Passing `think` nested inside `options`
-    /// is silently ignored: the server neither rejects nor honours it, so a
-    /// caller asking for `think: false` got chain-of-thought anyway. Measured
-    /// on `nemotron-3-nano:30b-cloud` (register C32), prompt "Reply with
-    /// exactly: OK":
+    /// **Ollama (`/api/generate`)**: `num_predict` belongs INSIDE `options`
+    /// (it is a model option), but `format` and `think` are TOP-LEVEL request
+    /// fields. Nested inside `options`, `think` is silently ignored: the
+    /// server neither rejects nor honours it, so a caller asking for
+    /// `think: false` got chain-of-thought anyway. Measured on
+    /// `nemotron-3-nano:30b-cloud` (register C32), prompt "Reply with exactly:
+    /// OK":
     ///
     /// ```text
-    ///   think nested in options : eval=220 tokens, thinking=969 chars, response="OK"
-    ///   think at top level      : eval=2   tokens, thinking=0   chars, response="OK"
+    ///   think nested in options : eval=220 tokens, thinking=969 chars
+    ///   think at top level      : eval=2   tokens, thinking=0   chars
     /// ```
     ///
     /// The reasoning trace consumed the whole `num_predict` budget, so a real
-    /// (much longer) conflict prompt came back truncated mid-JSON — which the
-    /// validator could only report as an unparseable verdict, and which the
-    /// C22 fix then surfaced as `validation_unparseable`.
+    /// (much longer) conflict prompt came back truncated mid-JSON.
     ///
-    /// `think` is omitted entirely when `None`, so the server default applies
-    /// (an explicit JSON `null` is not the same as an absent key).
+    /// **OpenAI (`/v1/chat/completions`)**: the system prompt is a message,
+    /// JSON output is requested with `response_format: {"type":
+    /// "json_object"}`, and the token cap is `max_tokens`. `think` is **not**
+    /// sent — this dialect has no such field, and llama.cpp rejects unknown
+    /// keys rather than ignoring them. Measured against `llama-server`
+    /// serving `laguna-xs-2.1` (register C33): without `response_format` the
+    /// model spent its whole budget in `reasoning_content` and returned an
+    /// EMPTY `content` with `finish_reason: "length"`; with
+    /// `response_format: json_object` it returned a complete object with all
+    /// seven required fields.
+    ///
+    /// `think` (Ollama only) is omitted entirely when `None`, so the server
+    /// default applies — an explicit JSON `null` is not the same request as an
+    /// absent key.
     fn request_body(&self, system: &str, user: &str) -> serde_json::Value {
-        let mut body = serde_json::json!({
-            "model":   self.config.model,
-            "system":  system,
-            "prompt":  user,
-            "stream":  false,
-            "format":  "json",
-            "options": { "num_predict": self.config.num_predict },
-        });
-        if let Some(think) = self.config.think {
-            body["think"] = serde_json::Value::Bool(think);
+        match self.config.api {
+            LlmApi::Ollama => {
+                let mut body = serde_json::json!({
+                    "model":   self.config.model,
+                    "system":  system,
+                    "prompt":  user,
+                    "stream":  false,
+                    "format":  "json",
+                    "options": { "num_predict": self.config.num_predict },
+                });
+                if let Some(think) = self.config.think {
+                    body["think"] = serde_json::Value::Bool(think);
+                }
+                body
+            }
+            LlmApi::Openai => serde_json::json!({
+                "model": self.config.model,
+                "messages": [
+                    { "role": "system", "content": system },
+                    { "role": "user",   "content": user },
+                ],
+                "stream": false,
+                "max_tokens": self.config.num_predict,
+                "response_format": { "type": "json_object" },
+            }),
         }
-        body
     }
 
-    /// Send `system` + `user` to Ollama's `/api/generate` endpoint and
-    /// return the response text.
+    /// Extract the generated text from a successful response body, per
+    /// dialect. Returns an empty string when the well-formed response carries
+    /// no text — which the validator counts as an unparseable verdict rather
+    /// than mistaking for "no conflict".
+    fn extract_text(response: &serde_json::Value) -> String {
+        // Ollama: { "response": "..." }
+        // OpenAI: { "choices": [ { "message": { "content": "..." } } ] }
+        //
+        // Try both shapes by key rather than by configured dialect: the
+        // distinction costs one lookup and makes a mis-set `api` value degrade
+        // to "no text" instead of a confusing parse failure.
+        if let Some(text) = response.get("response").and_then(|v| v.as_str()) {
+            return text.to_string();
+        }
+        response
+            .get("choices")
+            .and_then(|c| c.get(0))
+            .and_then(|c| c.get("message"))
+            .and_then(|m| m.get("content"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    }
+
+    /// Send `system` + `user` to the configured endpoint and return the
+    /// response text.
     ///
     /// Retries up to `config.max_retries` times on HTTP 429 or 5xx responses.
     /// Returns an error if all retries are exhausted or a non-retryable error
     /// occurs.
     pub async fn complete(&self, system: &str, user: &str) -> crate::error::Result<String> {
-        let url = format!("{}/api/generate", self.config.base_url.trim_end_matches('/'));
+        let url = format!(
+            "{}{}",
+            self.config.base_url.trim_end_matches('/'),
+            self.endpoint_path()
+        );
         let body = self.request_body(system, user);
 
         let mut last_err: Option<String> = None;
@@ -248,12 +338,7 @@ impl OllamaClient {
                             .json()
                             .await
                             .map_err(|e| crate::error::Error::LlmClient(e.to_string()))?;
-                        let text = json
-                            .get("response")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        return Ok(text);
+                        return Ok(Self::extract_text(&json));
                     }
                     // Retryable: 429 Too Many Requests or any 5xx.
                     if (status.as_u16() == 429 || status.is_server_error())
@@ -326,6 +411,7 @@ mod tests {
             base_url: "https://ollama.com".into(),
             model: "test-model".into(),
             api_key: key.map(|s| s.to_string()),
+            api: LlmApi::Ollama,
             timeout_secs: 60,
             max_retries: 3,
             max_concurrent: 2,
@@ -437,6 +523,135 @@ mod tests {
         assert!(
             !body.as_object().expect("object").contains_key("think"),
             "an unset think must be omitted, not sent as null: {body}"
+        );
+    }
+
+    /// Register C33: llama.cpp's `llama-server` speaks OpenAI-compatible
+    /// `/v1/chat/completions` and answers Ollama's `/api/generate` with 404,
+    /// so the dialect must be an explicit, configurable choice. This asserts
+    /// the OpenAI body shape: system prompt as a message, JSON output
+    /// requested via `response_format`, `max_tokens` as the cap, and **no**
+    /// `think` key (that field does not exist in this dialect, and llama.cpp
+    /// rejects unknown keys rather than ignoring them).
+    #[test]
+    fn openai_dialect_builds_a_chat_completions_body() {
+        let mut c = cfg_with(None);
+        c.api = LlmApi::Openai;
+        c.base_url = "http://llamacpp.test:8082".into();
+        c.num_predict = 256;
+        c.think = None;
+        let client = OllamaClient::new(c).expect("client");
+
+        assert_eq!(client.endpoint_path(), "/v1/chat/completions");
+
+        let body = client.request_body("SYS", "USR");
+        assert_eq!(
+            body.get("response_format")
+                .and_then(|v| v.get("type"))
+                .and_then(|v| v.as_str()),
+            Some("json_object"),
+            "JSON output must be requested explicitly in this dialect: {body}"
+        );
+        assert_eq!(
+            body.get("max_tokens").and_then(|v| v.as_u64()),
+            Some(256),
+            "the token cap is max_tokens here, not num_predict: {body}"
+        );
+        let msgs = body
+            .get("messages")
+            .and_then(|m| m.as_array())
+            .expect("messages");
+        assert_eq!(msgs.len(), 2, "system + user: {body}");
+        assert_eq!(msgs[0].get("role").and_then(|v| v.as_str()), Some("system"));
+        assert_eq!(msgs[0].get("content").and_then(|v| v.as_str()), Some("SYS"));
+        assert_eq!(msgs[1].get("role").and_then(|v| v.as_str()), Some("user"));
+        assert!(
+            !body.as_object().expect("object").contains_key("think"),
+            "think does not exist in the OpenAI dialect and llama.cpp rejects \
+             unknown keys — it must not be sent: {body}"
+        );
+        assert!(
+            body.get("options").is_none(),
+            "options is an Ollama concept and must not leak into this dialect: {body}"
+        );
+    }
+
+    /// The Ollama dialect keeps its exact previous shape — this is the
+    /// no-regression half of the same change.
+    #[test]
+    fn ollama_dialect_is_unchanged() {
+        let mut c = cfg_with(None);
+        c.api = LlmApi::Ollama;
+        c.think = Some(false);
+        c.num_predict = 256;
+        let client = OllamaClient::new(c).expect("client");
+
+        assert_eq!(client.endpoint_path(), "/api/generate");
+        let body = client.request_body("SYS", "USR");
+        assert_eq!(body.get("format").and_then(|v| v.as_str()), Some("json"));
+        assert_eq!(
+            body.get("options")
+                .and_then(|o| o.get("num_predict"))
+                .and_then(|v| v.as_u64()),
+            Some(256)
+        );
+        assert_eq!(body.get("think").and_then(|v| v.as_bool()), Some(false));
+        assert!(
+            body.get("messages").is_none(),
+            "messages is not this dialect: {body}"
+        );
+    }
+
+    /// Response text extraction must handle both dialects, and return an empty
+    /// string — not a panic — for a response that carries no text. An empty
+    /// string is what the validator counts as an unparseable verdict, which is
+    /// the whole point of the C22 fix.
+    #[test]
+    fn text_extraction_handles_both_dialects_and_empty_text() {
+        let ollama: serde_json::Value = serde_json::json!({ "response": "{\"ok\":true}" });
+        assert_eq!(OllamaClient::extract_text(&ollama), "{\"ok\":true}");
+
+        let openai: serde_json::Value = serde_json::json!({
+            "choices": [ { "message": { "role": "assistant", "content": "{\"ok\":true}" } } ]
+        });
+        assert_eq!(OllamaClient::extract_text(&openai), "{\"ok\":true}");
+
+        // The C31/C32 empty-body shape: a truncated or thinking-only response.
+        let empty_openai: serde_json::Value = serde_json::json!({
+            "choices": [ { "finish_reason": "length",
+                           "message": { "content": "", "reasoning_content": "thinking..." } } ]
+        });
+        assert_eq!(
+            OllamaClient::extract_text(&empty_openai),
+            "",
+            "a reasoning-only reply must yield empty text, not the reasoning"
+        );
+    }
+
+    /// An existing `llm-config.json` with no `api` field must keep working
+    /// exactly as before — the dialect defaults to Ollama.
+    #[test]
+    fn missing_api_field_defaults_to_ollama() {
+        let c: LlmConfig = serde_json::from_str(
+            r#"{"base_url":"http://localhost:11434","model":"llama3"}"#,
+        )
+        .expect("a pre-existing config must still parse");
+        assert_eq!(c.api, LlmApi::Ollama, "absent api must mean ollama");
+    }
+
+    /// …and the new value round-trips on the wire as a lowercase string.
+    #[test]
+    fn api_field_serializes_lowercase() {
+        let c: LlmConfig = serde_json::from_str(
+            r#"{"base_url":"http://localhost:8082","model":"laguna","api":"openai"}"#,
+        )
+        .expect("openai dialect must parse");
+        assert_eq!(c.api, LlmApi::Openai);
+        let out = serde_json::to_value(&c).expect("serialize");
+        assert_eq!(
+            out.get("api").and_then(|v| v.as_str()),
+            Some("openai"),
+            "the dialect must round-trip as a readable string: {out}"
         );
     }
 }

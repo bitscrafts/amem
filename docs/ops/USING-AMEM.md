@@ -69,6 +69,54 @@ amem --help          # full list, with defaults
 amem --version       # which build is installed
 ```
 
+### 3b. The consolidation LLM (`<data-dir>/llm-config.json`)
+
+Layer 3 conflict validation is optional and driven by a file in the **data
+directory**. Absent ⇒ no LLM, and consolidation still runs (Layers 1–2 are
+LLM-free).
+
+```json
+{
+  "base_url": "https://ollama.com",
+  "model": "nemotron-3-nano:30b-cloud",
+  "api": "ollama",
+  "num_predict": 256,
+  "think": false
+}
+```
+
+Two dialects are supported, selected by `api` (default `"ollama"`, so every
+pre-existing file is read unchanged):
+
+| `api` | Endpoint | JSON output | Token cap |
+|---|---|---|---|
+| `"ollama"` | `POST /api/generate` | top-level `"format":"json"` | `options.num_predict` |
+| `"openai"` | `POST /v1/chat/completions` | `response_format:{"type":"json_object"}` | `max_tokens` |
+
+**Why `api` exists.** llama.cpp's server implements only the OpenAI surface —
+it answers `/api/generate` with **404** — so a local llama.cpp model could not
+be used for consolidation at all while `/api/generate` was the only endpoint
+called. Setting `"api": "openai"` points amem at a local `llama-server`
+(e.g. the `llamacpp-laguna` container on `:8082`, model `laguna-xs-2.1`), and
+consolidation then costs no quota.
+
+Three hard-won details, all measured:
+
+* **`think` must be top-level, and only in the `ollama` dialect.** Nested
+  inside `options` it is *silently ignored* — the server neither rejects nor
+  honours it — so a thinking model burns its whole `num_predict` budget on
+  reasoning and returns JSON truncated mid-object (measured: `eval=220`,
+  `thinking=969` chars, vs `eval=2`, `thinking=0` at top level). The `openai`
+  dialect has no such field and none is sent — `llama-server` rejects unknown
+  keys.
+* **`base_url` has no path.** Use `http://localhost:8082`, not
+  `http://localhost:8082/v1` — amem appends the endpoint itself.
+* **A mis-typed `api` value is a parse error**, never a silent fallback: it
+  will not quietly select the wrong dialect.
+
+Secrets: keep `api_key` **out** of this file and inject
+`AGENT_MEMORY_LLM_API_KEY` instead (env wins; see §9).
+
 ## 4. `--data-dir` is REQUIRED and must be ABSOLUTE
 
 There is **no default**. Omitting it is refused:

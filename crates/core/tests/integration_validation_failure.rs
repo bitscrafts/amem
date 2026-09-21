@@ -39,6 +39,7 @@ fn unreachable_llm_config() -> LlmConfig {
         base_url: "http://127.0.0.1:1".to_string(),
         model: "test-model".to_string(),
         api_key: None,
+        api: agent_memory_core::llm::LlmApi::Ollama,
         timeout_secs: 1,
         max_retries: 0,
         max_concurrent: 2,

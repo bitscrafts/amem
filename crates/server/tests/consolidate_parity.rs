@@ -40,6 +40,7 @@ fn mcp_and_rest_option_sets_match() {
             base_url: "http://ollama.test:11434".into(),
             model: "test-model".into(),
             api_key: Some("key".into()),
+            api: Some(agent_memory_core::llm::LlmApi::Openai),
             timeout_secs: Some(7),
             max_retries: Some(1),
             max_concurrent: Some(3),
@@ -107,6 +108,11 @@ fn mcp_and_rest_option_sets_match() {
     assert_eq!(llm.base_url, "http://ollama.test:11434");
     assert_eq!(llm.model, "test-model");
     assert_eq!(llm.api_key.as_deref(), Some("key"));
+    assert_eq!(
+        llm.api,
+        agent_memory_core::llm::LlmApi::Openai,
+        "the dialect must be carried through the shared mapping"
+    );
     assert_eq!(llm.timeout_secs, 7);
     assert_eq!(llm.max_retries, 1);
     assert_eq!(llm.max_concurrent, 3);
