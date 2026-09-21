@@ -84,6 +84,8 @@ pub fn temporal_decay_multiplier(timestamp: DateTime<Utc>, half_life_days: f64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::{MemoryScope, Metadata, MemoryItem};
+    use chrono::Duration;
 
     #[test]
     fn test_rrf_single_list() {
@@ -163,5 +165,84 @@ mod tests {
             (m - 1.0).abs() < 1e-9,
             "future-ts multiplier was {m}, expected 1.0"
         );
+    }
+    // -----------------------------------------------------------------
+    // spec-03 part 2 — half-life ladder and query-time decay floor.
+    // These are RED until `half_life_for` / `query_decay_floor` exist.
+    // -----------------------------------------------------------------
+
+    fn item_with(tags: &[&str], scope: MemoryScope) -> MemoryItem {
+        MemoryItem {
+            key: "k".to_string(),
+            content: "c".to_string(),
+            metadata: Metadata {
+                topic: "t".to_string(),
+                related_topics: vec![],
+                tags: tags.iter().map(|t| t.to_string()).collect(),
+                scope,
+                timestamp: Utc::now(),
+                importance: 0.5,
+            },
+        }
+    }
+
+    fn topic_scoped(tags: &[&str]) -> MemoryItem {
+        item_with(tags, MemoryScope::Topic("t".to_string()))
+    }
+
+    /// R1/R2: the ladder, by `type:` tag.
+    #[test]
+    fn half_life_follows_the_type_ladder() {
+        assert_eq!(half_life_for(&topic_scoped(&["type:rule"]), 29.5), 365.0);
+        assert_eq!(half_life_for(&topic_scoped(&["type:activity"]), 29.5), 14.0);
+        assert_eq!(half_life_for(&topic_scoped(&["type:finding"]), 29.5), 90.0);
+        assert_eq!(half_life_for(&topic_scoped(&["type:fix"]), 29.5), 45.0);
+        assert_eq!(half_life_for(&topic_scoped(&["type:synthesis"]), 29.5), 180.0);
+    }
+
+    /// R2: absent or unknown kinds fall back to the default, so untagged items
+    /// decay exactly as they do today.
+    #[test]
+    fn unknown_and_absent_types_keep_the_default() {
+        assert_eq!(half_life_for(&topic_scoped(&[]), 29.5), 29.5);
+        assert_eq!(half_life_for(&topic_scoped(&["type:banana"]), 29.5), 29.5);
+        // A non-type tag must not be mistaken for a kind.
+        assert_eq!(half_life_for(&topic_scoped(&["spec", "sdd"]), 29.5), 29.5);
+    }
+
+    /// R3: promotion to Global scope doubles the kind's half-life.
+    #[test]
+    fn global_scope_doubles_the_half_life() {
+        assert_eq!(half_life_for(&topic_scoped(&["type:finding"]), 29.5), 90.0);
+        assert_eq!(
+            half_life_for(&item_with(&["type:finding"], MemoryScope::Global), 29.5),
+            180.0
+        );
+    }
+
+    /// R5: the query-time decay floor — a rule keeps at least 30% of its score
+    /// forever, so a 400-day-old rule is still ranked above zero.
+    #[test]
+    fn query_decay_has_a_floor() {
+        let old = Utc::now() - Duration::days(400);
+        let mut it = topic_scoped(&["type:rule"]);
+        it.metadata.timestamp = old;
+        let h = half_life_for(&it, 29.5);
+        let floor = query_decay_floor(&it);
+        let decay = floor + (1.0 - floor) * temporal_decay_multiplier(it.metadata.timestamp, h);
+        assert!(decay >= 0.3, "a rule's decay must not fall below 0.3; got {decay}");
+        assert!(decay > 0.0, "a rule must never decay to nothing");
+    }
+
+    /// R5: the floor is lower for other kinds — this pair is what proves the
+    /// tier distinction (a single hardcoded floor would pass the first row).
+    #[test]
+    fn query_decay_floor_is_lower_for_other_kinds() {
+        let old = Utc::now() - Duration::days(400);
+        let mut it = topic_scoped(&["type:activity"]);
+        it.metadata.timestamp = old;
+        let floor = query_decay_floor(&it);
+        assert!(floor >= 0.1, "floor must be at least 0.1; got {floor}");
+        assert!(floor < 0.3, "a non-rule floor must be BELOW the rule floor; got {floor}");
     }
 }
