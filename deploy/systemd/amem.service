@@ -35,6 +35,19 @@ Environment=AGENT_MEMORY_BIND_PORT=7420
 Environment=AGENT_MEMORY_DATA_DIR=%h/.local/share/amem/data/rest
 Environment=FASTEMBED_CACHE_DIR=%h/.local/share/amem/data/models
 
+# The LLM credential. The key deliberately does NOT live in llm-config.json
+# inside the data dir (register C25) — it sits in a mode-0600 file OUTSIDE the
+# store so no backup or copy of "the data" can duplicate it. Without this line
+# the service starts perfectly healthy and then every Layer 3 call 401s, which
+# is exactly what happened (register C34): the credential was only ever present
+# in one long-lived process's inherited environment, so the very first restart
+# silently disarmed LLM validation.
+#
+# The leading `-` makes the file OPTIONAL: a host without an LLM configured
+# must still start (Layers 1-2 are LLM-free). systemd logs a warning and
+# continues rather than failing the unit.
+EnvironmentFile=-%h/.config/amem/llm-key.env
+
 # The concept graph is ~1.1 GB and is loaded at start; the container used a
 # 60s health start period for the ONNX model. Give startup the same headroom.
 TimeoutStartSec=90
