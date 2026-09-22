@@ -145,6 +145,47 @@ reachable and still be the wrong answer. Judging ranking quality needs labelled
 results, which this cannot supply. Stated in `docs/ops/MEASUREMENT-HARNESS.md`
 rather than hidden.
 
+## C53 — an item is findable by its own key (`905c1b3`)
+
+The measurement harness's first payoff. Register C53 recorded 141/1205 production
+items unreachable by a query built from their own vocabulary; **135 of them had a
+compound-identifier query**. Root cause confirmed by mechanism, not correlation:
+
+```
+fulltext.rs   QueryParser::for_index(&index, vec![content_field])
+```
+
+BM25 searched **content only**, so a term living in an item's key could never
+match — and those terms are provably absent from their own content
+(`agent-memory-containerfile`: only `agent`/`memory` appear in the text). No
+analyzer tweak could have helped; the term was not in the indexed field.
+
+**Fix (a) applied and measured** — a `key_terms` field carries the key and is
+searched alongside content:
+
+```
+before (content only)   141/1205 = 11.7% unreachable   mean rank 3.10
+after  (key_terms)       90/1209 =  7.4% unreachable   mean rank 2.28
+```
+
+**Fix (b) tried and REJECTED.** AND-first (require all terms, then fill from an OR
+pass) changed nothing (7.6% → 7.7%) because requiring all terms **excludes** the
+very items it was meant to recover: a target matching only the rare term fails the
+strict pass, and once `k` items match all terms the slots fill and the relaxed pass
+never runs. It trades dilution for exclusion. Reverted, with the reasoning in the
+code and a test pinning the dilution as a **known open limitation** (8 cases:
+rarest term hits alone 6/8, combined query 0/8).
+
+**A real bug was found BY an invalid measurement.** Reindex detection keyed on
+`meta_path.exists()`, so a data dir whose `fulltext/` held no index was treated as
+current and served an **empty index at health 200** while keyword search returned
+nothing — the same "looks healthy, does nothing" class as the backup script that
+exited 0. My 15.3% reading was measuring that empty index; the missing rebuild log
+line exposed it. Detection is now schema-based.
+
+**Two lessons, both reinforced:** an invalid measurement is worse than none, and a
+mutation that fails to compile proves nothing (M6 was redone for exactly that).
+
 ## Remaining — ranked
 
 **1. The graph still has no production reader (C45).**
