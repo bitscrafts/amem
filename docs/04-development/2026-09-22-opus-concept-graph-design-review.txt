@@ -1,0 +1,78 @@
+I read `graph.rs`, the `retrieve_related`/`retrieve_semantic` paths in `memory.rs`, the route tables, and `consolidate.rs`'s use of `extract_concepts`. Two findings change the framing before I answer your questions.
+
+## Two premise corrections
+
+**1. The graph has no production reader.** `retrieve_related` (`memory.rs:704`) is the only caller of `expand_query`, and nothing routes to it: the REST table (`routes/mod.rs:72-94`) has no related endpoint, and the MCP search tool calls `retrieve_semantic` (`mcp/src/tools.rs:499`). `consolidate.rs:1025` uses `extract_concepts` for Jaccard but never touches the graph. So the 1.3 GB file, ~1.5 GB of the 1.94 GB RSS, and the 9–12 minute consolidation pass currently buy **zero retrieval value**. This is good news: the graph is a derived index over `ITEMS`, so you can retire the file and rebuild from scratch with no knowledge risk, and "migration" is a non-problem.
+
+**2. Even where it was wired, it wasn't a "lane".** `retrieve_related` appends expansion tokens to the *query string* and re-runs `retrieve_semantic` — so the expansion terms were fed into the *embedding* as well as BM25. Appending ten generic tokens to a query and re-embedding it drags the vector toward the corpus centroid. Whatever you rebuild, expansion terms must never touch the embedding.
+
+Also: the `Enriched` upsert path (`memory.rs:939`) re-indexes merged content without removing the old content's pairs, so enriched items double-count — a third cause of inflation.
+
+## The governing principle
+
+**The concept graph is a derived index over live item text.** It must be rebuildable from `ITEMS` at any moment, and every property it has follows from that: weights are document co-occurrence counts, removal is exact (not decay heuristics), persistence is in the same redb transaction as the item, and there is no whole-file snapshot. Its one job is recall on **vocabulary mismatch for corpus-specific terms** (`pidag`, `lnx`, `C39`, `amem-hold`) that the ONNX embedder has never seen. For common words the embedder already does better; the graph should stay silent.
+
+## Answers
+
+**Q1 — What should the edge weight mean?** Document co-occurrence count: `w(a,b) = df(a,b)` = number of live items containing both. Score with **PPMI at document level**, not mass-normalised cosine:
+
+```
+PMI(a,b)  = log( N · df(a,b) / (df(a) · df(b)) )
+PPMI      = max(0, PMI) · δ,   δ = df_ab/(df_ab+1) · min(df_a,df_b)/(min(df_a,df_b)+1)
+```
+
+`N` is the live `ITEMS` row count — you have it for free, so "PPMI needs a corpus size" is not an obstacle. Why not cosine over edge-mass: `s(x) = Σ w(x,·)` is inflated by clique size, i.e. by item *length*, which is the wrong marginal; `df(x)` is the right one and costs one `u32` per node. PPMI also has a property you want by construction: a token in ~100% of items (`2026`) has `PMI ≤ 0` for every partner, so hubs vanish without a threshold. The δ discount (Pantel & Lin) is there for the failure mode your own experiment showed — normalisation promoted `15t14`, `2026_16t03`, `91d59f_turn`: rare-pair bias. Add **min support `df(a,b) ≥ 2`** at query time (a single co-occurrence is not an association; it is the item itself, which BM25 already finds).
+
+**Q2 — Retrieval interface.** Not "one hop, K=20, accumulate weight". Instead:
+
+- Seeds: only query concepts with `df(c) ≤ 5% · N` (rare = specific). Common seeds expand to nothing.
+- Per seed: top **3–5** neighbours by PPMI above a floor (start 1.0; tune at stage 5), min support 2.
+- Multiple seeds: score a neighbour by the *sum* of PPMI across seeds — a neighbour tied to two seeds is the real signal.
+- One hop only. Two hops in a co-occurrence graph is where "related" becomes "everything".
+- Output feeds a **third RRF lane**: BM25 over the expansion terms alone, fused with the existing two at k=60, behind a config flag so it can be ablated. Never appended to the primary query, never embedded. RRF's rank-based fusion caps the lane's influence and makes it independently measurable.
+
+**Q3 — Per-item pairing.** Replace the clique with a **sliding window** over the position-ordered filtered sequence (unigrams and bigrams interleaved at their positions), `W = 6`, unordered pairs, each pair counted **once per item** (set semantics, so weight = df). From the production numbers (87M directed edges / 1076 items ⇒ ~285 concepts/item), this is ~1,700 pairs per item instead of ~40,000 — 24× fewer, linear in length, and it keeps exactly the associations that are meaningful (local ones; bigram→constituent-unigram falls out naturally because they are adjacent positions). No sampling, no per-item cap needed.
+
+**Q4 — Token selection.** Both, plus a third thing that matters more than either:
+
+- **Shape filter** (the big one): drop tokens that are all-digit, contain ≥3 digits, or are hex-like ≥6 chars. Kills `2026`, `15t14`, `91d59f_turn`, `2026_16t03` — the timestamp/hash fragments that normalisation promoted.
+- **Stoplist**: keep a closed-class English list (grow to ~150; it's the only thing that works when N is small and df is unstable). Do *not* hardcode domain words like `model`/`spec` — they're corpus facts.
+- **max-df = 20%** enforced at pairing time: a concept above it gets no edges. PPMI already zeroes those edges at query time, so this is a storage/stability optimisation, not a correctness one. Incrementally: a concept whose df crosses the threshold has its adjacency dropped during consolidation ("hub retirement").
+
+Caveat: `consolidate.rs` uses the same `extract_concepts` for its Jaccard duplicate proxy. Changing extraction changes merge behaviour. Pin the existing merge tests and re-check the 0.95 threshold when extraction v2 lands.
+
+**Q5 — Storage.** Redb, no in-memory graph at all, no petgraph for this module:
+
+```
+CONCEPT_IDS   : &str -> u32                      concept -> id
+CONCEPT_NODES : u32  -> (&str, df: u32)          id -> (concept, df)
+CONCEPT_EDGES : u64  -> u32                      (id_a<<32 | id_b) -> df(a,b), both directions
+META["concept_graph_schema"] = 2
+```
+
+Neighbours of `a` = one range scan on `[a<<32, (a+1)<<32)`. A query needs: `N`, `df(seed)`, one range scan per seed, `df` of ≤ ~50 neighbours — sub-millisecond point reads on a file that will be tens of MB (worst case ~3.6M rows × 16 B ≈ 60 MB; measure at stage 2). Writes: `store_item` already has the previous `ITEMS` value inside its txn (`redb_store.rs:159`) — decrement old pairs, increment new, **in the same transaction**. Archive, merge-loser, and decay-eviction do the decrement in *their* txns. This is what "a write must not rebuild the world" looks like: O(L·W) row updates, atomic with the item, no `save()`, no `RwLock`, no load-at-startup, RSS contribution ≈ 0. If `META` schema is absent or mismatched, rebuild from `ITEMS` in a background task at startup — 1076 items is seconds.
+
+**Q6 — Migration and proof.** Migration: `mv concept-graph.json concept-graph.json.retired-<ts>` (per the deletion ban — 1.3 GB, your call when to remove), bump schema, rebuild at startup. Take the usual checksummed redb backup before the schema change per `KNOWLEDGE-PRESERVATION.md`, even though the graph isn't knowledge.
+
+Proof — the frozen-corpus/replay/hit-rate@5 harness is the right *final* gate but needs labels nobody has. Cheaper decisive tests for the lane specifically, in order of cost:
+
+1. **Neighbour audit** (minutes): an `amem graph inspect <concept>` command printing top-5 neighbours with PPMI/df. Run on the 30 rarest-with-df≥3 and 30 most common concepts. You already did this by hand; make it repeatable.
+2. **Leave-one-out lexical recovery** (label-free, seconds, the decisive one): for each item *i*, take its 2 rarest concepts as the query; build the graph on corpus∖{i}; expand; run BM25 over expansion terms alone. Report how often *i* lands in top-5/top-10 **when BM25 on the raw query alone missed it**. That is exactly the vocabulary-mismatch recall the lane exists for. Compare against the old graph's expansion the same way — if the new lane doesn't beat it decisively, don't ship the lane.
+3. **Ablation replay**: run `retrieve_semantic` with the lane on/off over real queries (from server logs or the spec-04 usage counters), list the divergent top-5s, hand-judge ~30. Gate: improvements ≥ 2:1 over regressions before enabling by default.
+4. **Operational**: RSS, redb size, consolidation wall-time — should drop by construction; measure anyway.
+
+**Q7 — Should the graph be synthesised?** Mostly no, for *this* graph. Decay of associations is unnecessary: derived from live items, edges decrement when items archive/merge — that *is* the decay, and it's exact. Synonym merging of tokens: do only the conservative, cheap version (plural `-s` folding); the embedder handles semantics at the item level already. Promoting co-occurrence clusters into higher-order concepts is topic modelling, and its payoff is for **consolidation** (clustering items for merge/summarise — spec-01 territory), not for the expansion lane. If you later want a graph that is itself knowledge — LLM-extracted entities with typed relations — that is a *different artefact* (separate tables, sourced at store time), not a mutation of the co-occurrence index. The lexical graph should first prove it deserves a lane; then decide whether an entity graph is worth an LLM call per item.
+
+## Build order and what to measure
+
+| Stage | Build | Measure / exit criterion |
+|---|---|---|
+| **0. Stop the bleeding** (one commit, ship first) | Config flag `concept_graph.enabled` default off; skip `graph.load/index_item/save`; retire the file by `mv`. Zero functional change since nothing reads it. | RSS drops ~1.5 GB; consolidation < 3 min; `cargo test` green. |
+| **1. Extraction v2** | Shape filter, stoplist ~150, plural fold, window-6 unordered set pairs, position-ordered unigram+bigram sequence. | Unit: 285-concept item yields ≤ 285·6 pairs; `2026`/`15t14` never concepts; consolidate merge tests still pass at 0.95. |
+| **2. Storage v2** | Redb tables + schema version; graph writes in `store_item`/archive/merge/evict txns; startup rebuild on mismatch. | **Property test**: incremental build (insert, upsert-enrich, archive, merge) vs fresh rebuild from `ITEMS` → byte-identical tables. This is the test that proves remove is wired. Insert→archive leaves tables empty. Redb size on production data. |
+| **3. Scoring** | `df`, PPMI with δ, min support 2, max-df 20%, `related(seed, k) -> Vec<(concept, ppmi)>`. | Synthetic corpus: a token in 100% of docs has zero neighbours; a rare pair with `df_ab=1` scores 0; `inspect` on production top-30 rare/common reads as sensible. |
+| **4. Retrieval** | Rare-seed selection, third RRF lane, flag to ablate, never touches embedding. | Route tests via `oneshot` with lane on/off; latency delta < 2 ms p50. |
+| **5. Proof** | Leave-one-out recovery + ablation replay + `inspect` CLI. | Lane enabled by default only if LOO recovery beats raw BM25 on misses and hand-judged replay is ≥ 2:1. Otherwise keep the graph as a consolidation aid and leave the lane off. |
+| **6. Deferred** | Cluster-based consolidation grouping; entity graph if wanted. | Not before stage 5 has a verdict. |
+
+Stage 0 is independent and safe to ship today. Stages 1–3 are a single spec; 4–5 a second. I'd split there.
