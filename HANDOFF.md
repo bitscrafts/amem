@@ -104,6 +104,47 @@ act: check `find <repo> -not -path '*/.git/*' -uid <foreign>` and grep the run l
 for `Permission denied`. A silent tool refusal looks exactly like a capability
 failure. Registered as **C47**.
 
+## C39 stage 4 — the measurement harness (`268c0e7`, register C52)
+
+Built the gate every other remaining stage depends on. amem had more mechanism
+than measurement; without a harness, a change that makes retrieval **worse** is
+indistinguishable from one that makes it better.
+
+**The planned premise was wrong, and measurement killed it.** The design was
+"mine `workspace/activity` for free (query, key-used) pairs". There is no such
+pair: activity records say a turn happened, never which key a search returned —
+and the only real query log (`$GATE_DIR/<task>.query`) is **28 internal prompts
+of 32 files**, with **28 of 32 byte-identical duplicates**. So the harness is
+**label-free by necessity**.
+
+Two measures, both deterministic (no LLM, no labels, no network):
+
+- **no-loss probe** — query each item with its own rarest terms (df over the
+  corpus, tie-broken by length then alphabet) and classify **HIT / SIBLING /
+  UNREACHABLE**. An item no self-derived query finds is stored but unreachable:
+  exactly what `KNOWLEDGE-PRESERVATION.md` ("knowledge is not lost, ever")
+  forbids, and **untestable until now**.
+- **importance-shuffle control** — re-rank with importance shuffled. Answers "is
+  the importance multiplier doing anything at all?" If shuffling preserves the
+  order, importance is inert and tuning it cannot matter.
+
+**Measured live: 90% hit · 2% sibling · 8% unreachable** — and every unreachable
+miss had a **compound-identifier** query (`bind_addr`, `orch_request_timeout`),
+a **tokenizer/BM25** signal, not a ranking one. That is a finding no amount of
+code-reading would have produced.
+
+**Three defects found in my own work**, all by tests or by deliberately trying to
+break them: a membership assertion that still passed while the compound was
+*also* split (now asserts the exact term list); a tie-break test that passed with
+the ordering **reversed** because the fixture had no df ties; and
+`top_k_overlap` being trivially N when `k >= N` (documented; the control consults
+rank correlation instead). Falsification M1–M11, all caught.
+
+**Honest limit: it measures REACHABILITY, not USEFULNESS.** An item can be
+reachable and still be the wrong answer. Judging ranking quality needs labelled
+results, which this cannot supply. Stated in `docs/ops/MEASUREMENT-HARNESS.md`
+rather than hidden.
+
 ## Remaining — ranked
 
 **1. The graph still has no production reader (C45).**
