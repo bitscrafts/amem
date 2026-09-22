@@ -72,6 +72,49 @@ Design decisions that matter:
 
 ### What it measured on the live store (2026-09-22)
 
+Full corpus, 1509 items, 1205 probed (304 skipped as API errors):
+
+```
+HIT          918   76.2%
+SIBLING      146   12.1%
+UNREACHABLE  141   11.7%
+mean hit rank 3.10
+```
+
+**135 of the 141 unreachable had a compound-identifier query** — and the root
+cause was then confirmed by mechanism, not correlation (register **C53**):
+
+```
+fulltext.rs:159   QueryParser::for_index(&index, vec![content_field])
+```
+
+**BM25 searches the CONTENT field only.** The key is stored in the tantivy
+document but never searched, so a term that appears only in an item's key — like
+`agent-memory-containerfile` — can never match. Direct evidence: those terms are
+**absent from their own content** (only `agent`/`memory` are present), so no
+analyzer tweak could help; the term is not in the indexed field at all.
+
+A **second, distinct** mechanism also exists: a term can match **alone** but lose
+the **combined** query. `state-db-corruption-recovery` hits alone and misses
+inside `'state-db-corruption-recovery ops hermes-lnx-optimization'`; joining with
+`+` instead of a space recovers it. That is OR-semantics **dilution** in
+`QueryParser` — a different defect with a different fix.
+
+**Two fixes, neither applied** (C53): (a) index the key and its whole hyphenated
+segments into the full-text document — the fix for the 135; (b) require rare
+terms rather than OR-ing them, or boost by inverse df — the fix for the 6.
+
+**Do NOT read the 11.7% as ranking loss.** Reachability is the prerequisite, and
+the probe **over-counts loss for this class deliberately**: it queries the key
+vocabulary, so an item reachable only through content prose reads as unreachable.
+The finding is that `KNOWLEDGE-PRESERVATION.md` ("knowledge is not lost, ever") is
+violated *in practice* for these items, even though their bytes are safely
+stored.
+
+#### Earlier sample (12 items), before the full run
+
+```
+
 ```
 90% hit · 2% sibling · 8% unreachable
 mean hit rank 3-4
