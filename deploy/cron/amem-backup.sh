@@ -100,8 +100,30 @@ BIN="${AMEM_BIN:-$HOME/.local/bin/amem}"
 URL="${AMEM_URL:-http://127.0.0.1:7420}"
 
 # ---------------------------------------------------------------- helpers ----
-log()  { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
-die()  { log "ERROR: $*" >&2; exit "${2:-2}"; }
+# Log destination. Defaults to the same state dir the consolidation job uses.
+# WHY THIS IS NOT OPTIONAL: the cron line is "... >/dev/null 2>&1", so before
+# this existed a backup run produced NO record anywhere — its only proof of life
+# was a new generation directory, and a FAILURE was completely silent. A backup
+# that fails silently is a backup you do not have. Verified 2026-09-22 after
+# checking whether the 03:30 job had run and finding no way to tell.
+#
+# Set AMEM_BACKUP_LOG="" to log to stdout only (useful in tests).
+LOG_FILE="${AMEM_BACKUP_LOG-$HOME/.local/state/amem/backup.log}"
+
+# NOTE the destination: STDERR, never stdout. main captures take_snapshot's
+# stdout to learn the generation name, and an earlier version logged to stdout,
+# so a failure put the ERROR TEXT into $gen — the emptiness guard then passed and
+# the script exited 0 with no backup. stdout is the generation-name channel; log
+# goes to stderr, and the log FILE when set.
+log() {
+  local msg="$*"
+  if [ -n "$LOG_FILE" ]; then
+    mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null
+    printf '%s %s\n' "$(date -u +%FT%TZ)" "$msg" >> "$LOG_FILE" 2>/dev/null
+  fi
+  printf '%s %s\n' "$(date -u +%FT%TZ)" "$msg" >&2
+}
+die() { log "ERROR: $*"; exit "${2:-2}"; }
 
 # ------------------------------------------------------------- subcommands ---
 if [ "${1:-}" = "--list" ]; then
@@ -132,6 +154,8 @@ VERIFY=0
 
 # ---------------------------------------------------------------- snapshot ---
 take_snapshot() {
+  SNAPSHOT_OK=0
+  SNAPSHOT_GEN=""
   [ -d "$DATA_DIR" ]      || die "data dir missing: $DATA_DIR" 1
   [ -f "$DATA_DIR/agent-memory.redb" ] || die "store missing: $DATA_DIR/agent-memory.redb" 1
 
@@ -188,7 +212,12 @@ take_snapshot() {
 
   local sz; sz="$(du -sh "$dest" | cut -f1)"
   log "backup ok: $gen ($sz, items=${items:-unknown}, build=${build_id:-unknown})"
-  echo "$gen"
+  # Publish through globals, NOT stdout: a command substitution would run this
+  # function in a subshell and discard both of these. (That is precisely how the
+  # earlier version lost die's exit status and ended up capturing the error text
+  # as the generation name.)
+  SNAPSHOT_GEN="$gen"
+  SNAPSHOT_OK=1
 }
 
 prune() {
@@ -272,14 +301,27 @@ fi
 # globals (set by verify) so it is safe under `set -u` at any point.
 VERIFY_SCRATCH=""; VERIFY_PID=""
 cleanup_verify() {
+  # Capture the status FIRST: an EXIT trap's return value becomes the script's
+  # exit status, so the previous `return 0` made every failure look like success
+  # to cron. (Found 2026-09-22: the failure path exited 0.)
+  local st=$?
   [ -n "${VERIFY_PID:-}" ] && kill "$VERIFY_PID" 2>/dev/null
   [ -n "${VERIFY_SCRATCH:-}" ] && rm -rf "$VERIFY_SCRATCH"
-  return 0
+  return "$st"
 }
 trap cleanup_verify EXIT
 
-gen="$(take_snapshot | tail -1)"
-[ -n "$gen" ] || die "snapshot produced no generation name"
+# Called DIRECTLY, not in $( ). A subshell would discard SNAPSHOT_OK and
+# SNAPSHOT_GEN along with die's exit status — which is how this script used to
+# exit 0 after a failed backup.
+SNAPSHOT_OK=0
+SNAPSHOT_GEN=""
+take_snapshot
+gen="$SNAPSHOT_GEN"
+if [ "$SNAPSHOT_OK" != "1" ]; then
+  log "ERROR: snapshot failed; no backup was taken and nothing was pruned"
+  exit 2
+fi
 prune
 if [ "$VERIFY" = "1" ]; then
   verify "$gen" || exit 3
