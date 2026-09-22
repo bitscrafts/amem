@@ -107,7 +107,12 @@ die()  { log "ERROR: $*" >&2; exit "${2:-2}"; }
 if [ "${1:-}" = "--list" ]; then
   [ -d "$BACKUP_ROOT" ] || { echo "no backups at $BACKUP_ROOT"; exit 0; }
   printf '%-34s %10s  %s\n' GENERATION SIZE ITEMS
-  for d in "$BACKUP_ROOT"/amem-*; do
+  # Every directory under the backup root, not just the ones this script names:
+  # hand-made snapshots (e.g. the quiescent stop/copy/start ones) live in the
+  # same place, and a listing that hides them is worse than no listing — it
+  # implies they do not exist.
+  for d in "$BACKUP_ROOT"/*/; do
+    d="${d%/}"
     [ -d "$d" ] || continue
     sz="$(du -sh "$d" 2>/dev/null | cut -f1)"
     items="$(grep -m1 '^live_items' "$d/MANIFEST.sha256" 2>/dev/null | cut -d= -f2 || echo '?')"
@@ -193,7 +198,9 @@ prune() {
   for d in $n; do [ -n "$d" ] && rm -rf "$d" && log "pruned $(basename "$d")"; done
   n="$(ls -1d "$BACKUP_ROOT"/amem-weekly-* 2>/dev/null | sort -r | tail -n +$((KEEP_WEEKLY + 1)))"
   for d in $n; do [ -n "$d" ] && rm -rf "$d" && log "pruned $(basename "$d")"; done
-  # Never prune the two migration-era backups: pre-native-* / pre-move-*.
+  # Never prune hand-made or migration-era backups: pre-native-*, pre-move-*,
+  # quiescent-*. Only generations this script created (amem-<ts>, amem-weekly-<ts>)
+  # are eligible, which is what the globs above encode.
   return 0
 }
 
