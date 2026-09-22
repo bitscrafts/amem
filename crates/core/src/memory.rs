@@ -21,6 +21,7 @@
 #![allow(dead_code, clippy::result_large_err)]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -147,6 +148,11 @@ pub trait MemoryService: Send + Sync {
     /// Semantic search with optional type filter: retrieve matching items
     /// scoped to topic, optionally filtered by `type:*` tag.
     /// See [`AgentMemory::search_with_type`].
+    /// spec-04: the stored usage record for `key`, if the item has ever been
+    /// surfaced or read. `None` for an untouched item — never a fabricated
+    /// zero record.
+    async fn usage_for(&self, key: &str) -> Result<Option<crate::types::UsageRecord>>;
+
     async fn search_with_type(
         &self,
         query: &str,
@@ -181,6 +187,18 @@ pub trait MemoryService: Send + Sync {
 /// See `PLAN.md`'s "Public API" section for the authoritative method list
 /// this type must expose; each method below doc-comments its intended
 /// behavior ahead of implementation.
+/// spec-04: one item's pending usage increments, accumulated in memory between
+/// flushes. A small counter pair rather than a full `UsageRecord` because the
+/// read path must not load the stored record on every query — the record is
+/// only read when the batch is flushed.
+#[derive(Debug, Clone, Copy, Default)]
+struct UsageDelta {
+    surfaced: u32,
+    read: u32,
+    /// Unix seconds of the most recent observed event of either kind.
+    last: Option<i64>,
+}
+
 pub struct AgentMemory {
     /// Primary redb-backed storage layer (`ITEMS` + all index tables).
     store: RedbStore,
@@ -209,6 +227,14 @@ pub struct AgentMemory {
     /// snapshots the concept graph after each commit. Aborted on `Drop`
     /// (after a final synchronous flush).
     commit_task: tokio::task::JoinHandle<()>,
+    /// spec-04: usage increments accumulated in memory since the last flush,
+    /// keyed by item key. A plain `std::sync::Mutex` (not a tokio one): the
+    /// critical section is a single `HashMap` insert with no `.await` inside,
+    /// so there is nothing for an async mutex to yield on, and the read path
+    /// must not become an await point. Flushed by the same background commit
+    /// task that batches tantivy commits, and unconditionally on `flush()` and
+    /// `Drop`.
+    usage_deltas: Arc<std::sync::Mutex<HashMap<String, UsageDelta>>>,
     /// Configuration this instance was constructed from (retained for
     /// reference — e.g. `consolidate()`'s quantizer-recalibration path
     /// needs to know whether `HnswBackend` or `QdrantBackend` is active,
@@ -316,11 +342,16 @@ impl AgentMemory {
         // commits and graph snapshots off the store_insight hot path.
         let pending_docs = Arc::new(AtomicUsize::new(0));
         let commit_notify = Arc::new(tokio::sync::Notify::new());
+        let usage_deltas: Arc<std::sync::Mutex<HashMap<String, UsageDelta>>> =
+            Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let store_handle_for_usage = store.clone();
         let commit_task = spawn_commit_task(
             Arc::clone(&fulltext),
             Arc::clone(&graph),
             Arc::clone(&pending_docs),
             Arc::clone(&commit_notify),
+            Arc::clone(&usage_deltas),
+            store_handle_for_usage.clone(),
         );
 
         Ok(Self {
@@ -333,6 +364,7 @@ impl AgentMemory {
             pending_docs,
             commit_notify,
             commit_task,
+            usage_deltas,
             #[cfg(feature = "llm")]
             llm_config,
         })
@@ -416,10 +448,55 @@ impl AgentMemory {
     /// snapshot). Intended for tests and for callers that need immediate
     /// search visibility; normal operation relies on the background
     /// commit task (<= 500 ms visibility lag).
+    /// spec-04: note that an item was returned to a caller.
+    ///
+    /// Called AFTER the `k` cut, so candidates ranked below the cut are never
+    /// counted — they were not shown to anyone. Pure in-memory bookkeeping: no
+    /// store write, no await, so the query path pays no I/O for it.
+    fn note_surfaced(&self, key: &str, now: i64) {
+        let mut guard = match self.usage_deltas.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let d = guard.entry(key.to_string()).or_default();
+        d.surfaced = d.surfaced.saturating_add(1);
+        d.last = Some(now);
+    }
+
+    /// spec-04: note that an item was fetched directly by key.
+    fn note_read(&self, key: &str, now: i64) {
+        let mut guard = match self.usage_deltas.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let d = guard.entry(key.to_string()).or_default();
+        d.read = d.read.saturating_add(1);
+        d.last = Some(now);
+    }
+
+    /// spec-04: the stored usage record for `key`, if the item has ever been
+    /// surfaced or read.
+    ///
+    /// Flushes pending deltas first, so a caller observes its own reads rather
+    /// than a stale record. Returns `Ok(None)` for an untouched item — never a
+    /// fabricated zero record.
+    pub async fn usage_for(&self, key: &str) -> Result<Option<crate::types::UsageRecord>> {
+        let key = key.to_string();
+        let store = self.store.clone();
+        let deltas = Arc::clone(&self.usage_deltas);
+        tokio::task::block_in_place(move || {
+            flush_usage_deltas(&store, &deltas)?;
+            store.read_usage(&key)
+        })
+    }
+
     pub async fn flush(&self) -> Result<()> {
         // Claim any pending docs so the background task doesn't schedule
         // a redundant follow-up commit for them.
         self.pending_docs.swap(0, Ordering::SeqCst);
+        // spec-04 R6: usage deltas are flushed here too, not only by the
+        // background task, so an explicit flush() is a full durability point.
+        flush_usage_deltas(&self.store, &self.usage_deltas)?;
         tokio::task::block_in_place(|| -> Result<()> {
             // Unconditional commit: even if the background task claimed
             // the counter first, the writer mutex inside `commit` makes
@@ -453,6 +530,13 @@ impl AgentMemory {
         // Sort most-recent first.
         items.sort_by(|a, b| b.metadata.timestamp.cmp(&a.metadata.timestamp));
         items.truncate(limit);
+        // spec-04 R3: this path has its OWN truncate and does not go through
+        // `retrieve_semantic` (the spec's single-site premise was wrong), so it
+        // must count here too or it would record nothing.
+        let now = Utc::now().timestamp();
+        for item in &items {
+            self.note_surfaced(&item.key, now);
+        }
         Ok(items)
     }
 
@@ -469,6 +553,11 @@ impl AgentMemory {
         // Sort most-recent first.
         items.sort_by(|a, b| b.metadata.timestamp.cmp(&a.metadata.timestamp));
         items.truncate(limit);
+        // spec-04 R3: own truncate, own count (see retrieve_for_topic).
+        let now = Utc::now().timestamp();
+        for item in &items {
+            self.note_surfaced(&item.key, now);
+        }
         Ok(items)
     }
 
@@ -591,6 +680,14 @@ impl AgentMemory {
         // 6. Sort descending by final score, cap at k.
         results.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         results.truncate(k);
+
+        // spec-04 R3: count only the items actually RETURNED. Counting before
+        // the cut would credit candidates nobody ever saw.
+        let now = Utc::now().timestamp();
+        for (item, _score) in &results {
+            self.note_surfaced(&item.key, now);
+        }
+
         Ok(results)
     }
 
@@ -636,7 +733,13 @@ impl AgentMemory {
     /// Delegates to [`crate::store::RedbStore::get_item`].
     /// Returns `Ok(None)` for absent, archived, or hard-deleted keys.
     pub async fn get_item(&self, key: &str) -> Result<Option<MemoryItem>> {
-        tokio::task::block_in_place(|| self.store.get_item(key))
+        let found = tokio::task::block_in_place(|| self.store.get_item(key))?;
+        // spec-04 R4: a direct fetch of an EXISTING item is a read. A miss
+        // records nothing — there is no item to attribute the usage to.
+        if let Some(item) = &found {
+            self.note_read(&item.key, Utc::now().timestamp());
+        }
+        Ok(found)
     }
 
     /// Soft-delete a memory item: move it from `ITEMS` into `ARCHIVE`.
@@ -1007,16 +1110,64 @@ impl AgentMemory {
 /// themselves). Deadlock-free by construction: the only shared locks are
 /// the tantivy writer mutex and the graph `RwLock`, both acquired one at
 /// a time by leaf calls.
+/// spec-04: write accumulated usage deltas into the `USAGE` table.
+///
+/// Merges each in-memory delta into the stored `UsageRecord` (so a record
+/// accumulates across flushes rather than being overwritten) and writes the
+/// batch in one transaction. The map is drained only after a successful write,
+/// so a failed flush keeps the deltas for the next window rather than dropping
+/// them silently.
+fn flush_usage_deltas(
+    store: &RedbStore,
+    deltas: &std::sync::Mutex<HashMap<String, UsageDelta>>,
+) -> Result<()> {
+    let mut guard = match deltas.lock() {
+        Ok(g) => g,
+        // A poisoned lock must not kill the commit task; recover the data.
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if guard.is_empty() {
+        return Ok(());
+    }
+
+    let now = Utc::now().timestamp();
+    let mut batch: Vec<(String, crate::types::UsageRecord)> = Vec::with_capacity(guard.len());
+    for (key, delta) in guard.iter() {
+        let mut rec = store.read_usage(key)?.unwrap_or_default();
+        // Apply through `note` so the per-day cap and the day rollover are the
+        // SAME logic the pure unit tests exercise — flush must not have its own
+        // policy.
+        for _ in 0..delta.surfaced {
+            rec.note(crate::types::UsageKind::Surfaced, delta.last.unwrap_or(now));
+        }
+        for _ in 0..delta.read {
+            rec.note(crate::types::UsageKind::Read, delta.last.unwrap_or(now));
+        }
+        batch.push((key.clone(), rec));
+    }
+
+    store.write_usage_batch(&batch)?;
+    guard.clear();
+    Ok(())
+}
+
 fn spawn_commit_task(
     fulltext: Arc<FulltextIndex>,
     graph: Arc<ConceptGraph>,
     pending: Arc<AtomicUsize>,
     notify: Arc<tokio::sync::Notify>,
+    usage_deltas: Arc<std::sync::Mutex<HashMap<String, UsageDelta>>>,
+    store: RedbStore,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            // Phase 1: wait for the first uncommitted document.
-            while pending.load(Ordering::SeqCst) == 0 {
+            // Phase 1: wait for the first uncommitted document OR a pending
+            // usage delta (spec-04). Usage alone must wake the task: a read
+            // produces no document, so waiting only on `pending` would leave
+            // usage records unflushed indefinitely on a read-only workload.
+            while pending.load(Ordering::SeqCst) == 0
+                && usage_deltas.lock().map(|d| d.is_empty()).unwrap_or(true)
+            {
                 notify.notified().await;
             }
 
@@ -1036,13 +1187,21 @@ fn spawn_commit_task(
             let ft = Arc::clone(&fulltext);
             let g = Arc::clone(&graph);
             let p = Arc::clone(&pending);
+            let ud = Arc::clone(&usage_deltas);
+            let st = store.clone();
             let joined = tokio::task::spawn_blocking(move || -> Result<()> {
-                if p.swap(0, Ordering::SeqCst) == 0 {
-                    return Ok(());
+                let docs_pending = p.swap(0, Ordering::SeqCst) != 0;
+                if docs_pending {
+                    ft.commit()?;
+                    if let Err(e) = g.save() {
+                        tracing::warn!(error = %e, "background concept-graph snapshot failed");
+                    }
                 }
-                ft.commit()?;
-                if let Err(e) = g.save() {
-                    tracing::warn!(error = %e, "background concept-graph snapshot failed");
+                // spec-04: flush usage in the same window. A failure here must
+                // NOT fail the read that produced it — the read already
+                // returned — so it is logged, never propagated.
+                if let Err(e) = flush_usage_deltas(&st, &ud) {
+                    tracing::warn!(error = %e, "background usage flush failed");
                 }
                 Ok(())
             })
@@ -1073,6 +1232,12 @@ impl Drop for AgentMemory {
     fn drop(&mut self) {
         self.commit_task.abort();
         self.pending_docs.swap(0, Ordering::SeqCst);
+        // spec-04 R6: a drop-then-reopen sequence (tests, process restart) must
+        // observe every completed read, exactly as it observes every stored
+        // document. Synchronous, like the commits below.
+        if let Err(e) = flush_usage_deltas(&self.store, &self.usage_deltas) {
+            tracing::warn!(error = %e, "final usage flush on Drop failed");
+        }
         if let Err(e) = self.fulltext.commit() {
             tracing::warn!(error = %e, "final fulltext commit on Drop failed");
         }
@@ -1139,6 +1304,10 @@ impl MemoryService for AgentMemory {
 
     async fn upsert_insight(&self, item: MemoryItem) -> Result<UpsertOutcome> {
         AgentMemory::upsert_insight(self, item).await
+    }
+
+    async fn usage_for(&self, key: &str) -> Result<Option<crate::types::UsageRecord>> {
+        AgentMemory::usage_for(self, key).await
     }
 
     async fn search_with_type(

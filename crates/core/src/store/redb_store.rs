@@ -17,18 +17,18 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 
-#[cfg(test)]
-use std::sync::{
-    atomic::{AtomicUsize, Ordering},
-    Arc,
-};
 use redb::{ReadableTable, ReadableTableMetadata};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use crate::error::Result;
 use crate::store::schema::{
     ARCHIVE, GLOBAL_KEYS, ITEMS, META, PENDING_VECTORS, SHARED_INDEX, TAG_INDEX, TOPIC_INDEX,
-    VECTORS,
+    USAGE, VECTORS,
 };
 use crate::types::{MemoryItem, MemoryScope, Metadata};
 
@@ -46,12 +46,18 @@ struct ArchiveEnvelope {
 /// Thin wrapper around a single `redb::Database` handle, exposing the
 /// CRUD + archive-lifecycle operations every table in `store::schema`
 /// participates in.
+#[derive(Clone)]
 pub struct RedbStore {
     /// The underlying `redb` database handle. All tables defined in
     /// `store::schema` live inside this single database file
     /// (`MemoryConfig::data_dir`-relative — exact filename decided during
     /// implementation, e.g. `agent-memory.redb`).
-    db: redb::Database,
+    ///
+    /// `Arc`-wrapped so a second handle to the SAME database is a pointer
+    /// clone: the background commit task needs one to flush spec-04 usage
+    /// records, and a non-shared handle would mean a second `Database::create`
+    /// on a locked file.
+    db: std::sync::Arc<redb::Database>,
 
     /// Directory this handle was opened from, exactly as passed to
     /// [`open`] — retained so the live store can report its own location
@@ -87,7 +93,7 @@ impl RedbStore {
         })?;
 
         let db_path = path.join("agent-memory.redb");
-        let db = redb::Database::create(&db_path)?;
+        let db = std::sync::Arc::new(redb::Database::create(&db_path)?);
 
         // Open every table in a single write transaction so redb creates them
         // all if they do not yet exist (tables are created lazily).
@@ -102,6 +108,7 @@ impl RedbStore {
             let _topic_index = wtxn.open_multimap_table(TOPIC_INDEX)?;
             let _shared_index = wtxn.open_multimap_table(SHARED_INDEX)?;
             let _tag_index = wtxn.open_multimap_table(TAG_INDEX)?;
+            let _usage = wtxn.open_table(USAGE)?;
         }
         wtxn.commit()?;
 
@@ -411,7 +418,8 @@ impl RedbStore {
     /// Used by `consolidate()` for decay scanning and duplicate detection.
     pub fn list_all_keys(&self) -> Result<Vec<String>> {
         #[cfg(test)]
-        self.list_all_keys_call_count.fetch_add(1, Ordering::Relaxed);
+        self.list_all_keys_call_count
+            .fetch_add(1, Ordering::Relaxed);
 
         let rtxn = self.db.begin_read()?;
         let table = rtxn.open_table(ITEMS)?;
@@ -515,6 +523,40 @@ impl RedbStore {
     /// `cutoff`. Used by `consolidate.rs` to find candidates for
     /// [`hard_delete_item`][Self::hard_delete_item] once
     /// `ConsolidateOptions::archive_grace_days` has elapsed.
+    /// spec-04: read the usage record for `key`, if one exists.
+    ///
+    /// Returns `Ok(None)` for an item that has never been read or surfaced —
+    /// never a fabricated zero record, so a caller can distinguish "no usage"
+    /// from "usage of zero".
+    pub fn read_usage(&self, key: &str) -> Result<Option<crate::types::UsageRecord>> {
+        let rtxn = self.db.begin_read()?;
+        let table = rtxn.open_table(USAGE)?;
+        match table.get(key)? {
+            Some(guard) => Ok(Some(bincode::deserialize(guard.value())?)),
+            None => Ok(None),
+        }
+    }
+
+    /// spec-04: write a batch of usage records in ONE write transaction.
+    ///
+    /// Batched because the read path must not pay a store write per query; the
+    /// caller accumulates deltas in memory and flushes them here.
+    pub fn write_usage_batch(&self, records: &[(String, crate::types::UsageRecord)]) -> Result<()> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let wtxn = self.db.begin_write()?;
+        {
+            let mut table = wtxn.open_table(USAGE)?;
+            for (key, rec) in records {
+                let bytes = bincode::serialize(rec)?;
+                table.insert(key.as_str(), bytes.as_slice())?;
+            }
+        }
+        wtxn.commit()?;
+        Ok(())
+    }
+
     pub fn list_archived_older_than(&self, cutoff: DateTime<Utc>) -> Result<Vec<String>> {
         let rtxn = self.db.begin_read()?;
         let table = rtxn.open_table(ARCHIVE)?;
@@ -687,7 +729,10 @@ impl RedbStore {
                     items_table.insert(item.key.as_str(), bytes.as_slice())?;
 
                     // Re-index by provenance topic
-                    topic_table.insert(merged_item.metadata.topic.as_str(), merged_item.key.as_str())?;
+                    topic_table.insert(
+                        merged_item.metadata.topic.as_str(),
+                        merged_item.key.as_str(),
+                    )?;
 
                     // Re-index by scope
                     match &merged_item.metadata.scope {

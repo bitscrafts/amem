@@ -10,9 +10,9 @@
 //! `agent-memory/architecture/three-layer-consolidation`) do not require
 //! percent-encoding in the URL.
 
+use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::Json;
 use serde::Serialize;
 
 use crate::error::ApiError;
@@ -49,6 +49,35 @@ pub struct MemoryItemDto {
     pub content: String,
     /// Item metadata.
     pub metadata: MetadataDto,
+    /// spec-04: read-side usage counters. **Absent** (not zero) for an item
+    /// that has never been surfaced or read, so a consumer can distinguish
+    /// "no usage" from "usage of zero".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<UsageDto>,
+}
+
+/// spec-04: usage counters as returned on the wire.
+#[derive(Debug, Serialize)]
+pub struct UsageDto {
+    /// Times the item appeared in results actually returned to a caller.
+    pub surfaced: u32,
+    /// Times the item was fetched directly by key.
+    pub read: u32,
+    /// Unix seconds (UTC) of the most recent surfacing.
+    pub last_surfaced: Option<i64>,
+    /// Unix seconds (UTC) of the most recent direct read.
+    pub last_read: Option<i64>,
+}
+
+impl From<agent_memory_core::UsageRecord> for UsageDto {
+    fn from(r: agent_memory_core::UsageRecord) -> Self {
+        Self {
+            surfaced: r.surfaced,
+            read: r.read,
+            last_surfaced: r.last_surfaced,
+            last_read: r.last_read,
+        }
+    }
 }
 
 impl From<agent_memory_core::MemoryItem> for MemoryItemDto {
@@ -56,6 +85,9 @@ impl From<agent_memory_core::MemoryItem> for MemoryItemDto {
         Self {
             key: item.key,
             content: item.content,
+            // Filled in by the handler, which is the only place that can read
+            // the usage record; the conversion itself stays pure.
+            usage: None,
             metadata: MetadataDto {
                 topic: item.metadata.topic,
                 related_topics: item.metadata.related_topics,
@@ -90,7 +122,13 @@ pub async fn get_item(
     Path((_topic, key)): Path<(String, String)>,
 ) -> Result<Json<MemoryItemDto>, ApiError> {
     match state.memory.get_item(&key).await? {
-        Some(item) => Ok(Json(MemoryItemDto::from(item))),
+        Some(item) => {
+            let mut dto = MemoryItemDto::from(item);
+            // spec-04 R8: `usage_for` flushes pending deltas first, so the
+            // caller observes its own read rather than a stale record.
+            dto.usage = state.memory.usage_for(&key).await?.map(UsageDto::from);
+            Ok(Json(dto))
+        }
         None => Err(ApiError::Core(agent_memory_core::Error::NotFound(
             key.clone(),
         ))),

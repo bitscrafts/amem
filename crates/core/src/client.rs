@@ -474,6 +474,19 @@ impl crate::memory::MemoryService for AgentMemoryClient {
         AgentMemoryClient::get_item(self, key).await
     }
 
+    /// spec-04: usage counters are **not available over the trait path** on the
+    /// HTTP client.
+    ///
+    /// The client is a thin proxy; the record only exists server-side, and the
+    /// item route exposes it as part of the `GET .../items/*key` response body
+    /// which this client's typed `get_item` does not currently deserialise (it
+    /// maps only key/content/metadata). Returning a fabricated zero record would
+    /// be a lying API, so this reports `None` — the same answer as "never used",
+    /// which is why the doc says so explicitly rather than leaving it implicit.
+    async fn usage_for(&self, _key: &str) -> Result<Option<crate::types::UsageRecord>> {
+        Ok(None)
+    }
+
     async fn archive_item(&self, key: &str) -> Result<()> {
         AgentMemoryClient::archive_item(self, key).await
     }

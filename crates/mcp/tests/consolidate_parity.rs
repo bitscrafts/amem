@@ -26,6 +26,12 @@ struct RecordingService {
 
 #[async_trait::async_trait]
 impl MemoryService for RecordingService {
+    /// spec-04: not wired in this test double — the parity test only compares
+    /// `ConsolidateOptions`, and a fabricated record would be a lying double.
+    async fn usage_for(&self, _key: &str) -> Result<Option<agent_memory_core::UsageRecord>> {
+        Ok(None)
+    }
+
     async fn store_insight(&self, _key: &str, _content: &str, _metadata: Metadata) -> Result<()> {
         Err(Error::NotFound(
             "RecordingService::store_insight is not wired in this test".into(),

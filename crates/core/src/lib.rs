@@ -83,7 +83,10 @@ pub use config::{MemoryConfig, VectorBackendKind};
 pub use consolidate::{ConsolidateOptions, ConsolidationReport};
 pub use error::{Error, Result};
 pub use memory::{AgentMemory, MemoryService, StoreStats};
-pub use types::{ConflictResolutionPlan, MemoryItem, MemoryScope, Metadata, ResolutionOption};
+pub use types::{
+    ConflictResolutionPlan, MemoryItem, MemoryScope, Metadata, ResolutionOption, UsageKind,
+    UsageRecord,
+};
 
 #[cfg(feature = "client")]
 pub use client::AgentMemoryClient;

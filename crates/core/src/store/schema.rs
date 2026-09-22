@@ -74,3 +74,16 @@ pub const TAG_INDEX: MultimapTableDefinition<&str, &str> = MultimapTableDefiniti
 /// other crate-level singleton state. Keys are well-known string constants
 /// (e.g. `"schema_version"`, `"quant_codebook"`) rather than item keys.
 pub const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
+
+/// spec-04: read-side usage records, keyed by item key.
+///
+/// Value is a bincode-serialised [`crate::types::UsageRecord`]. This lives in
+/// its own table rather than as a field on `Metadata` because items are
+/// bincode-serialised whole (`redb_store.rs`: `bincode::serialize(item)`), so a
+/// new field on `Metadata` would make every existing row undeserialisable — a
+/// full-store migration for a counter.
+///
+/// A row exists only for an item that has been read or surfaced at least once;
+/// most items have no row. redb creates a missing table on first open, so this
+/// needs no migration.
+pub const USAGE: TableDefinition<&str, &[u8]> = TableDefinition::new("usage");

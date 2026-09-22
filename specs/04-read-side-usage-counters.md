@@ -36,11 +36,19 @@ before writing this spec.
   `MemoryItem` with `bincode::serialize(item)` and `:189` deserialises it. Bincode
   is **not** schema-evolving, so adding a field to `Metadata` would invalidate
   every existing row. This is why usage state lives in its own table.
-- `crates/core/src/memory.rs:490` — `retrieve_semantic` is the **single**
-  ranking site: it scores, sorts, and `results.truncate(k)` at `~:589`.
-  `retrieve_for_topic` (`:446`), `retrieve_by_tag` (`:462`), `retrieve_related`
-  (`:607`) and `search_with_type` (`:851`) all delegate to it, so instrumenting
-  this one site covers every surfaced path.
+- ~~`crates/core/src/memory.rs:490` — `retrieve_semantic` is the single ranking
+  site … all four public read methods delegate to it.~~ **PREMISE CORRECTED
+  2026-09-22 during implementation.** Only `retrieve_related` (`:607`) and
+  `search_with_type` (`:851`) delegate to `retrieve_semantic`.
+  `retrieve_for_topic` (`:446`) and `retrieve_by_tag` (`:462`) each do their own
+  sort + `truncate(limit)` and never call it. Instrumenting `retrieve_semantic`
+  alone would therefore have missed the two most-used read paths entirely.
+  **Counting sites (all four verified by reading each body):**
+  `retrieve_semantic` (own truncate), `retrieve_for_topic` (own),
+  `retrieve_by_tag` (own), `get_item` — plus `retrieve_related` and
+  `search_with_type`, which are covered transitively via `retrieve_semantic`.
+  Lesson: the function NAME suggested a shared funnel; only reading each body
+  showed otherwise.
 - `crates/core/src/memory.rs:638` — `get_item` is the direct-read path.
 - `crates/core/src/memory.rs` — `COMMIT_BATCH_SIZE = 64`,
   `COMMIT_WINDOW = 500 ms`; the background commit task is woken by
