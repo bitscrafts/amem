@@ -1,113 +1,194 @@
-# Handoff: agent-memory (`amem`) — retention law landed; memory-quality roadmap underway
+# HANDOFF — amem
 
 **Date**: 2026-09-22
-**Status**: **GREEN** — spec-02 and spec-03 (all 3 parts) implemented, verified,
-deployed. Production is on `0.1.0+acc9098`. The memory-design roadmap has its
-first three stages landed; five remain and are known-planned, not defects.
-**Repo**: `/projects/amem` · latest `acc9098`; tree clean.
-**Deployed**: lnx `10.10.10.217`, one native process `amem` on `:7420`,
-`amem 0.1.0+acc9098` (clean, `git_dirty=false`), ~1060 live items.
+**Status**: GREEN — deployed and verified
+**HEAD**: `ff90647` · production `0.1.0+ff90647` (`git_dirty=false`) · 1106 live items
 
-Supersedes the handoff dated 2026-09-21 (repo state `5ccc5f6`).
+## One-glance state
 
-## What this session (2026-09-21/22) did
-
-### 1. spec-02 — the knowledge-loss regression and its edges
-
-An opus review of `e8c42d4` found that the truncation-recovery **fallback was
-silently destructive**: the merge schema emits `merged_content` first and it is
-the only required field, so a repaired *fragment* parsed as a valid
-`MergedContent`; `apply_merge` then overwrote a live item's content with cut-off
-text and replaced its tags with `[]`, dropping the `type:` tag. The re-review of
-my first fix found the same path survived one level deeper (a repaired *retry*
-was still accepted). Final contract: **recovery by retry only, never by salvage.**
-
-```
-3466eb1  fix(llm): close the truncated-merge knowledge-loss path; retry on length stops
-```
-
-- no fragment is returned from either attempt; a failed retry is `Ok(None)`
-- the retry also fires on `done_reason`/`finish_reason == "length"` (the
-  empty-body C31 shape a structural walk cannot detect)
-- the retry goes through `complete_with_budget` → inherits 429/5xx backoff, and
-  a transport failure is an `Err` (`call_failures`), not a misleading `unparseable`
-- hold keys are order-independent; `amem-hold` is excluded from the corpus
-- **a KEY-SET parity test caught a second, unknown drift**: `tombstone_rebuild_triggered`
-  was counted in core and never reached the REST DTO
-
-### 2. spec-03 — the retention law (opus memory-design stages 0–2)
-
-The design review's finding: decay is keyed on **age since last WRITE**, so a
-true fact that is never re-stated is archived at ~98 days (importance 0.5) while
-churn — anything constantly re-written — lives forever. The same multiplier also
-scaled query-time ranking, so a 180-day-old item ranked at ×0.0146 and was
-unretrievable long before archival.
-
-```
-a49d229  feat(consolidate): pinned items are spared from decay archival (part 1)
-b03a7fd  test(search): RED tests for the retention-law half-life ladder (part 2)
-c96b68f  feat(search): per-kind retention half-life + query-time decay floor (part 2)
-acc9098  fix(cron): keep archived items for 365 days instead of 14 (part 3)
-f0450ae  docs(specs): spec-03 in 3 parts + shared conventions
-```
-
-- **`pinned`** tag: never archived by decay; `memories_pinned_skipped` counts the
-  candidates spared (inside the decay-floor branch, so it counts only real ones)
-- **`half_life_for`** ladder: rule/decision/architecture/spec/strategy 365d,
-  synthesis/summary 180d, finding/insight/research/review/paper/doc/experiment
-  90d, fix/incident/task/validation/benchmark/ops 45d, activity/note 14d;
-  **absent/unknown `type:` falls back to the default**, so untagged items decay
-  exactly as before. `Global` scope doubles.
-- **`query_decay_floor`**: `floor + (1-floor)·0.5^(age/H)`, 0.3 durable / 0.1
-  otherwise — recency still wins ties, it just stops erasing
-- **`archive_grace_days 14 → 365`** in the cron body (host installed, rollback
-  kept, hash `e83fdebfc151e894` matched)
-
-**Honest scope on the grace change:** the hard-delete had **never fired** —
-`hard_deleted=0` in all five recorded runs and the newest item was 70 days old.
-It is insurance against a latent risk, not a fix for observed loss.
-
-## Verified live (production, `:7420`)
-
-| probe | result |
+| | |
 |---|---|
-| health `build_id` | `0.1.0+acc9098`, `git_dirty=false` (always compare `health.build_id`, never `--version` — a swapped file keeps the old inode) |
-| post-deploy cron | `rescored=278 typed=25 archived=51 hard_deleted=0 plans_merged=51 plans_held=144 unparseable=7/242 call_failures=0 lint_issues=450` |
-| `unparseable` after the retry work | `7 of 242` (was 24–33 of 301 before) |
-| spec-03 tests | 10 added, each falsified by reverting its fix |
-| control-test proof | with the over-application bug planted (archive nothing), R1 **passes** and R2 **catches it** |
-| rollback copies | `amem.rollback-e8c42d4-20260922-003415`, `amem.rollback-a4d6d6c`, `amem.rollback-c2f759b`, cron `.rollback-pre-grace-20260922-001830` |
+| repo | clean at `ff90647` |
+| production | `0.1.0+ff90647`, dirty=false, 1106 items, RSS **256 MB** |
+| graph | **derived from `ITEMS`** at startup — `items=1106 nodes=123730 edges=1017298` |
+| snapshot | **retired** (`concept-graph.json.retired-20260922T031643Z`, 1.49 GB, `mv` not deleted) |
+| backups | nightly cron `30 3 * * *`, **verified by restore** |
+| gates | suite green (29 binaries, 0 failed) · clippy 29 (= baseline) · fmt 156 (HEAD-at-session-start 167) |
+| register | 47 rows (C1–C47) |
 
-## Not built (known-planned, from the C39 memory-design roadmap)
+## What was done today
 
-Stages 3–7: the `USAGE` read-side-counter table (`retrieved_count`,
-`last_retrieved_at`, `acted_on`), the measurement harness (ledger-mined recall@k
-with a shuffled-importance control and a no-loss probe), condense-before-evict
-with a `COLD` table, the synthesis/proposals pass, supersession records, and the
-dream pass. These are **not defects** — do not re-derive them as findings.
+Nine commits. Two specs, both landed:
 
-Report: `docs/04-development/2026-09-21-opus-memory-design-review.txt`.
+**spec-04 — read-side usage counters (`c0e5ac5`)**
+The store knew what was *written* and nothing about what was *read*, so decay
+could only use age and no ranking change was measurable. Added a `USAGE` table
+(`surfaced` / `read`), counted at all four read paths, batched into the existing
+commit task so the query path does no store write, exposed as an optional `usage`
+object. Deliberately **write-only**: it records usage and changes no decision, so
+the later consumption step is separately measurable.
 
-## Next steps
+**spec-05 — the concept graph becomes a derived view (3 parts)**
 
-1. Re-analysis in flight: opus resumed on session `a3981d76` to verify the
-   spec-02/03 work against the deployed tree.
-2. Then build stage 3 (`USAGE` table) — it is the prerequisite the design names
-   for principled decay and for free evaluation labels.
-3. `graphify update .` after any code change (graph is local, gitignored).
+| part | commit | what |
+|---|---|---|
+| 1 | `a38f5f1` | extraction v2 — position-ordered concepts, shape filter, 164-word closed-class stoplist |
+| 2 | `3c68a02` | window-6 pairing replaces the O(|C|²) clique; max-df hub retirement + `retire_hubs` |
+| 3 | `c833e5d` | derive from `ITEMS`; wire removal at all four paths; snapshot write removed |
 
-## Harness lessons this session (cost real time)
+**Measured on a copy of the production store** (binary sha256-verified, not the
+stale one):
 
-- **Never trust a weak model's exit code.** nemotron-3-nano:30b exited 0 three
-  times having made **zero edits** (it printed a JSON plan or a bare
-  `{"action":"read"}` as text instead of calling tools). Always assert
-  `git diff --stat` is non-empty and run the tests.
-- **It once deleted 117 lines** (plus 31 later) — commit tests BEFORE dispatching
-  so a file-nuke is recoverable, and verify any restore with
-  `git hash-object <file>` vs `git rev-parse HEAD:<file>` (a plain
-  `git checkout --` raced a live writer and silently restored a mid-write state).
-- **`pgrep -f "pi --provider"` self-matches the probe shell** — filter
-  `grep -v hermes-snap` or you will report a phantom RUNNING process.
-- **Token volume is not billed cost**, and a quota bar dropping is not evidence
-  about any model: the Ollama weekly reset is **Sunday 21:00 local**
-  (00:00 UTC Monday), the Anthropic one **Monday 07:00 local** (10:00 UTC).
+| | before | after |
+|---|---|---|
+| edges | 87,120,804 | **1,008,054** (86× fewer) |
+| nodes | 134,830 | 122,667 |
+| `concept-graph.json` | 1,464,163,933 B | **not written** |
+| RSS (graph on) | ~1.94 GB | **256 MB** |
+
+**Backups (C42)** — `deploy/cron/amem-backup.sh`, installed on the host and
+scheduled 30 minutes *after* consolidation. Tiered (redb + fulltext +
+llm-config) because the 1.3 GB graph is derived and must not be backed up.
+`--verify` restores to a spare port and compares item counts. Verified live:
+restored, served, 1103 = 1103.
+
+**Also today:** a quiescent stop → copy → start cycle (hash-verified copy, service
+down ~4 s, no process held the store); the opus concept-graph design review
+(`docs/04-development/2026-09-22-opus-concept-graph-design-review.txt`); and
+`docs/ops/CONCEPT-GRAPH.md`.
+
+## Four real bugs found **in my own work**, all by tests
+
+1. `prune_orphans` ignored petgraph's node swap — `remove_node` moves the last
+   node into the freed slot, invalidating its stored `NodeIndex`. Caught by a
+   pre-existing test (1 node left instead of 0).
+2. `related()` / `expand_query()` traversed **outgoing edges only**; once pairs
+   are stored in canonical alphabetical order, most concepts reported **zero**
+   neighbours.
+3. A test helper produced 2–3 character words that the length≥4 filter dropped,
+   silently emptying the corpora.
+4. The df-cap test's arithmetic was wrong (the fraction only binds above 40 items
+   because of the absolute floor).
+
+Plus one test that had to be **strengthened**: the edge-weight test *missed* the
+canonical-order revert and now asserts exactly one directed edge per pair.
+
+Falsification: 8 mutations, 0 misses (5 part 2, 3 part 3).
+
+## The finding that changes how we judge the workhorse
+
+**pi's `edit`/`write` tools refuse files not owned by the session user.** This
+repo had **mixed ownership** (31 `.rs` files uid 1000, 35 root), so pi's edits
+were silently refused on half the tree — and it had no way to diagnose that from
+inside its session. That is why it produced 270 KB of correct reasoning, zero
+edits, and exit 0.
+
+Isolated by controlled experiment (four identical files, only ownership
+differing: root 644 ✅, root 664 ✅, **uid 1000 ❌**, root 644 ✅) and **confirmed
+causally** — after `chown -R 0:0`, the same edit to the same file succeeded.
+
+**Every earlier conclusion of the form "the small model cannot operate the
+tooling" should be re-read in this light.** Before concluding a workhorse cannot
+act: check `find <repo> -not -path '*/.git/*' -uid <foreign>` and grep the run log
+for `Permission denied`. A silent tool refusal looks exactly like a capability
+failure. Registered as **C47**.
+
+## Remaining — ranked
+
+**1. The graph still has no production reader (C45).**
+`retrieve_related` is the only caller of `expand_query` and nothing routes to it.
+The graph is now *correct and cheap* but not yet *useful*. And the old wiring
+would have **degraded** retrieval: it appended expansion terms to the query
+string and re-embedded it. The designed fix is PPMI scoring + rare-only seeds +
+a **third RRF lane** (never embedded), gated on **leave-one-out lexical
+recovery** — proof, not assumption. Until that passes, do not route the lane.
+
+**2. The stale snapshot still occupies 1.49 GB.**
+Retired by `mv` correctly, and the disk is fine (36 G free), but it can be removed
+once the new behaviour has been observed for a few days.
+
+**3. `USAGE` is recorded but unused.**
+It now has calendar-time value accruing, which was the point. The consumption step
+(decay keyed on last *use* rather than last *write*, and the measurement harness)
+is unbuilt — C39 stages 4 and 5.
+
+**4. Backups: retention untested over time.**
+The prune logic (7 daily + 4 weekly) has never actually pruned anything. Verify
+after a week that it keeps what it should and drops only its own generations.
+
+**5. Stale Hermes turn-lease** (`20260915_220631_c5356f`) — holder pid dead 5.8
+days, 300 s TTL never enforced. Hermes hygiene, unrelated to amem, needs a
+`state.db` backup first.
+
+## Suggested but NOT done — and why
+
+- **Graph in redb tables.** In the original design the graph was to move into
+  redb (`CONCEPT_IDS` / `CONCEPT_NODES` / `CONCEPT_EDGES`). The measured 86×
+  reduction made it unnecessary: ~1 M edges in memory is ~250 MB, and redb tables
+  add migration and schema surface for no current gain. **Revisit only if edge
+  count grows again.**
+- **`type:`-tag decay ladder is in place; the `USAGE`-driven law is not.** The
+  ladder uses kind + query-time floor. The full law (`last_touched`, `H_eff` from
+  read counts) waits on `USAGE` having history.
+- **Condense-before-evict** (summarise items before hard-delete) — unbuilt. The
+  365-day grace makes it non-urgent, not unnecessary.
+- **Synthesis / proposals / dream pass** (C39 stages 5–7) — unbuilt, and opus's
+  view is that the *lexical* graph should not be synthesised; that work belongs to
+  item-level consolidation.
+- **`sqlite`** — considered and rejected: forbidden by workspace rule, and wrong
+  for the design (a second writer + second locking model is the C14/C15 defect
+  class; redb already provides ordered-locality).
+
+## Critical view of amem as it actually stands
+
+**What is genuinely good.** The memory model is no longer naive. Retention is a
+per-kind ladder with a query-time floor, `pinned` survives merges, the grace
+period is 365 days, and knowledge-loss paths have been closed twice with tests
+that fail when the fix is reverted. The store is one process, one file, ~8.6 MB
+for 1,100 items. That is a sound foundation, and the discipline that produced it —
+every fix falsified, every claim measured — is the real asset.
+
+**What is weak, stated plainly.**
+
+1. **The retrieval value is unproven.** The graph is the clearest case: it cost
+   1.46 GB and 9–12 minutes a night and had **no reader**. It is now correct and
+   nearly free, but nothing demonstrates it improves a single query. The same
+   question applies to the re-scoring pass and the type ladder — they are
+   *plausible*, and the harness that would falsify them does not exist. **This is
+   the project's main debt: it has more mechanism than measurement.**
+
+2. **The corpus is dominated by its own activity ledger.** Hundreds of
+   `workspace/activity/*` rows share lanes, half-lives and eviction with
+   architecture decisions. The type ladder mitigates it; it does not fix the
+   structural problem that ephemera and durable rules live in one table.
+
+3. **Nothing records what was believed *before*.** No provenance, no
+   supersession, no `valid_until`. When a decision is overturned the previous
+   position is overwritten. For a system meant to inform implementation, "we
+   believed X until D, now Y, because Z" is exactly the artifact worth keeping.
+
+4. **The system has no idea whether any memory ever helped.** No feedback loop, no
+   read-side signal until today (`USAGE`). Every importance and ranking decision is
+   a guess dressed as a formula.
+
+5. **Operational maturity is thin.** Backups only became real today. There was no
+   restore test before today. One host, one process, no monitoring beyond a
+   summary log.
+
+**The honest summary.** amem is a well-engineered *store* with a memory model that
+has been hardened faster than it has been measured. Today removed a large amount of
+waste (1.2 GB of disk, ~1.7 GB of RAM, 9 minutes a night) and made the graph
+defensible — but the next unit of real progress is not another mechanism. It is
+the measurement harness (C39 stage 4), because until it exists we cannot tell a
+good ranking decision from a bad one, and every further change is faith.
+
+## Next session, in order
+
+1. Run the **leave-one-out lexical recovery** test for the graph lane (no labels
+   needed) — it decides whether the graph gets a reader at all.
+2. Build the **measurement harness** (frozen corpus, real queries from the
+   activity ledger, hit-rate@5, no-loss probe) so ranking changes become
+   falsifiable.
+3. Let `USAGE` accumulate; then the decay law keyed on last *use*.
+4. Remove the retired 1.49 GB snapshot once a few days have confirmed the
+   rebuild path.
