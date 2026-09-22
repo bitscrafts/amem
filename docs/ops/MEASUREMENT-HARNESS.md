@@ -100,9 +100,32 @@ inside `'state-db-corruption-recovery ops hermes-lnx-optimization'`; joining wit
 `+` instead of a space recovers it. That is OR-semantics **dilution** in
 `QueryParser` — a different defect with a different fix.
 
-**Two fixes, neither applied** (C53): (a) index the key and its whole hyphenated
-segments into the full-text document — the fix for the 135; (b) require rare
-terms rather than OR-ing them, or boost by inverse df — the fix for the 6.
+**Fix (a) APPLIED AND MEASURED 2026-09-22** (commit `905c1b3`): a `key_terms`
+field now carries the key and is searched alongside content.
+
+```
+before (content only)   141/1205 = 11.7% unreachable   mean rank 3.10
+after  (key_terms)       90/1209 =  7.4% unreachable   mean rank 2.28
+```
+
+**Fix (b) TRIED AND REJECTED.** AND-first (require all terms, then fill from an OR
+pass) was intended to stop rare-term dilution. It changed nothing (7.6% → 7.7%):
+requiring all terms **excludes** the items it was meant to recover — a target
+matching only the rare term fails the strict pass, and once `k` items match all
+terms the slots fill and the relaxed pass never runs. It trades dilution for
+exclusion. Reverted; a test now pins the dilution as a **known open limitation**
+(8 cases: rarest term hits alone 6/8, combined query 0/8).
+
+**A real bug was found BY an invalid measurement.** Reindex detection keyed on
+`meta_path.exists()`, so a data dir whose `fulltext/` held no index was treated as
+current and served an **empty index at health 200** while keyword search returned
+nothing — the same "looks healthy, does nothing" class as the backup script that
+exited 0. The bad measurement (15.3% "unreachable", plus a missing rebuild log
+line) is what exposed it. Detection is now schema-based.
+
+**Residual 7.4%, still open:** (a′) index the key into a *stored* field so it can
+be returned or explicitly boosted; (b′) a real dilution fix via per-term IDF
+boosting, validated against this probe.
 
 **Do NOT read the 11.7% as ranking loss.** Reachability is the prerequisite, and
 the probe **over-counts loss for this class deliberately**: it queries the key
