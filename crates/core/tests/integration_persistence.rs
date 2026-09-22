@@ -30,6 +30,7 @@ fn config_for(data_dir: PathBuf) -> MemoryConfig {
         embedding_dim: DIM,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     }
 }
 

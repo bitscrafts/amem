@@ -25,6 +25,7 @@ fn temp_config() -> MemoryConfig {
         embedding_dim: 384, // realistic dimension for all-mini-lm-l6-v2
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     }
 }
 

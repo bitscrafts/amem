@@ -33,6 +33,7 @@ async fn make_state(bearer_token: Option<String>) -> AppState {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+    concept_graph_enabled: true,
     };
     let memory: Arc<dyn MemoryService> = Arc::new(
         AgentMemory::new(config, Box::new(MockEmbedder::new(8)))

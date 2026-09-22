@@ -102,6 +102,7 @@ fn store_insight_throughput(c: &mut Criterion) {
                     embedding_dim: 384, // Match default (AllMiniLML6V2)
                     calibration_sample_size: 100,
                     vector_backend: VectorBackendKind::Hnsw,
+                    concept_graph_enabled: true,
                 };
                 let embedder = Box::new(MockEmbedder::new(384));
 
@@ -154,6 +155,7 @@ fn retrieve_semantic_1k(c: &mut Criterion) {
                     embedding_dim: 384,
                     calibration_sample_size: 100,
                     vector_backend: VectorBackendKind::Hnsw,
+                    concept_graph_enabled: true,
                 };
                 let embeder = Box::new(MockEmbedder::new(384));
 
@@ -200,6 +202,7 @@ fn retrieve_semantic_10k(c: &mut Criterion) {
                     embedding_dim: 384,
                     calibration_sample_size: 100,
                     vector_backend: VectorBackendKind::Hnsw,
+                    concept_graph_enabled: true,
                 };
                 let embedder = Box::new(MockEmbedder::new(384));
 
@@ -246,6 +249,7 @@ fn consolidate_1k(c: &mut Criterion) {
                     embedding_dim: 384,
                     calibration_sample_size: 100,
                     vector_backend: VectorBackendKind::Hnsw,
+                    concept_graph_enabled: true,
                 };
                 let embedder = Box::new(MockEmbedder::new(384));
 

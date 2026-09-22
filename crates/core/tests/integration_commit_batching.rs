@@ -40,6 +40,7 @@ async fn open_memory(data_dir: &std::path::Path) -> AgentMemory {
         embedding_dim: DIM,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     AgentMemory::new(config, Box::new(MockEmbedder::new(DIM)))
         .await

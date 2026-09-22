@@ -23,6 +23,7 @@ async fn test_store_and_retrieve_roundtrip() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let embedder = Box::new(MockEmbedder::new(8));
     let memory = AgentMemory::new(config, embedder)
@@ -69,6 +70,7 @@ async fn test_retrieve_by_tag_filters_correctly() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let embedder = Box::new(MockEmbedder::new(8));
     let memory = AgentMemory::new(config, embedder)
@@ -128,6 +130,7 @@ async fn test_store_insight_overwrite_updates_indices_atomically() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let embedder = Box::new(MockEmbedder::new(8));
     let memory = AgentMemory::new(config, embedder)

@@ -23,6 +23,7 @@ async fn make_memory(name: &str) -> AgentMemory {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let embedder = Box::new(MockEmbedder::new(8));
     AgentMemory::new(config, embedder)

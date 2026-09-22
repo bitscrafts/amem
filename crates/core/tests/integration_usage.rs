@@ -23,6 +23,7 @@ async fn make_memory(name: &str) -> AgentMemory {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
         .await
@@ -183,6 +184,7 @@ async fn increments_survive_a_flush_and_a_reopen() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
 
     {

@@ -89,6 +89,7 @@ async fn zero_verdicts_from_a_nonempty_candidate_set_is_an_error() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
         .await
@@ -143,6 +144,7 @@ async fn empty_candidate_set_is_not_an_error() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
         .await
@@ -194,6 +196,7 @@ async fn counters_are_visible_and_disable_llm_still_succeeds() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
         .await

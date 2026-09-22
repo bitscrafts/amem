@@ -111,6 +111,9 @@ async fn main() -> anyhow::Result<()> {
 async fn construct_memory(config: &ServerConfig) -> anyhow::Result<agent_memory_core::AgentMemory> {
     let memory_config = agent_memory_core::MemoryConfig {
         data_dir: config.data_dir.clone(),
+        // spec-05: forwarded from the CLI/env so the graph can be switched off
+        // without a code change (its only reader is unrouted, so off is free).
+        concept_graph_enabled: config.concept_graph_enabled,
         ..Default::default()
     };
     // Load AllMiniLML6V2 (384-dim) via fastembed-onnx.  try_new is a blocking

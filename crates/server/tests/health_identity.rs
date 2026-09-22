@@ -45,6 +45,7 @@ async fn make_state_at(data_dir: PathBuf) -> AppState {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+    concept_graph_enabled: true,
     };
     let memory: Arc<dyn MemoryService> = Arc::new(
         AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
@@ -253,6 +254,7 @@ async fn health_reports_data_dir_that_is_absolute_and_resolved() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+    concept_graph_enabled: true,
     };
     let memory: Arc<dyn MemoryService> = Arc::new(
         AgentMemory::new(config, Box::new(MockEmbedder::new(8)))

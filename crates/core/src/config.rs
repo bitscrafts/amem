@@ -74,6 +74,28 @@ pub struct MemoryConfig {
     /// Which [`VectorBackend`][crate::vector::VectorBackend] implementation
     /// to construct. See [`VectorBackendKind`].
     pub vector_backend: VectorBackendKind,
+
+    /// Whether to build and maintain the co-occurrence concept graph.
+    ///
+    /// **Off is the correct setting today**, and this flag exists so that is a
+    /// configuration change rather than a code change.
+    ///
+    /// The graph is a *derived* index over item text with **no production
+    /// reader**: `AgentMemory::retrieve_related` is the only caller of
+    /// `ConceptGraph::expand_query`, and nothing routes to `retrieve_related` —
+    /// the REST surface has no related endpoint, the MCP search tool calls
+    /// `retrieve_semantic`/`search_with_type`, and consolidation makes no graph
+    /// calls at all. Yet it costs a 1.3 GB JSON snapshot rewritten on every
+    /// commit, ~1.5 GB of resident memory (the graph is held in full and
+    /// reserialised whole), and most of the 9-12 minute consolidation pass.
+    ///
+    /// So switching it off cannot change any retrieval result, and it removes
+    /// the cost outright. It also makes the graph cheaply rebuildable: because
+    /// it is derived from `ITEMS`, retiring the snapshot loses no knowledge.
+    ///
+    /// Default `true` preserves today's behaviour; set
+    /// `AGENT_MEMORY_CONCEPT_GRAPH=0` (or `--no-concept-graph`) to disable.
+    pub concept_graph_enabled: bool,
 }
 
 impl Default for MemoryConfig {
@@ -88,6 +110,9 @@ impl Default for MemoryConfig {
             embedding_dim: 384,
             calibration_sample_size: 256,
             vector_backend: VectorBackendKind::Hnsw,
+            // Kept `true` so this change is behaviour-preserving by default;
+            // the deployment sets it off explicitly. See the field docs.
+            concept_graph_enabled: true,
         }
     }
 }

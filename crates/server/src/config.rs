@@ -80,6 +80,26 @@ pub struct ServerConfig {
     /// `MemoryConfig` directly. Refusing costs nothing and removes a footgun.
     #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
     pub data_dir: PathBuf,
+
+    /// Whether to build and maintain the co-occurrence concept graph.
+    ///
+    /// **Set this off in production.** The graph has no production reader —
+    /// `retrieve_related` is the only caller of `expand_query` and nothing
+    /// routes to it — yet it costs a 1.3 GB snapshot rewritten on every commit,
+    /// ~1.5 GB of RSS, and most of the 9–12 minute consolidation pass. Because
+    /// it is *derived* from `ITEMS`, disabling it cannot change a retrieval
+    /// result and loses no knowledge.
+    ///
+    /// Kept `true` by default so the flag is opt-out: the behaviour of a bare
+    /// `amem` is unchanged, and the deployment turns it off explicitly.
+    /// `--no-concept-graph` disables it.
+    #[arg(
+        long = "concept-graph",
+        env = "AGENT_MEMORY_CONCEPT_GRAPH",
+        default_value_t = true,
+        action = clap::ArgAction::Set
+    )]
+    pub concept_graph_enabled: bool,
 }
 
 #[cfg(test)]

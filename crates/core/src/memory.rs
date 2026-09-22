@@ -214,6 +214,10 @@ pub struct AgentMemory {
     /// the background commit task, which snapshots it to disk after each
     /// fulltext commit (replacing Phase 2's save-per-insert).
     graph: Arc<ConceptGraph>,
+    /// spec-05: when false the concept graph is neither loaded from disk nor
+    /// maintained. See `MemoryConfig::concept_graph_enabled` — nothing reads
+    /// the graph in production, so this removes pure cost and changes nothing.
+    graph_enabled: bool,
     /// Active embedding model.
     embedder: Box<dyn Embedder>,
     /// Number of documents indexed into `fulltext` since the last commit.
@@ -330,8 +334,16 @@ impl AgentMemory {
         // Open or create the tantivy fulltext index.
         let fulltext = Arc::new(FulltextIndex::open_or_create(&data_dir)?);
 
-        // Load (or create empty) the concept graph.
-        let graph = Arc::new(ConceptGraph::load(&data_dir)?);
+        // Load (or create empty) the concept graph. When disabled we build an
+        // EMPTY in-memory graph and never persist it: `ConceptGraph::new()`
+        // has an empty save path, so `save()` is a no-op — which is what makes
+        // this safe without touching every save call site.
+        let graph_enabled = config.concept_graph_enabled;
+        let graph = if graph_enabled {
+            Arc::new(ConceptGraph::load(&data_dir)?)
+        } else {
+            Arc::new(ConceptGraph::new())
+        };
 
         // Attempt to load an optional LLM config from the data directory.
         // A missing file is not an error — Layer 3 is simply inactive.
@@ -355,6 +367,7 @@ impl AgentMemory {
         );
 
         Ok(Self {
+            graph_enabled,
             store,
             vector,
             fulltext,
@@ -428,7 +441,10 @@ impl AgentMemory {
 
             // 3d. Update the in-memory concept graph. Snapshotting to
             //     disk is deferred to the background commit task.
-            let _ = self.graph.index_item(content, &item.metadata.tags);
+            //     Skipped entirely when the graph is disabled (spec-05).
+            if self.graph_enabled {
+                let _ = self.graph.index_item(content, &item.metadata.tags);
+            }
             Ok(())
         })?;
 

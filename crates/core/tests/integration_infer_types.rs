@@ -31,6 +31,7 @@ fn config(data_dir: std::path::PathBuf) -> agent_memory_core::config::MemoryConf
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     }
 }
 

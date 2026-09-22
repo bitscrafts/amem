@@ -32,6 +32,7 @@ async fn test_catalog_extracts_title_and_type_and_strips_type_tags() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let embedder = Box::new(MockEmbedder::new(8));
     let memory = AgentMemory::new(config, embedder)
@@ -91,6 +92,7 @@ async fn test_catalog_sorted_by_importance_desc() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let embedder = Box::new(MockEmbedder::new(8));
     let memory = AgentMemory::new(config, embedder)
@@ -135,6 +137,7 @@ async fn test_catalog_includes_global_and_shared_scopes() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let embedder = Box::new(MockEmbedder::new(8));
     let memory = AgentMemory::new(config, embedder)
@@ -216,6 +219,7 @@ async fn test_upsert_creates_when_key_absent() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let embedder = Box::new(MockEmbedder::new(8));
     let memory = AgentMemory::new(config, embedder)
@@ -264,6 +268,7 @@ async fn test_upsert_enriches_merges_content_tags_importance() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let embedder = Box::new(MockEmbedder::new(8));
     let memory = AgentMemory::new(config, embedder)
@@ -339,6 +344,7 @@ async fn test_upsert_enriched_item_searchable_by_new_tag() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let embedder = Box::new(MockEmbedder::new(8));
     let memory = AgentMemory::new(config, embedder)
@@ -400,6 +406,7 @@ async fn test_lint_flags_orphan_missing_type_and_stale() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let embedder = Box::new(MockEmbedder::new(8));
     let memory = AgentMemory::new(config, embedder)
@@ -536,6 +543,7 @@ async fn test_search_with_type_filter_returns_only_typed_and_up_to_k() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let embedder = Box::new(MockEmbedder::new(8));
     let memory = AgentMemory::new(config, embedder)

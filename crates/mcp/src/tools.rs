@@ -791,6 +791,7 @@ mod tests {
             embedding_dim: 8,
             calibration_sample_size: 4,
             vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
         }
     }
 
@@ -810,6 +811,7 @@ mod tests {
             embedding_dim: 8,
             calibration_sample_size: 4,
             vector_backend: VectorBackendKind::Hnsw,
+            concept_graph_enabled: true,
         };
         let memory: Arc<dyn agent_memory_core::MemoryService> = Arc::new(
             AgentMemory::new(config, Box::new(MockEmbedder::new(8)))

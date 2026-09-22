@@ -25,6 +25,7 @@ async fn test_consolidate_archives_low_importance_stale_items() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
         .await
@@ -84,6 +85,7 @@ async fn test_consolidate_hard_deletes_archived_items_past_grace_period() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
         .await
@@ -162,6 +164,7 @@ async fn test_consolidate_merges_near_duplicate_items() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
         .await
@@ -238,6 +241,7 @@ async fn test_rescore_raises_importance_for_recurring_item() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
         .await
@@ -308,6 +312,7 @@ async fn test_rescore_does_not_lower_importance() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
         .await
@@ -365,6 +370,7 @@ async fn test_rescore_preserves_timestamp() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
         .await
@@ -425,6 +431,7 @@ async fn test_rescore_is_idempotent() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
         .await
@@ -498,6 +505,7 @@ async fn test_rescore_disabled_by_default() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
         .await
@@ -578,6 +586,7 @@ async fn pinned_case(
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
         .await
@@ -680,6 +689,7 @@ async fn pin_skip_counter_is_zero_without_candidates() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
         .await
@@ -732,6 +742,7 @@ async fn memory_with_one_archivable(name: &str) -> AgentMemory {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
     };
     let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
         .await
