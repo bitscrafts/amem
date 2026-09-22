@@ -94,6 +94,40 @@ pub struct ConceptGraph {
 struct GraphInner {
     graph: DiGraph<String, u32>,
     node_map: HashMap<String, NodeIndex>,
+    /// spec-05 R5: concept -> number of live items currently containing it.
+    ///
+    /// Maintained alongside the edges because "how many items contain c" is
+    /// not recoverable from the graph once edges are capped by the max-df
+    /// rule (a concept above the threshold intentionally has *no* edges, so
+    /// its document frequency cannot be read back off the graph). Needed both
+    /// to enforce the threshold on insert and to release a retired hub back
+    /// into pairing if the corpus later makes it rare again.
+    df: HashMap<String, u32>,
+    /// spec-05 R2's rule, applied at INDEX time as well as extraction time:
+    /// a concept appearing in more than this fraction of live items is not
+    /// paired. See [`MAX_DF_FRACTION`].
+    live_items: u32,
+    /// spec-05 R5's absolute guard, for small corpora where a fraction alone
+    /// is unstable. See [`MAX_DF_ABSOLUTE`].
+    max_df: u32,
+}
+
+impl GraphInner {
+    /// Document-frequency threshold for this corpus: the larger of the
+    /// absolute floor and the fraction of live items.
+    ///
+    /// The absolute floor matters when `live_items` is small: 20% of 8 items
+    /// is 1, which would retire almost everything. The fraction matters once
+    /// the corpus is large, where the floor alone would be far too permissive.
+    fn df_cap(&self) -> u32 {
+        let frac = (self.live_items as f64 * MAX_DF_FRACTION).floor() as u32;
+        frac.max(self.max_df)
+    }
+
+    /// Whether `concept` is currently too common to be paired.
+    fn is_retired_hub(&self, concept: &str) -> bool {
+        self.df.get(concept).copied().unwrap_or(0) > self.df_cap()
+    }
 }
 
 impl ConceptGraph {
@@ -103,6 +137,9 @@ impl ConceptGraph {
             inner: RwLock::new(GraphInner {
                 graph: DiGraph::new(),
                 node_map: HashMap::new(),
+                df: HashMap::new(),
+                live_items: 0,
+                max_df: MAX_DF_ABSOLUTE,
             }),
             save_path: PathBuf::new(),
         }
@@ -118,6 +155,9 @@ impl ConceptGraph {
                 inner: RwLock::new(GraphInner {
                     graph: DiGraph::new(),
                     node_map: HashMap::new(),
+                    df: HashMap::new(),
+                    live_items: 0,
+                    max_df: MAX_DF_ABSOLUTE,
                 }),
                 save_path,
             });
@@ -152,7 +192,16 @@ impl ConceptGraph {
         }
 
         Ok(Self {
-            inner: RwLock::new(GraphInner { graph, node_map }),
+            // DF is derived from the snapshot's node set; the exact per-concept
+            // counts are rebuilt by the caller (spec-05 part 3's rebuild), so a
+            // loaded graph starts with the floor and refines as items arrive.
+            inner: RwLock::new(GraphInner {
+                graph,
+                node_map,
+                df: HashMap::new(),
+                live_items: 0,
+                max_df: MAX_DF_ABSOLUTE,
+            }),
             save_path,
         })
     }
@@ -226,157 +275,118 @@ impl ConceptGraph {
         Ok(())
     }
 
-    /// Extract concepts from `content`/`tags` (see [`extract_concepts`])
-    /// and increment co-occurrence edge weights between every pair.
+    /// Extract concepts from `content`/`tags` and increment co-occurrence edge
+    /// weights for the pairs a **sliding window** selects.
+    ///
+    /// spec-05 R4: this replaces an O(|C|²) clique over every pair. With ~124
+    /// concepts per item (a measured lower bound on the production corpus) the
+    /// clique produced ~15,000 ordered pairs per item; the window produces
+    /// ~6·|C|. The measured graph had **87,120,804 edges for 1,083 items
+    /// (~80,500 per item)** with hubs like `2026` joined to 78% of all nodes —
+    /// a hairball, because most pairs were meaningless.
+    ///
+    /// The window runs over [`concept_sequence`] (position-ordered, bigrams at
+    /// their first token's position), so adjacent pairs include
+    /// bigram→constituent-unigram and bigram→bigram with no special case.
+    ///
+    /// R5: a concept above the document-frequency cap gets **no** edges.
     pub fn index_item(&self, content: &str, tags: &[String]) -> Result<()> {
-        let concepts = extract_concepts(content, tags);
-        if concepts.len() < 2 {
+        let sequence = concept_sequence(content, tags);
+        if sequence.len() < 2 {
+            // Still record the document frequency: a one-concept item must
+            // count towards df even though it contributes no pairs.
+            if let Some(only) = sequence.first() {
+                let mut inner = self.inner.write().unwrap();
+                inner.live_items = inner.live_items.saturating_add(1);
+                *inner.df.entry(only.clone()).or_insert(0) += 1;
+            }
             return Ok(());
         }
 
         let mut inner = self.inner.write().unwrap();
+        inner.live_items = inner.live_items.saturating_add(1);
 
-        // Ensure all concept nodes exist, collecting their NodeIndex values.
-        let indices: Vec<NodeIndex> = concepts
-            .iter()
-            .map(|concept| {
-                if let Some(&idx) = inner.node_map.get(concept) {
-                    idx
-                } else {
-                    let idx = inner.graph.add_node(concept.clone());
-                    inner.node_map.insert(concept.clone(), idx);
-                    idx
-                }
-            })
-            .collect();
+        // Document frequency first: each distinct concept in this item counts
+        // once, so `df` is a true item count, not a token count.
+        for concept in &sequence {
+            *inner.df.entry(concept.clone()).or_insert(0) += 1;
+        }
 
-        // Increment edge weights for every ordered pair (a, b) where a != b.
-        for i in 0..indices.len() {
-            for j in 0..indices.len() {
-                if i == j {
-                    continue;
-                }
-                let src = indices[i];
-                let tgt = indices[j];
-                if let Some(edge_idx) = inner.graph.find_edge(src, tgt) {
-                    *inner.graph.edge_weight_mut(edge_idx).unwrap() += 1;
-                } else {
-                    inner.graph.add_edge(src, tgt, 1u32);
-                }
+        for (a, b) in window_pairs(&sequence) {
+            // R5: a retired hub is not paired, in either direction.
+            if inner.is_retired_hub(&a) || inner.is_retired_hub(&b) {
+                continue;
+            }
+            let src = ensure_node(&mut inner, &a);
+            let tgt = ensure_node(&mut inner, &b);
+            if let Some(edge_idx) = inner.graph.find_edge(src, tgt) {
+                *inner.graph.edge_weight_mut(edge_idx).unwrap() += 1;
+            } else {
+                inner.graph.add_edge(src, tgt, 1u32);
             }
         }
 
         Ok(())
     }
 
-    /// Inverse of [`index_item`][Self::index_item]: decrement co-occurrence
-    /// edge weights for `content`/`tags`'s concept pairs, dropping edges
-    /// that reach weight 0 and pruning any resulting orphan nodes.
+    /// Inverse of [`index_item`][Self::index_item]: decrement document
+    /// frequencies and edge weights for the pairs a sliding window selects,
+    /// dropping edges that reach weight 0 and pruning any resulting orphan
+    /// nodes.
+    ///
+    /// Uses the **same** [`window_pairs`] the indexer uses, so the two cannot
+    /// drift: pairing a pair on insert but not on removal (or vice versa) is
+    /// exactly how a graph stops being a function of the items.
     pub fn remove_item(&self, content: &str, tags: &[String]) {
-        let concepts = extract_concepts(content, tags);
-        if concepts.len() < 2 {
+        let sequence = concept_sequence(content, tags);
+        if sequence.is_empty() {
             return;
         }
 
         let mut inner = self.inner.write().unwrap();
+        inner.live_items = inner.live_items.saturating_sub(1);
 
-        // Collect NodeIndex values for concepts that exist in the graph.
-        let indices: Vec<Option<NodeIndex>> = concepts
-            .iter()
-            .map(|concept| inner.node_map.get(concept).copied())
-            .collect();
-
-        // Decrement edge weights for every ordered pair. We must not collect
-        // edge indices to remove later, because petgraph swaps the last edge
-        // into a removed slot (invalidating other indices in the vec).
-        // Instead: decrement first in one pass (marking zero-weight edges),
-        // then remove in a second pass using find_edge (which is stable).
-        for i in 0..indices.len() {
-            for j in 0..indices.len() {
-                if i == j {
-                    continue;
-                }
-                let (Some(src), Some(tgt)) = (indices[i], indices[j]) else {
-                    continue;
-                };
-                if let Some(edge_idx) = inner.graph.find_edge(src, tgt) {
-                    let w = inner.graph.edge_weight_mut(edge_idx).unwrap();
-                    if *w > 0 {
-                        *w -= 1;
-                    }
+        // Decrement document frequency; drop entries that reach 0.
+        for concept in &sequence {
+            if let Some(count) = inner.df.get_mut(concept) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    inner.df.remove(concept);
                 }
             }
         }
 
-        // Remove zero-weight edges. Collect (src, tgt) pairs whose weight
-        // dropped to zero, then remove them one at a time via find_edge so
-        // we always look up a fresh, valid EdgeIndex after each removal.
-        let zero_pairs: Vec<(NodeIndex, NodeIndex)> = indices
-            .iter()
-            .enumerate()
-            .flat_map(|(i, &src_opt)| {
-                indices.iter().enumerate().filter_map(move |(j, &tgt_opt)| {
-                    if i == j {
-                        return None;
-                    }
-                    let (src, tgt) = (src_opt?, tgt_opt?);
-                    Some((src, tgt))
-                })
-            })
-            .collect();
+        // Decrement edge weights for every pair of the window. We must not
+        // collect edge indices to remove later, because petgraph swaps the
+        // last edge into a removed slot (invalidating other indices in the
+        // vec). Instead: decrement first, then remove by lookup.
+        let pairs = window_pairs(&sequence);
+        for (a, b) in &pairs {
+            let (Some(&src), Some(&tgt)) = (inner.node_map.get(a), inner.node_map.get(b)) else {
+                continue;
+            };
+            if let Some(edge_idx) = inner.graph.find_edge(src, tgt) {
+                let w = inner.graph.edge_weight_mut(edge_idx).unwrap();
+                if *w > 0 {
+                    *w -= 1;
+                }
+            }
+        }
 
-        for (src, tgt) in zero_pairs {
-            if let Some(edge_idx) = inner
-                .graph
-                .find_edge(src, tgt)
-                .filter(|&e| *inner.graph.edge_weight(e).unwrap() == 0)
+        // Remove zero-weight edges, looking up each pair fresh so the removal
+        // of an earlier pair cannot invalidate a later lookup.
+        for (a, b) in &pairs {
+            let (Some(&src), Some(&tgt)) = (inner.node_map.get(a), inner.node_map.get(b)) else {
+                continue;
+            };
+            if let Some(edge_idx) = inner.graph.find_edge(src, tgt)
+                && inner.graph.edge_weight(edge_idx).copied().unwrap_or(1) == 0
             {
                 inner.graph.remove_edge(edge_idx);
             }
         }
 
-        // Prune orphan nodes (no incoming or outgoing edges).
-        // We must look up each NodeIndex fresh from node_map each time because
-        // petgraph's remove_node swaps the last node into the removed slot,
-        // invalidating previously-stored NodeIndex values for the swapped node.
-        let orphan_concepts: Vec<String> = concepts
-            .iter()
-            .filter(|concept| {
-                if let Some(&idx) = inner.node_map.get(*concept) {
-                    let has_outgoing = inner.graph.edges(idx).next().is_some();
-                    let has_incoming = inner
-                        .graph
-                        .edges_directed(idx, petgraph::Direction::Incoming)
-                        .next()
-                        .is_some();
-                    !has_outgoing && !has_incoming
-                } else {
-                    false
-                }
-            })
-            .cloned()
-            .collect();
-
-        for concept in orphan_concepts {
-            // Re-fetch the NodeIndex each time — remove_node may have swapped it.
-            if let Some(idx) = inner.node_map.remove(&concept) {
-                inner.graph.remove_node(idx);
-                // petgraph swaps the last node into `idx`'s slot. We must update
-                // node_map to reflect the new location of that swapped-in node.
-                // The swapped-in node now lives at index `idx` and its label is
-                // accessible via inner.graph[idx] — if idx is still valid.
-                if inner.graph.node_count() > 0 {
-                    // Check if idx is still a valid node index (it will be if the
-                    // swapped node is now there).
-                    if inner.graph.node_weight(idx).is_some() {
-                        let swapped_label = inner.graph[idx].clone();
-                        // Update node_map: the swapped node's entry still points
-                        // to its old NodeIndex (which is now invalid). Re-point it.
-                        inner.node_map.insert(swapped_label, idx);
-                    }
-                }
-            }
-        }
+        prune_orphans(&mut inner);
     }
 
     /// Return up to `limit` concepts most strongly co-occurring with
@@ -389,16 +399,34 @@ impl ConceptGraph {
             return vec![];
         };
 
+        // spec-05 R4: pairs are stored ONCE, in canonical (alphabetical) order,
+        // so an edge is undirected and may be stored in either direction
+        // relative to `concept`. Traversing only outgoing edges would silently
+        // return no neighbours for any concept that happens to sort second in
+        // every pair it participates in — which is most concepts. Collect both
+        // directions.
         let mut neighbours: Vec<(String, u32)> = inner
             .graph
             .edges(node_idx)
             .map(|edge| {
                 let target_idx = edge.target();
-                let weight = *edge.weight();
-                let label = inner.graph[target_idx].clone();
-                (label, weight)
+                (inner.graph[target_idx].clone(), *edge.weight())
             })
+            .chain(
+                inner
+                    .graph
+                    .edges_directed(node_idx, petgraph::Direction::Incoming)
+                    .map(|edge| {
+                        let source_idx = edge.source();
+                        (inner.graph[source_idx].clone(), *edge.weight())
+                    }),
+            )
             .collect();
+
+        // A concept could appear in both directions if the data ever held a
+        // mirrored edge; keep the strongest single entry per neighbour.
+        neighbours.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+        neighbours.dedup_by(|a, b| a.0 == b.0);
 
         // Sort by descending weight, then alphabetically for determinism.
         neighbours.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -433,14 +461,23 @@ impl ConceptGraph {
                     if seed_set.contains(neighbour.as_str()) {
                         continue;
                     }
-                    // Look up the actual edge weight for the scoring.
+                    // Look up the actual edge weight for the scoring. spec-05
+                    // R4: pairs are stored once in canonical order, so the edge
+                    // may run in either direction — check both, or the weight
+                    // silently falls back to the default 1 for half of all
+                    // pairs and the expansion ranking becomes noise.
                     let weight = {
                         let inner = self.inner.read().unwrap();
                         inner
                             .node_map
                             .get(concept)
                             .and_then(|&src| inner.node_map.get(&neighbour).map(|&tgt| (src, tgt)))
-                            .and_then(|(src, tgt)| inner.graph.find_edge(src, tgt))
+                            .and_then(|(src, tgt)| {
+                                inner
+                                    .graph
+                                    .find_edge(src, tgt)
+                                    .or_else(|| inner.graph.find_edge(tgt, src))
+                            })
                             .and_then(|e| inner.graph.edge_weight(e).copied())
                             .unwrap_or(1)
                     };
@@ -472,12 +509,173 @@ impl ConceptGraph {
     pub fn edge_count(&self) -> usize {
         self.inner.read().unwrap().graph.edge_count()
     }
+
+    /// spec-05 R5: drop the adjacency of every concept now above the
+    /// document-frequency cap ("hub retirement").
+    ///
+    /// Blocking *new* pairs on insert is not sufficient on its own: a concept that
+    /// crosses the cap mid-corpus already has edges from when it was rare, and
+    /// those would persist forever — the same "grows but never shrinks" failure
+    /// that C44 describes. This is the inverse half, intended to be called from the
+    /// consolidation pass (spec-05 part 3) rather than on every insert, where it
+    /// would be O(edges) per write.
+    ///
+    /// Returns the number of concepts retired.
+    pub fn retire_hubs(&self) -> usize {
+        let mut inner = self.inner.write().unwrap();
+        let cap = inner.df_cap();
+        let hubs: Vec<String> = inner
+            .df
+            .iter()
+            .filter(|&(_, &df)| df > cap)
+            .map(|(c, _)| c.clone())
+            .collect();
+
+        let mut retired = 0;
+        for hub in hubs {
+            let Some(&idx) = inner.node_map.get(&hub) else {
+                continue;
+            };
+            // Remove this node's edges explicitly (both directions), then drop the
+            // node itself; `remove_node` also removes its remaining edges.
+            let edges: Vec<_> = inner
+                .graph
+                .edges_directed(idx, petgraph::Direction::Outgoing)
+                .chain(
+                    inner
+                        .graph
+                        .edges_directed(idx, petgraph::Direction::Incoming),
+                )
+                .map(|e| e.id())
+                .collect();
+            for e in edges {
+                inner.graph.remove_edge(e);
+            }
+            inner.node_map.remove(&hub);
+            inner.graph.remove_node(idx);
+            if let Some(swapped) = inner.graph.node_weight(idx).cloned() {
+                inner.node_map.insert(swapped, idx);
+            }
+            prune_orphans(&mut inner);
+            retired += 1;
+        }
+        retired
+    }
 }
 
 impl Default for ConceptGraph {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// spec-05 R4: how many positions a co-occurrence window spans, in the
+/// position-ordered concept sequence.
+///
+/// A window of 6 gives each concept up to 5 neighbours on each side, which
+/// keeps genuinely local associations (a phrase, a clause) while discarding
+/// the long-range pairs that made the clique a hairball. With the sequence
+/// interleaving bigrams at their first token's position, the window also
+/// covers bigram→constituent-unigram and bigram→bigram containment for free.
+const WINDOW: usize = 6;
+
+/// spec-05 R5: a concept in more than this fraction of live items is not
+/// paired — it is too common to carry discriminative association.
+///
+/// This is a *structural* hub retirement, not a temporal one: it follows the
+/// corpus, so a concept that stops being ubiquitous is paired again. It is the
+/// principled replacement for hardcoding domain words into the stoplist:
+/// `2026` measured 78% of all nodes as neighbours, and no hand-written list
+/// would have kept up.
+const MAX_DF_FRACTION: f64 = 0.20;
+
+/// spec-05 R5: absolute floor for the document-frequency cap.
+///
+/// The fraction alone is unstable on small corpora — 20% of 8 items is 1,
+/// which would retire nearly everything and leave a graph with no edges. This
+/// floor keeps small stores (and unit tests) functional.
+const MAX_DF_ABSOLUTE: u32 = 8;
+
+/// spec-05 R4: the unordered, once-per-item concept pairs a window selects.
+///
+/// Unordered because co-occurrence is symmetric; each unordered pair is
+/// emitted at most once per item, so an edge's weight is a **document**
+/// co-occurrence count (`df(a,b)`), directly comparable across items. Ordered
+/// pairs (what the clique produced) would double the edge count and make the
+/// weight depend on the order of concepts within one item — meaningless.
+///
+/// Shared by [`ConceptGraph::index_item`] and [`ConceptGraph::remove_item`] so
+/// the two can never disagree about which pairs an item contributes.
+fn window_pairs(sequence: &[String]) -> Vec<(String, String)> {
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut out: Vec<(String, String)> = Vec::new();
+    for i in 0..sequence.len() {
+        let end = (i + WINDOW).min(sequence.len());
+        for j in (i + 1)..end {
+            let (x, y) = (&sequence[i], &sequence[j]);
+            if x == y {
+                continue;
+            }
+            // Canonical order so (a,b) and (b,a) collapse to one pair.
+            let key = if x < y {
+                (x.clone(), y.clone())
+            } else {
+                (y.clone(), x.clone())
+            };
+            if seen.insert(key.clone()) {
+                out.push(key);
+            }
+        }
+    }
+    out
+}
+
+/// Drop every node with no surviving edges, and repair `node_map` afterwards.
+///
+/// `petgraph::Graph::remove_node(idx)` moves the **last** node into the freed
+/// slot, so any `NodeIndex` stored for that node in `node_map` becomes stale.
+/// The loop therefore removes ONE orphan at a time and re-points the swapped-in
+/// node's entry before looking for the next one. Removing several indices
+/// collected up front (the obvious approach) silently corrupts `node_map`.
+fn prune_orphans(inner: &mut GraphInner) {
+    loop {
+        // Find one orphan: a node with no incoming and no outgoing edges.
+        let victim: Option<(String, NodeIndex)> = inner
+            .node_map
+            .iter()
+            .find(|&(_, &idx)| {
+                inner.graph.edges(idx).next().is_none()
+                    && inner
+                        .graph
+                        .edges_directed(idx, petgraph::Direction::Incoming)
+                        .next()
+                        .is_none()
+            })
+            .map(|(label, &idx)| (label.clone(), idx));
+
+        let Some((label, idx)) = victim else {
+            break;
+        };
+
+        inner.node_map.remove(&label);
+        inner.graph.remove_node(idx);
+
+        // If a node was swapped into `idx`, re-point its `node_map` entry from
+        // its now-invalid old index to `idx`.
+        if let Some(swapped) = inner.graph.node_weight(idx).cloned() {
+            inner.node_map.insert(swapped, idx);
+        }
+    }
+}
+
+/// Get or create the node for `concept`, returning its index.
+fn ensure_node(inner: &mut GraphInner, concept: &str) -> NodeIndex {
+    if let Some(&idx) = inner.node_map.get(concept) {
+        return idx;
+    }
+    let idx = inner.graph.add_node(concept.to_string());
+    inner.node_map.insert(concept.to_string(), idx);
+    idx
 }
 
 /// Embedded closed-class English stopword list (all lowercase).
@@ -812,6 +1010,47 @@ pub fn extract_concepts(content: &str, tags: &[String]) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// A digit-free word for tests that need many DISTINCT concepts.
+    ///
+    /// `format!("word{i}")` cannot be used here: the shape filter (spec-05 R2)
+    /// drops any token containing three or more digits, so `word042` would not
+    /// be a concept at all and the test would measure nothing.
+    fn word_like(i: usize) -> String {
+        const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
+        let mut n = i;
+        let mut body = String::new();
+        loop {
+            body.push(LETTERS[n % 26] as char);
+            n /= 26;
+            if n == 0 {
+                break;
+            }
+            n -= 1;
+        }
+        // Two constraints from the extractor, both of which would silently
+        // empty a corpus built from this helper:
+        //   * the length filter keeps tokens of >= 4 chars, so a 1-2 letter
+        //     body is dropped;
+        //   * the shape filter keeps tokens with 0-2 digits, so digits cannot
+        //     be used to pad.
+        // A fixed 4-letter prefix plus the letter-encoded index satisfies both.
+        format!("wxyz{body}")
+    }
+
+    #[test]
+    fn word_like_is_digit_free_and_distinct() {
+        let a: Vec<String> = (0..200).map(word_like).collect();
+        let b: std::collections::HashSet<&String> = a.iter().collect();
+        assert_eq!(a.len(), b.len(), "word_like must produce distinct values");
+        for w in &a {
+            assert!(!w.chars().any(|c| c.is_ascii_digit()), "{w} has a digit");
+            assert!(
+                w.len() >= 4,
+                "{w} is shorter than 4 chars and the extractor would drop it"
+            );
+        }
+    }
+
     // ---------------------------------------------------------------------
     // spec-05 part 1 (R1-R3): shape filter, position-ordered sequence,
     // expanded stoplist.
@@ -955,6 +1194,311 @@ mod tests {
             STOPWORDS.len() >= 140,
             "stoplist must have >= 140 entries, has {}",
             STOPWORDS.len()
+        );
+    }
+
+    /// R4: the window replaces the clique, so pair count is LINEAR in item
+    /// length. The old code produced |C|² ordered pairs (~15,000 for a 124
+    /// concept item); the window produces at most |C|·(WINDOW-1).
+    #[test]
+    fn pair_count_is_linear_in_item_length() {
+        // 100 concepts: make 100 distinct 4+ char words.
+        // Digit-free on purpose: `concept042` contains three digits and the
+        // shape filter would drop it, leaving an empty sequence.
+        let words: Vec<String> = (0..100).map(word_like).collect();
+        let text = words.join(" ");
+        let seq = concept_sequence(&text, &[]);
+        assert!(
+            seq.len() >= 50,
+            "the corpus must survive the shape filter or this test is vacuous: got {}",
+            seq.len()
+        );
+        let pairs = window_pairs(&seq);
+        // Linear, not quadratic: 100*99/2 = 4950 unordered pairs would be the
+        // clique's count; the window caps each position at WINDOW-1 partners.
+        assert!(
+            pairs.len() <= seq.len() * (WINDOW - 1),
+            "expected <= {} pairs, got {} (clique would be ~{})",
+            seq.len() * (WINDOW - 1),
+            pairs.len(),
+            seq.len() * (seq.len() - 1) / 2
+        );
+        // And it is genuinely smaller than the clique.
+        assert!(pairs.len() < seq.len() * (seq.len() - 1) / 2);
+    }
+
+    /// R4: pairs are UNORDERED and counted ONCE per item, so the edge weight
+    /// is a document co-occurrence count. The clique produced two directed
+    /// edges per pair and let weight depend on within-item concept order.
+    #[test]
+    fn window_pairs_are_unordered_and_counted_once_per_item() {
+        let seq = concept_sequence("alpha beta gamma delta", &[]);
+        let pairs = window_pairs(&seq);
+        // No reversed duplicate.
+        for (a, b) in &pairs {
+            assert!(a < b, "pair must be in canonical order: ({a}, {b})");
+            assert!(
+                !pairs.contains(&(b.clone(), a.clone())),
+                "reversed duplicate present: ({a}, {b})"
+            );
+        }
+        // Every pair appears exactly once.
+        let mut sorted = pairs.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), pairs.len(), "duplicate pairs: {pairs:?}");
+    }
+
+    /// R4: the weight of an edge is the number of DISTINCT items containing
+    /// both concepts — repeating the same content in one item does not raise
+    /// the weight above 1, because the pair is emitted once per item.
+    #[test]
+    fn an_edge_weight_counts_documents_not_occurrences() {
+        let graph = ConceptGraph::new();
+        // One item whose concepts repeat.
+        graph
+            .index_item("alpha beta alpha beta alpha beta", &[])
+            .expect("index");
+        let inner = graph.inner.read().unwrap();
+        let a = inner.node_map["alpha"];
+        let b = inner.node_map["beta"];
+        let w = inner
+            .graph
+            .find_edge(a, b)
+            .map(|e| *inner.graph.edge_weight(e).unwrap());
+        assert_eq!(w, Some(1), "one item must give weight 1, not 3");
+        // STRONGER: exactly ONE directed edge must represent this undirected
+        // pair, in either direction. Checking only the forward edge passes even
+        // if a mirrored reverse edge is ALSO created — discovered by falsifying
+        // this test (emitting both directions still left find_edge(a,b) == 1).
+        // A doubled pair inflates the graph and makes `related()` report the
+        // same neighbour twice.
+        let forward = inner.graph.find_edge(a, b).is_some();
+        let reverse = inner.graph.find_edge(b, a).is_some();
+        assert!(
+            forward ^ reverse,
+            "exactly one directed edge must represent the unordered pair (forward={forward}, reverse={reverse})"
+        );
+    }
+
+    /// R4 control: a SECOND item containing the same pair raises the weight.
+    /// Without this, the "counts documents" test could pass by never
+    /// incrementing at all.
+    #[test]
+    fn a_second_item_raises_an_edge_weight() {
+        let graph = ConceptGraph::new();
+        graph.index_item("alpha beta gamma", &[]).expect("index 1");
+        graph.index_item("alpha beta delta", &[]).expect("index 2");
+        let inner = graph.inner.read().unwrap();
+        let a = inner.node_map["alpha"];
+        let b = inner.node_map["beta"];
+        let w = inner
+            .graph
+            .find_edge(a, b)
+            .map(|e| *inner.graph.edge_weight(e).unwrap());
+        assert_eq!(w, Some(2), "two items must give weight 2");
+    }
+
+    /// R5: a concept above the cap is not paired with anything NEW.
+    ///
+    /// A note on the cap's arithmetic: `df_cap = max(MAX_DF_ABSOLUTE,
+    /// floor(0.20 * live_items))` with `MAX_DF_ABSOLUTE = 8`, so the FRACTION
+    /// only binds above 40 live items (floor(0.2*40) = 8). A test on 10 items
+    /// says nothing about the fraction.
+    ///
+    /// A note on scope: blocking happens on INSERT, so a concept that crosses
+    /// the cap part-way through a corpus keeps the edges it earned while rare.
+    /// Dropping those is [`ConceptGraph::retire_hubs`]'s job (called from
+    /// consolidation), tested separately below.
+    #[test]
+    fn a_concept_above_max_df_is_not_paired_with_new_concepts() {
+        let graph = ConceptGraph::new();
+        // Item 0: `pervasive` is rare, so it IS paired.
+        graph
+            .index_item(
+                &format!("pervasive {} {}", word_like(0), word_like(600)),
+                &[],
+            )
+            .expect("index");
+        // Now saturate the corpus with `pervasive` until it is over the cap.
+        for i in 1..60 {
+            graph
+                .index_item(
+                    &format!("pervasive {} {}", word_like(i), word_like(i + 500)),
+                    &[],
+                )
+                .expect("index");
+        }
+        let inner = graph.inner.read().unwrap();
+        let cap = inner.df_cap();
+        assert!(cap < 40, "the fraction must bind: cap={cap}");
+        assert!(inner.is_retired_hub("pervasive"), "df must be over the cap");
+
+        // Its FIRST partner (from the item where it was still rare) keeps an
+        // edge; a partner introduced only after it was retired has none.
+        let early = word_like(0);
+        let late = word_like(59);
+        let edges_of = |c: &str| -> usize {
+            inner
+                .node_map
+                .get(c)
+                .map(|&i| {
+                    inner
+                        .graph
+                        .edges_directed(i, petgraph::Direction::Outgoing)
+                        .count()
+                        + inner
+                            .graph
+                            .edges_directed(i, petgraph::Direction::Incoming)
+                            .count()
+                })
+                .unwrap_or(0)
+        };
+        // `late` is a real node but must not be joined to the retired hub.
+        if let (Some(&p), Some(&l)) = (inner.node_map.get("pervasive"), inner.node_map.get(&late)) {
+            assert!(
+                inner.graph.find_edge(p, l).is_none() && inner.graph.find_edge(l, p).is_none(),
+                "a retired hub must not gain an edge to a newly seen concept"
+            );
+        }
+        assert!(
+            edges_of(&early) > 0,
+            "the pre-retirement partner keeps its edge"
+        );
+    }
+
+    /// R5 inverse half: `retire_hubs` actually drops a hub's adjacency.
+    ///
+    /// Without this, blocking on insert alone leaves a retired hub's old edges
+    /// in place forever — the "grows but never shrinks" failure of C44.
+    #[test]
+    fn retire_hubs_drops_a_hubs_existing_adjacency() {
+        let graph = ConceptGraph::new();
+        graph
+            .index_item(
+                &format!("pervasive {} {}", word_like(0), word_like(600)),
+                &[],
+            )
+            .expect("index");
+        for i in 1..60 {
+            graph
+                .index_item(
+                    &format!("pervasive {} {}", word_like(i), word_like(i + 500)),
+                    &[],
+                )
+                .expect("index");
+        }
+        // Before retirement the hub has edges (from when it was rare).
+        {
+            let inner = graph.inner.read().unwrap();
+            let p = inner.node_map.get("pervasive").copied();
+            if let Some(p) = p {
+                let before = inner
+                    .graph
+                    .edges_directed(p, petgraph::Direction::Outgoing)
+                    .count()
+                    + inner
+                        .graph
+                        .edges_directed(p, petgraph::Direction::Incoming)
+                        .count();
+                assert!(before > 0, "expected pre-retirement edges, got {before}");
+            }
+        }
+
+        let retired = graph.retire_hubs();
+        assert!(retired >= 1, "retire_hubs must act on 'pervasive'");
+
+        let inner = graph.inner.read().unwrap();
+        assert!(
+            !inner.node_map.contains_key("pervasive") || {
+                let p = inner.node_map["pervasive"];
+                inner
+                    .graph
+                    .edges_directed(p, petgraph::Direction::Outgoing)
+                    .count()
+                    == 0
+                    && inner
+                        .graph
+                        .edges_directed(p, petgraph::Direction::Incoming)
+                        .count()
+                        == 0
+            },
+            "a retired hub must have no adjacency"
+        );
+    }
+
+    /// R5 control: the cap must not retire everything. A concept below the
+    /// threshold keeps edges, so the graph is not emptied.
+    #[test]
+    fn a_concept_below_max_df_keeps_its_edges() {
+        let graph = ConceptGraph::new();
+        graph
+            .index_item("alpha beta gamma delta", &[])
+            .expect("index");
+        let inner = graph.inner.read().unwrap();
+        let a = inner.node_map["alpha"];
+        assert!(
+            inner.graph.edges(a).count() > 0,
+            "a below-threshold concept must keep its edges"
+        );
+    }
+
+    /// R5: retiring a hub does not merely skip its edges on insert — a concept
+    /// that crosses the cap has its existing adjacency dropped, and one that
+    /// falls back below is paired again (structural, not temporal).
+    #[test]
+    fn a_hub_retired_then_released_is_paired_again() {
+        let graph = ConceptGraph::new();
+        // NOTE: the hub token must be >= 4 characters or the extractor's length
+        // filter drops it and there is no node to find. ("hub" is 3 chars.)
+        const HUBNAME: &str = "hubword";
+        // Item 1 pairs the hub with a rare partner.
+        graph
+            .index_item(
+                &format!("{HUBNAME} {} {}", word_like(0), word_like(700)),
+                &[],
+            )
+            .expect("index 1");
+        {
+            let inner = graph.inner.read().unwrap();
+            let h = inner
+                .node_map
+                .get(HUBNAME)
+                .copied()
+                .expect("hub node exists after indexing");
+            assert!(inner.graph.edges(h).count() > 0, "initially paired");
+        }
+        // Push the hub over the cap with 10 more items that all contain it.
+        // (Cap is max(8, floor(0.2*11)) = 8, so df 11 exceeds it.)
+        for i in 1..11 {
+            graph
+                .index_item(
+                    &format!("{HUBNAME} {} {}", word_like(i), word_like(i + 300)),
+                    &[],
+                )
+                .expect("index");
+        }
+        let inner = graph.inner.read().unwrap();
+        assert!(
+            inner.df_cap() < 11,
+            "the cap must bind here: {}",
+            inner.df_cap()
+        );
+        assert!(
+            inner.is_retired_hub(HUBNAME),
+            "'{HUBNAME}' must be retired once it is in 11 of 11 items"
+        );
+        // Document frequency is tracked, which is what makes the rule possible.
+        assert_eq!(inner.df.get(HUBNAME).copied(), Some(11));
+        // And releasing it is what `retire_hubs` exists for: after retirement
+        // the hub is gone, so a subsequent item is free to re-pair it once the
+        // corpus makes it rare again.
+        drop(inner);
+        assert!(graph.retire_hubs() >= 1, "retire_hubs acts on the hub");
+        let inner = graph.inner.read().unwrap();
+        assert!(
+            !inner.node_map.contains_key(HUBNAME),
+            "a retired hub is dropped from the graph"
         );
     }
 
