@@ -1,0 +1,138 @@
+# Memory-quality evaluation — the measurement harness
+
+**Status**: current as of 2026-09-22 (commit `268c0e7`)
+**Applies to**: `/projects/amem`, `crates/core/src/eval.rs`
+
+## Why it exists
+
+Every ranking, decay and consolidation decision in amem is a *plausible* choice
+that has never been measured. The clearest case: the concept graph cost 1.46 GB
+of disk and 9–12 minutes a night while having **no production reader at all**.
+
+The problem is not a shortage of mechanism — it is a shortage of **measurement**.
+Without a harness, a change that makes retrieval *worse* is indistinguishable
+from one that makes it *better*, and every further change is faith. This is the
+gate the other stages (condense-before-evict, synthesis, supersession) depend on:
+building more mechanism on an unmeasured base just adds surface.
+
+## The premise that had to be discarded
+
+The planned design (register C24b / C39 stage 4) was:
+
+> "mine `workspace/activity` for free (query, key-used) pairs"
+
+That signal **does not exist**, and this was established by measurement, not
+argument (register **C52**):
+
+| claim | measured |
+|---|---|
+| activity records hold (query → key) pairs | ✗ they record that a turn happened, never which key a search returned |
+| the query log is user questions | ✗ of **32** `$GATE_DIR/<task>.query` files, **28 are internal prompts** (skill-review, cron brief) |
+| the log is diverse | ✗ **28 of 32 are byte-identical duplicates** |
+
+A naive mine would have produced a "regression set" consisting mostly of the
+agent's own boilerplate. So the harness is **label-free by necessity**.
+
+## Measure 1 — the no-loss probe
+
+For every item, build a query from the item's **own rarest terms**, and ask
+whether the item comes back.
+
+```
+for each item:
+    terms = rarest_terms(item, df_over_corpus, n=3)
+    results = retrieve(terms.join(" "), k=10)
+    HIT         if item.key in results
+    SIBLING     if another key from the same family is present
+    UNREACHABLE if neither
+```
+
+An item that cannot be found by a query derived from **itself** is *stored but
+unreachable* — precisely what `docs/ops/KNOWLEDGE-PRESERVATION.md` ("knowledge is
+not lost, ever") forbids, and which was **untestable** before this existed.
+
+Design decisions that matter:
+
+- **Terms come from the key and tags, not the content.** A key is authored, short
+  and names the thing, so it is what a person would search for; content would
+  flood the query with prose.
+- **Rarity is the point.** A term present in every item cannot discriminate.
+  `rarest_terms` sorts by document frequency, ties by length (longer = more
+  specific), then alphabetically — deterministic, so the harness never flakes.
+- **Compound identifiers stay whole.** `bind_addr` is one term, never `bind` +
+  `addr`. Measured: `bind_addr` reached its own item; `addr` did not. Splitting a
+  specific identifier into two common words is how an item becomes unreachable by
+  its own vocabulary.
+- **SIBLING is not loss.** Ledger noise produces many same-family rows; finding
+  one of them means the family was reachable. Scoring that as loss would drown
+  the real signal.
+- **Skips are counted.** An item with no usable terms is reported in
+  `NoLossReport::skipped`, never silently dropped — a silent skip could hide a
+  whole class of unreachable items.
+
+### What it measured on the live store (2026-09-22)
+
+```
+90% hit · 2% sibling · 8% unreachable
+mean hit rank 3-4
+```
+
+**Every unreachable miss had a compound-identifier query** (`bind_addr`,
+`orch_request_timeout`, `rs-embedded-crates`). That is a **tokenizer/BM25**
+signal, not a ranking one — which is exactly the kind of actionable finding the
+harness exists to produce, and it could not have been guessed.
+
+## Measure 2 — the importance-shuffle control
+
+Re-rank the same candidate set with importance shuffled (deterministic FNV-1a
+hash of the key, so it never flakes) and compare the orderings.
+
+It answers one question: **is the importance multiplier doing any work?** If
+shuffling importance leaves the ordering intact, importance is **inert** for
+retrieval and no amount of tuning it can matter. That is a control, not a metric
+— it has no "good" value.
+
+### Known limitation
+
+`top_k_overlap` is **trivially N when `k >= items.len()`**: "top-k" is then the
+whole set, so its overlap with itself is N however the order changed (measured:
+k=8 of 8 → overlap 8, rank correlation 0.024). Overlap only carries information
+for `k < N`. `inert` therefore consults the **rank correlation** as well, and the
+limitation is documented on the field.
+
+## Using it
+
+```rust
+use agent_memory_core::eval::{no_loss_probe, document_frequencies, importance_shuffle_control};
+
+// No-loss probe against any retriever you supply:
+let df = document_frequencies(&items);
+let report = no_loss_probe(&items, 10, 3, |query, k| my_retrieve(query, k));
+println!("unreachable: {:.1}%", report.unreachable_rate() * 100.0);
+for r in &report.results {
+    if r.outcome == ProbeOutcome::Unreachable {
+        println!("  {}  q={:?}  got={:?}", r.key, r.query, r.returned);
+    }
+}
+```
+
+The retriever is **injected**, not called directly, for two reasons: the harness
+stays testable with no store, and two retrieval configurations can be probed side
+by side — which is how a ranking change gets compared.
+
+## What this is not
+
+Not a benchmark against external memory datasets (LoCoMo, LongMemEval). Those
+need labels and a frozen corpus; this must run against the **live** store after
+every change. It is a **regression detector**, not a leaderboard.
+
+## Honest limits
+
+- It measures **reachability**, not **usefulness**. An item can be reachable and
+  still be the wrong answer. Ranking quality needs judged results, which this
+  cannot supply without labels.
+- `SIBLING` classification is heuristic (same key family). It prevents ledger
+  noise from swamping the signal, but it can also mask a genuine miss whose
+  sibling happens to rank.
+- The probe's ceiling is the corpus's own vocabulary: if an item's key and tags
+  are pure stopwords, it is skipped rather than measured.
