@@ -20,9 +20,9 @@
 // byte — acceptable. We gate the actual LlmConfig type behind `#[cfg]`.
 #![allow(dead_code, clippy::result_large_err)]
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -312,8 +312,7 @@ impl AgentMemory {
         // `RedbStore::all_vectors`. Startup never aborts on a bad row.
         let persisted_vectors = tokio::task::block_in_place(|| store.all_vectors())?;
         if !persisted_vectors.is_empty() {
-            let mut valid: Vec<(String, Vec<f32>)> =
-                Vec::with_capacity(persisted_vectors.len());
+            let mut valid: Vec<(String, Vec<f32>)> = Vec::with_capacity(persisted_vectors.len());
             for (key, embedding) in persisted_vectors {
                 if embedding.len() == config.embedding_dim {
                     valid.push((key, embedding));
@@ -334,16 +333,47 @@ impl AgentMemory {
         // Open or create the tantivy fulltext index.
         let fulltext = Arc::new(FulltextIndex::open_or_create(&data_dir)?);
 
-        // Load (or create empty) the concept graph. When disabled we build an
-        // EMPTY in-memory graph and never persist it: `ConceptGraph::new()`
-        // has an empty save path, so `save()` is a no-op — which is what makes
-        // this safe without touching every save call site.
+        // spec-05 R6: BUILD the concept graph from the live items rather than
+        // loading a snapshot.
+        //
+        // The graph is a *derived* view of `ITEMS`, so the items are the source
+        // of truth and a rebuild is always correct — while a loaded snapshot is
+        // correct only if every write and removal since it was saved was
+        // wired up, which is exactly what failed:
+        //
+        //   C44 (phantom edges) — `remove_item` was called from no production
+        //        path, so archived/merged/evicted items kept their edges.
+        //   C46 (missing nodes) — items written while the graph was disabled
+        //        were never indexed, so the graph did not know items that exist.
+        //
+        // Both are *omissions*, so the durable fix is not to chase every call
+        // site but to re-derive. Cost is seconds for a store of this size, and
+        // it means a re-enable after any disabled window is automatically
+        // consistent rather than silently stale.
+        //
+        // When disabled we build an EMPTY in-memory graph and never persist it:
+        // `ConceptGraph::new()` has an empty save path, so `save()` is a no-op,
+        // which is what makes the disabled path free without touching every
+        // save call site.
         let graph_enabled = config.concept_graph_enabled;
-        let graph = if graph_enabled {
-            Arc::new(ConceptGraph::load(&data_dir)?)
-        } else {
-            Arc::new(ConceptGraph::new())
-        };
+        let graph = Arc::new(ConceptGraph::new());
+        if graph_enabled {
+            let all_keys = tokio::task::block_in_place(|| store.list_all_keys())?;
+            let items = tokio::task::block_in_place(|| store.get_items_batch(&all_keys))?;
+            let live: Vec<(String, Vec<String>)> = items
+                .into_iter()
+                .flatten()
+                .map(|item| (item.content, item.metadata.tags))
+                .collect();
+            let indexed =
+                graph.rebuild_from_items(live.iter().map(|(c, t)| (c.as_str(), t.as_slice())));
+            tracing::info!(
+                items = indexed,
+                nodes = graph.node_count(),
+                edges = graph.edge_count(),
+                "concept graph rebuilt from live items (spec-05 R6)"
+            );
+        }
 
         // Attempt to load an optional LLM config from the data directory.
         // A missing file is not an error — Layer 3 is simply inactive.
@@ -359,7 +389,6 @@ impl AgentMemory {
         let store_handle_for_usage = store.clone();
         let commit_task = spawn_commit_task(
             Arc::clone(&fulltext),
-            Arc::clone(&graph),
             Arc::clone(&pending_docs),
             Arc::clone(&commit_notify),
             Arc::clone(&usage_deltas),
@@ -519,9 +548,19 @@ impl AgentMemory {
             // this call block until that commit finishes, and the
             // subsequent reader reload guarantees visibility on return.
             self.fulltext.commit()?;
-            if let Err(e) = self.graph.save() {
-                tracing::warn!(error = %e, "failed to persist concept graph snapshot in flush");
-            }
+            // spec-05 R6: deliberately NOT saving a concept-graph snapshot.
+            //
+            // The graph is now DERIVED from `ITEMS` at startup
+            // (`rebuild_from_items`), so a snapshot is never read back and
+            // writing one is pure cost: it was 1.3 GB of JSON, reserialised on
+            // every commit, and it was the reason a consolidation pass took
+            // 9-12 minutes (register C43). Nothing else reads it —
+            // `ConceptGraph::load` is now reached only from a test.
+            //
+            // Keeping the write would also be actively harmful: a snapshot
+            // captures the DRIFTED graph (phantom edges from C44, missing nodes
+            // from C46), so persisting it would offer a future reader a wrong
+            // graph where a rebuild gives a right one.
             Ok(())
         })
     }
@@ -621,22 +660,14 @@ impl AgentMemory {
         let (vector_results, fulltext_results) = tokio::task::block_in_place(|| {
             std::thread::scope(|s| {
                 let v_handle = s.spawn(|| {
-                    self.vector.search(&embedding_clone, over_fetch)
-                        .map(|results| {
-                            results
-                                .into_iter()
-                                .map(|(k, s)| (k, s as f64))
-                                .collect()
-                        })
+                    self.vector
+                        .search(&embedding_clone, over_fetch)
+                        .map(|results| results.into_iter().map(|(k, s)| (k, s as f64)).collect())
                 });
                 let f_handle = s.spawn(|| {
-                    self.fulltext.search(&query_str, over_fetch)
-                        .map(|results| {
-                            results
-                                .into_iter()
-                                .map(|(k, s)| (k, s as f64))
-                                .collect()
-                        })
+                    self.fulltext
+                        .search(&query_str, over_fetch)
+                        .map(|results| results.into_iter().map(|(k, s)| (k, s as f64)).collect())
                 });
                 (
                     v_handle.join().expect("vector lane panicked"),
@@ -654,9 +685,7 @@ impl AgentMemory {
         // 5. Resolve keys to MemoryItems in a single batch read, apply temporal decay,
         // filter by topic visibility.
         let fused_keys: Vec<String> = fused.iter().map(|(k, _)| k.clone()).collect();
-        let items_batch = tokio::task::block_in_place(|| {
-            self.store.get_items_batch(&fused_keys)
-        })?;
+        let items_batch = tokio::task::block_in_place(|| self.store.get_items_batch(&fused_keys))?;
 
         let half_life_days = 29.5; // matches ConsolidateOptions default
         let mut results: Vec<(MemoryItem, f64)> = Vec::new();
@@ -668,9 +697,7 @@ impl AgentMemory {
                 if let Some(t) = topic {
                     let visible = match &item.metadata.scope {
                         crate::types::MemoryScope::Global => true,
-                        crate::types::MemoryScope::Topic(s) => {
-                            s == t || item.metadata.topic == t
-                        }
+                        crate::types::MemoryScope::Topic(s) => s == t || item.metadata.topic == t,
                         crate::types::MemoryScope::Shared(topics) => {
                             item.metadata.topic == t || topics.contains(&t.to_string())
                         }
@@ -758,6 +785,26 @@ impl AgentMemory {
         Ok(found)
     }
 
+    /// The graph's node/edge shape, for tests that assert the graph is a
+    /// function of the live items. Returns empty vecs when the graph is off.
+    pub fn debug_graph_shape(&self) -> (Vec<String>, Vec<(String, String, u32)>) {
+        self.graph.debug_shape()
+    }
+
+    /// The live items as (content, tags), for tests that rebuild a graph and
+    /// compare it against the incrementally maintained one.
+    pub fn debug_live_items(&self) -> Vec<(String, Vec<String>)> {
+        let keys =
+            tokio::task::block_in_place(|| self.store.list_all_keys()).expect("list_all_keys");
+        let items = tokio::task::block_in_place(|| self.store.get_items_batch(&keys))
+            .expect("get_items_batch");
+        items
+            .into_iter()
+            .flatten()
+            .map(|i| (i.content, i.metadata.tags))
+            .collect()
+    }
+
     /// Soft-delete a memory item: move it from `ITEMS` into `ARCHIVE`.
     ///
     /// Delegates to [`crate::store::RedbStore::archive_item`], which
@@ -770,7 +817,21 @@ impl AgentMemory {
     /// so the current session's search stays consistent with the
     /// post-restart rebuild.
     pub async fn archive_item(&self, key: &str) -> Result<()> {
+        // spec-05 R6 / C44: capture the item's concepts BEFORE the store moves
+        // it to ARCHIVE. `archive_item` takes only a key, and once the item is
+        // gone its content is unavailable — so `remove_item` could never know
+        // which concepts to decrement. That is precisely how the graph
+        // accumulated phantom edges: removal was simply never called from this
+        // path.
+        let removed = if self.graph_enabled {
+            tokio::task::block_in_place(|| self.store.get_item(key))?
+        } else {
+            None
+        };
         tokio::task::block_in_place(|| self.store.archive_item(key))?;
+        if let Some(item) = &removed {
+            self.graph.remove_item(&item.content, &item.metadata.tags);
+        }
         if let Err(e) = self.vector.remove(key) {
             tracing::warn!(key, error = %e, "failed to remove archived key from vector index");
         }
@@ -801,12 +862,9 @@ impl AgentMemory {
     /// type:* tags), importance, timestamp.
     pub async fn catalog(&self, topic: &str) -> Result<Vec<CatalogEntry>> {
         let all_keys = tokio::task::block_in_place(|| {
-            let topic_keys =
-                self.store.list_by_topic(topic).unwrap_or_default();
-            let global_keys =
-                self.store.list_global().unwrap_or_default();
-            let shared_keys =
-                self.store.list_shared_with(topic).unwrap_or_default();
+            let topic_keys = self.store.list_by_topic(topic).unwrap_or_default();
+            let global_keys = self.store.list_global().unwrap_or_default();
+            let shared_keys = self.store.list_shared_with(topic).unwrap_or_default();
 
             let mut combined = topic_keys;
             combined.extend(global_keys);
@@ -828,12 +886,7 @@ impl AgentMemory {
                         .lines()
                         .find(|l| !l.trim().is_empty())
                         .map(|l| l.trim_start_matches('#').trim().to_string())
-                        .unwrap_or_else(|| {
-                            item.content
-                                .chars()
-                                .take(60)
-                                .collect::<String>()
-                        });
+                        .unwrap_or_else(|| item.content.chars().take(60).collect::<String>());
 
                     // Extract insight_type from first type:* tag
                     let insight_type = item
@@ -914,10 +967,7 @@ impl AgentMemory {
                 }
 
                 // Importance: max of old and new
-                let merged_importance = existing
-                    .metadata
-                    .importance
-                    .max(item.metadata.importance);
+                let merged_importance = existing.metadata.importance.max(item.metadata.importance);
 
                 // Build merged metadata
                 let merged_metadata = Metadata {
@@ -947,13 +997,30 @@ impl AgentMemory {
                 self.vector.insert(&item.key, &embedding)?;
 
                 // Buffer in tantivy (committed later by background task)
-                self.fulltext
-                    .index_item(&item.key, &merged_item.content)?;
+                self.fulltext.index_item(&item.key, &merged_item.content)?;
 
-                // Update concept graph
-                let _ = self
-                    .graph
-                    .index_item(&merged_item.content, &merged_item.metadata.tags);
+                // Update concept graph.
+                //
+                // spec-05 R6: remove the OLD content first. `index_item` only
+                // adds, so re-indexing merged content while the previous
+                // content's pairs are still present double-counts every pair
+                // the two versions share — the incremental graph then disagrees
+                // with a rebuild from the same items. The parity test
+                // `a_rebuilt_graph_equals_an_incrementally_built_one` caught
+                // this with a concrete weight of 2 where the rebuild said 1.
+                //
+                // Removing first also handles the tags, which are a union on
+                // enrich: a tag is a concept like any other, so the old tag set
+                // must be decremented or an enriched item inflates every pair
+                // involving a tag.
+                let old_content = existing.content.clone();
+                let old_tags = existing.metadata.tags.clone();
+                if self.graph_enabled {
+                    self.graph.remove_item(&old_content, &old_tags);
+                    let _ = self
+                        .graph
+                        .index_item(&merged_item.content, &merged_item.metadata.tags);
+                }
 
                 // Notify background commit task
                 self.pending_docs.fetch_add(1, Ordering::SeqCst);
@@ -982,7 +1049,9 @@ impl AgentMemory {
             Some(type_val) => {
                 // Over-fetch to account for filtering
                 let over_fetch = k.saturating_mul(4);
-                let results = self.retrieve_semantic(Some(topic), query, over_fetch).await?;
+                let results = self
+                    .retrieve_semantic(Some(topic), query, over_fetch)
+                    .await?;
 
                 // Post-filter by type tag
                 let type_tag = crate::types::type_tag(&type_val);
@@ -1050,6 +1119,13 @@ impl AgentMemory {
             &self.store,
             self.vector.as_ref(),
             &opts,
+            // spec-05 R6: pass the graph so this pass can drop the adjacency of
+            // items it archives (C44) and retire newly-common concepts (R5).
+            if self.graph_enabled {
+                Some(self.graph.as_ref())
+            } else {
+                None
+            },
             #[cfg(feature = "llm")]
             enhancer_opt
                 .as_ref()
@@ -1077,9 +1153,7 @@ impl AgentMemory {
             let mut live_keys: Vec<String> = Vec::with_capacity(all_keys.len());
             let mut contents: Vec<String> = Vec::with_capacity(all_keys.len());
             for key in &all_keys {
-                if let Some(item) =
-                    tokio::task::block_in_place(|| self.store.get_item(key))?
-                {
+                if let Some(item) = tokio::task::block_in_place(|| self.store.get_item(key))? {
                     live_keys.push(key.clone());
                     contents.push(item.content);
                 }
@@ -1169,7 +1243,9 @@ fn flush_usage_deltas(
 
 fn spawn_commit_task(
     fulltext: Arc<FulltextIndex>,
-    graph: Arc<ConceptGraph>,
+    // spec-05 R6: no `graph` parameter. The commit task used to write the
+    // concept-graph snapshot; the graph is now derived from `ITEMS` at startup,
+    // so there is nothing to persist.
     pending: Arc<AtomicUsize>,
     notify: Arc<tokio::sync::Notify>,
     usage_deltas: Arc<std::sync::Mutex<HashMap<String, UsageDelta>>>,
@@ -1201,7 +1277,6 @@ fn spawn_commit_task(
             // Phase 3: commit off the async workers. Skip if a concurrent
             // flush() already claimed the pending docs.
             let ft = Arc::clone(&fulltext);
-            let g = Arc::clone(&graph);
             let p = Arc::clone(&pending);
             let ud = Arc::clone(&usage_deltas);
             let st = store.clone();
@@ -1209,9 +1284,10 @@ fn spawn_commit_task(
                 let docs_pending = p.swap(0, Ordering::SeqCst) != 0;
                 if docs_pending {
                     ft.commit()?;
-                    if let Err(e) = g.save() {
-                        tracing::warn!(error = %e, "background concept-graph snapshot failed");
-                    }
+                    // spec-05 R6: no graph snapshot is saved. The graph is
+                    // derived from `ITEMS` at startup, so persisting it was
+                    // 1.3 GB of JSON rewritten on every commit for a file
+                    // nothing read (register C43).
                 }
                 // spec-04: flush usage in the same window. A failure here must
                 // NOT fail the read that produced it — the read already
@@ -1257,9 +1333,9 @@ impl Drop for AgentMemory {
         if let Err(e) = self.fulltext.commit() {
             tracing::warn!(error = %e, "final fulltext commit on Drop failed");
         }
-        if let Err(e) = self.graph.save() {
-            tracing::warn!(error = %e, "final concept-graph snapshot on Drop failed");
-        }
+        // spec-05 R6: no snapshot to write — see the note in `flush()`. The
+        // graph is derived from `ITEMS`, so there is nothing to persist and
+        // `Drop` only needs to close the fulltext index.
     }
 }
 

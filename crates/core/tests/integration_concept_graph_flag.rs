@@ -125,6 +125,11 @@ async fn retrieval_is_identical_with_and_without_the_graph() {
     .await
     .expect("memory on");
     seed(&mem_on, corpus, "s5r").await;
+    // Flush before comparing: the fulltext index commits in the background, and
+    // without this the two stores can be observed at different index
+    // generations. That produced a spurious 1-vs-4 result in this very test —
+    // the known visibility race, not a graph effect.
+    mem_on.flush().await.expect("flush on");
 
     let mem_off = AgentMemory::new(
         config_for(dir_off.clone(), false),
@@ -133,6 +138,7 @@ async fn retrieval_is_identical_with_and_without_the_graph() {
     .await
     .expect("memory off");
     seed(&mem_off, corpus, "s5r").await;
+    mem_off.flush().await.expect("flush off");
 
     for q in queries {
         let mut on: Vec<(String, f64)> = mem_on
@@ -228,11 +234,20 @@ async fn typed_search_is_identical_with_and_without_the_graph() {
     let _ = std::fs::remove_dir_all(&dir_off);
 }
 
-/// Control: with the graph ENABLED the snapshot file IS written. Without this,
-/// R1 could pass because the enabled path is also broken (which would make R1
-/// vacuous — the flag would look effective while the feature was simply dead).
+/// Control: with the graph ENABLED the graph is actually BUILT (it has nodes),
+/// while with it disabled the graph is empty.
+///
+/// This replaces an earlier version that asserted a `concept-graph.json`
+/// snapshot appeared. spec-05 part 3 removed that write deliberately: the graph
+/// is now derived from `ITEMS` at startup, so a snapshot is never read back and
+/// persisting it was 1.3 GB of JSON rewritten on every commit (register C43).
+/// Asserting on the file would now assert the *absence* of a fix.
+///
+/// The control still does its job: without it, R1 could pass because the
+/// enabled path is also broken, making the flag look effective while the
+/// feature was simply dead.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_enabled_graph_still_writes_its_snapshot() {
+async fn an_enabled_graph_is_built_and_a_disabled_one_is_empty() {
     let dir = std::env::temp_dir().join(format!(
         "amem-s5-ctl-{}-{}",
         std::process::id(),
@@ -253,15 +268,28 @@ async fn an_enabled_graph_still_writes_its_snapshot() {
     )
     .await;
     mem.flush().await.expect("flush");
-    drop(mem);
+    let mem_enabled = mem;
 
-    let graph_file = dir.join("concept-graph.json");
+    // The graph must be non-empty: two items were stored, so concepts exist.
+    let shape = mem_enabled.debug_graph_shape();
     assert!(
-        graph_file.exists(),
-        "CONTROL FAILED: with the graph ENABLED no snapshot appeared at {} — R1 \
-         would then be vacuous (it would pass because the feature is dead, not \
-         because the flag works)",
-        graph_file.display()
+        !shape.0.is_empty(),
+        "CONTROL FAILED: with the graph ENABLED the graph is empty — R1 would \
+         then be vacuous (it would pass because the feature is dead, not because \
+         the flag works)"
+    );
+    assert!(
+        !shape.1.is_empty(),
+        "CONTROL FAILED: with the graph ENABLED there are no edges"
+    );
+
+    // And the snapshot is deliberately NOT written any more (spec-05 R6): the
+    // graph is derived from ITEMS, so persisting it would only store a
+    // possibly-drifted copy that nothing reads.
+    assert!(
+        !dir.join("concept-graph.json").exists(),
+        "spec-05 R6: no concept-graph.json snapshot should be written; the graph \
+         is derived from ITEMS at startup"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

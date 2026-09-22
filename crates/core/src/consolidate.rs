@@ -972,6 +972,13 @@ pub async fn consolidate(
     store: &RedbStore,
     vector: &dyn VectorBackend,
     opts: &ConsolidateOptions,
+    // spec-05 R6: the concept graph, when enabled. Used to (a) drop the
+    // adjacency of items this pass archives (merge losers and decay evictions)
+    // — which is C44, the drift that made the graph a record of items that no
+    // longer exist — and (b) retire concepts that have become too common
+    // (R5's inverse half). `None` when the graph is disabled, in which case
+    // none of this is needed.
+    graph: Option<&crate::graph::ConceptGraph>,
     #[cfg(feature = "llm")] enhancer: Option<&dyn crate::llm::validator::ConsolidationEnhancer>,
 ) -> Result<ConsolidationReport> {
     let mut report = ConsolidationReport::default();
@@ -1159,6 +1166,12 @@ pub async fn consolidate(
                         // Persist the merged winner record (overwrites existing).
                         tokio::task::block_in_place(|| store.store_item(&merged_item))?;
 
+                        // spec-05 R6 / C44: the loser leaves the store, so it
+                        // must leave the graph too. Its content is still in
+                        // `loser_item` here (archiving takes only a key).
+                        if let Some(g) = graph {
+                            g.remove_item(&loser.content, &loser.metadata.tags);
+                        }
                         // Soft-delete the loser.
                         tokio::task::block_in_place(|| store.archive_item(&loser_key))?;
 
@@ -1304,6 +1317,11 @@ pub async fn consolidate(
                         };
 
                         tokio::task::block_in_place(|| store.store_item(&merged_item))?;
+                        // spec-05 R6 / C44: drop the loser from the graph before
+                        // it is archived (content still available here).
+                        if let Some(g) = graph {
+                            g.remove_item(&loser.content, &loser.metadata.tags);
+                        }
                         tokio::task::block_in_place(|| store.archive_item(&loser_key))?;
                         vector.remove(&loser_key)?;
 
@@ -1558,6 +1576,11 @@ pub async fn consolidate(
                 if item.metadata.tags.iter().any(|t| t == "pinned") {
                     report.memories_pinned_skipped += 1;
                     continue;
+                }
+                // spec-05 R6 / C44: an item archived by decay must leave the
+                // graph too — `item` is in scope here, so this is free.
+                if let Some(g) = graph {
+                    g.remove_item(&item.content, &item.metadata.tags);
                 }
                 tokio::task::block_in_place(|| store.archive_item(&item.key))?;
                 // Remove from vector index (best-effort; ignore errors for missing entries).

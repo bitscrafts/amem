@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 
 use agent_memory_core::config::{MemoryConfig, VectorBackendKind};
 use agent_memory_core::embedder::MockEmbedder;
-use agent_memory_core::graph::ConceptGraph;
 use agent_memory_core::memory::AgentMemory;
 use agent_memory_core::store::RedbStore;
 use agent_memory_core::types::{MemoryScope, Metadata};
@@ -212,20 +211,31 @@ async fn test_graph_expansion_survives_restart() {
         .expect("store g/3");
     drop(memory);
 
-    // The snapshot file must exist and reload as a non-empty graph.
-    let graph = ConceptGraph::load(&data_dir).expect("ConceptGraph::load");
+    // spec-05 R6: the graph survives a restart by being REBUILT from the live
+    // items, not by reloading a snapshot.
+    //
+    // This test previously asserted that `concept-graph.json` existed and
+    // reloaded non-empty. That mechanism is gone on purpose: the graph is a
+    // derived view of `ITEMS`, so a snapshot was 1.3 GB of JSON rewritten on
+    // every commit for a file that nothing read (register C43) — and persisting
+    // it would capture the *drifted* graph, offering a wrong answer where a
+    // rebuild gives a right one.
+    //
+    // The user-visible property is unchanged and is what this now checks: after
+    // a restart, graph expansion still works. Only the mechanism differs — and
+    // that is exactly the sort of assertion a test should be making.
+    let reopened = open_memory(&data_dir).await;
+
+    let shape = reopened.debug_graph_shape();
     assert!(
-        graph.node_count() > 0,
-        "concept graph is empty after restart — save() was never called"
+        !shape.0.is_empty(),
+        "concept graph is empty after restart — the startup rebuild did not run"
     );
-    let expanded = graph.expand_query(&["scheduling".to_string()], 1, 10);
     assert!(
-        !expanded.is_empty(),
-        "graph expansion returned nothing after reload"
+        !shape.1.is_empty(),
+        "concept graph has no edges after restart"
     );
 
-    // End-to-end: retrieve_related still expands and returns results.
-    let reopened = open_memory(&data_dir).await;
     let related = reopened
         .retrieve_related("graph", "process scheduling", 5)
         .await

@@ -505,9 +505,81 @@ impl ConceptGraph {
         self.inner.read().unwrap().graph.node_count()
     }
 
+    /// spec-05 R6: rebuild the whole graph as a function of the live items.
+    ///
+    /// This is the operation that makes every other guarantee true. It closes
+    /// **both** directions of graph drift at once:
+    ///
+    /// * **C44 (phantom edges)** — an item removed from the store by a path that
+    ///   forgot to call `remove_item` leaves its edges behind forever. A rebuild
+    ///   only ever sees live items, so those edges cannot reappear.
+    /// * **C46 (missing nodes)** — an item written while the graph was disabled
+    ///   was never indexed, so the graph does not know about an item that
+    ///   exists. A rebuild indexes every live item, so the hole is filled.
+    ///
+    /// Because both of those are *omissions*, the safe response is not "try
+    /// harder to remember every call site" — it is to be able to derive the
+    /// graph from the source of truth at any time. The store is small (order
+    /// 1,000 items), so this costs seconds.
+    ///
+    /// The graph is cleared first: a rebuild that only added would inherit the
+    /// very edges it is meant to remove.
+    ///
+    /// Returns the number of items indexed.
+    pub fn rebuild_from_items<'a, I>(&self, items: I) -> usize
+    where
+        I: IntoIterator<Item = (&'a str, &'a [String])>,
+    {
+        {
+            let mut inner = self.inner.write().unwrap();
+            inner.graph = DiGraph::new();
+            inner.node_map.clear();
+            inner.df.clear();
+            inner.live_items = 0;
+        }
+        let mut n = 0;
+        for (content, tags) in items {
+            // `index_item` maintains df, live_items and edges with the same
+            // rules used on the write path, so a rebuilt graph cannot differ
+            // from an incrementally maintained one.
+            if self.index_item(content, tags).is_ok() {
+                n += 1;
+            }
+        }
+        n
+    }
+
     /// Number of directed edges currently in the graph.
     pub fn edge_count(&self) -> usize {
         self.inner.read().unwrap().graph.edge_count()
+    }
+
+    /// A comparable snapshot of nodes and edges, for tests and for asserting
+    /// that two independently built graphs agree.
+    ///
+    /// Edges are returned with their endpoints in **canonical (alphabetical)
+    /// order** and sorted, so the result does not depend on petgraph's internal
+    /// node indices — which differ between an incrementally built graph and a
+    /// rebuilt one even when the graphs are logically identical. Nodes are
+    /// sorted for the same reason.
+    pub fn debug_shape(&self) -> (Vec<String>, Vec<(String, String, u32)>) {
+        let inner = self.inner.read().unwrap();
+        let mut nodes: Vec<String> = inner.node_map.keys().cloned().collect();
+        nodes.sort();
+
+        let mut edges: Vec<(String, String, u32)> = inner
+            .graph
+            .edge_indices()
+            .filter_map(|e| {
+                let (a, b) = inner.graph.edge_endpoints(e)?;
+                let (la, lb) = (inner.graph[a].clone(), inner.graph[b].clone());
+                let w = *inner.graph.edge_weight(e)?;
+                Some(if la < lb { (la, lb, w) } else { (lb, la, w) })
+            })
+            .collect();
+        edges.sort();
+        edges.dedup();
+        (nodes, edges)
     }
 
     /// spec-05 R5: drop the adjacency of every concept now above the
