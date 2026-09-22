@@ -12,7 +12,7 @@
 | production | `0.1.0+ff90647`, dirty=false, 1106 items, RSS **256 MB** |
 | graph | **derived from `ITEMS`** at startup — `items=1106 nodes=123730 edges=1017298` |
 | snapshot | **retired** (`concept-graph.json.retired-20260922T031643Z`, 1.49 GB, `mv` not deleted) |
-| backups | nightly cron `30 3 * * *`, **verified by restore** |
+| backups | nightly cron `30 3 * * *` host-local; script fixes `533d9a6`; **first scheduled run not yet observed** (installed 04:12, after the 03:30 slot) |
 | gates | suite green (29 binaries, 0 failed) · clippy 29 (= baseline) · fmt 156 (HEAD-at-session-start 167) |
 | register | 47 rows (C1–C47) |
 
@@ -51,6 +51,17 @@ scheduled 30 minutes *after* consolidation. Tiered (redb + fulltext +
 llm-config) because the 1.3 GB graph is derived and must not be backed up.
 `--verify` restores to a spare port and compares item counts. Verified live:
 restored, served, 1103 = 1103.
+
+**But the script lied about failure.** Asking "did the cron run?" the next day found
+three linked defects (C50, fixed `533d9a6`): `die` inside a command substitution
+exits only the subshell; `log()` wrote to **stdout** while main captured it as the
+generation name, so a failure put the **error text** into `$gen`, passed the
+emptiness guard and exited **0** with no backup; and the `EXIT` trap's `return 0`
+*became* the exit status. Nothing was logged either, because the cron line
+redirects to `/dev/null`. All three are fixed and every path re-verified
+(success 0, unwritable root 2, missing data dir 1, missing generation 3).
+**The lesson is the same one this project keeps teaching: an exit code proves
+nothing — check the result.**
 
 **Also today:** a quiescent stop → copy → start cycle (hash-verified copy, service
 down ~4 s, no process held the store); the opus concept-graph design review
