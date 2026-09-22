@@ -18,11 +18,17 @@
 //!
 //! 1. Tokenize `content` (and `tags`, appended) on whitespace/punctuation,
 //!    lowercasing.
-//! 2. Remove a small embedded English stopword list.
-//! 3. Keep tokens with length >= 4.
+//! 2. Apply the shape filter: drop tokens that are entirely digits, contain
+//!    three or more digits, or match `[0-9a-f]{6,}` after lowercasing
+//!    (hex-like, 6+ chars) — see [`passes_shape_filter`].
+//! 3. Remove the embedded closed-class English stopword list (see
+//!    [`STOPWORDS`]) and keep tokens with length >= 4.
 //! 4. Slide a 2-token window over the remaining sequence to also produce
 //!    bigrams (joined as `"word1_word2"`).
-//! 5. Return the deduplicated union of unigrams and bigrams.
+//! 5. [`concept_sequence`] returns the concepts in position order (each
+//!    bigram at the position of its first token); [`extract_concepts`] is
+//!    the deduplicated set view derived from that sequence, in
+//!    first-appearance order.
 //!
 //! ## Algorithm (graph maintenance)
 //!
@@ -206,11 +212,10 @@ impl ConceptGraph {
                 path: tmp_path.clone(),
                 source,
             })?;
-        file.flush()
-            .map_err(|source| crate::error::Error::Io {
-                path: tmp_path.clone(),
-                source,
-            })?;
+        file.flush().map_err(|source| crate::error::Error::Io {
+            path: tmp_path.clone(),
+            source,
+        })?;
         drop(file);
 
         fs::rename(&tmp_path, &self.save_path).map_err(|source| crate::error::Error::Io {
@@ -475,27 +480,274 @@ impl Default for ConceptGraph {
     }
 }
 
-/// Embedded English stopword list (~50 common words, all lowercase, length >= 4
-/// so they overlap with the length filter applied after tokenization).
+/// Embedded closed-class English stopword list (all lowercase).
+///
+/// Closed-class words only: articles, pronouns, prepositions, conjunctions,
+/// auxiliaries and common adverbs. These carry no topic information in any
+/// corpus, so filtering them is universally safe.
+///
+/// **Deliberately excluded: domain words.** `model`, `spec`, `test`, `agent`,
+/// `user`, `path`, `full`, `real` are *corpus facts* here — they are frequent,
+/// but they are frequent because this corpus is *about* them. Hiding them by
+/// hand would hide real structure. They are handled instead by the max-df rule
+/// (see the module docs' part-2 note), which is principled and adapts to the
+/// corpus rather than being hardcoded.
+///
+/// Tokens shorter than 4 characters are removed by the length filter, so the
+/// short entries here (`a`, `an`, `of`, `to`, ...) are belt-and-braces for
+/// readers of this list; they are also filtered by length either way.
 static STOPWORDS: &[&str] = &[
-    "that", "this", "with", "from", "have", "been", "will", "what", "when",
-    "where", "which", "they", "their", "them", "then", "than", "also", "into",
-    "more", "some", "such", "most", "like", "over", "only", "well", "even",
-    "back", "much", "come", "here", "just", "know", "take", "make", "does",
-    "your", "very", "still", "each", "both", "same", "other", "through",
-    "after", "before", "between", "being", "those", "these", "about", "would",
-    "could", "should",
+    // --- prior list (kept verbatim) ---
+    "that",
+    "this",
+    "with",
+    "from",
+    "have",
+    "been",
+    "will",
+    "what",
+    "when",
+    "where",
+    "which",
+    "they",
+    "their",
+    "them",
+    "then",
+    "than",
+    "also",
+    "into",
+    "more",
+    "some",
+    "such",
+    "most",
+    "like",
+    "over",
+    "only",
+    "well",
+    "even",
+    "back",
+    "much",
+    "come",
+    "here",
+    "just",
+    "know",
+    "take",
+    "make",
+    "does",
+    "your",
+    "very",
+    "still",
+    "each",
+    "both",
+    "same",
+    "other",
+    "through",
+    "after",
+    "before",
+    "between",
+    "being",
+    "those",
+    "these",
+    "about",
+    "would",
+    "could",
+    "should",
+    // --- articles / determiners ---
+    "the",
+    "and",
+    "but",
+    "for",
+    "nor",
+    "yet",
+    "all",
+    "any",
+    "few",
+    "own",
+    "too",
+    "every",
+    "another",
+    "either",
+    "neither",
+    "whatever",
+    "whichever",
+    // --- pronouns ---
+    "she",
+    "her",
+    "hers",
+    "him",
+    "his",
+    "its",
+    "our",
+    "ours",
+    "you",
+    "yours",
+    "myself",
+    "yourself",
+    "himself",
+    "herself",
+    "itself",
+    "ourselves",
+    "themselves",
+    "someone",
+    "somebody",
+    "something",
+    "anyone",
+    "anybody",
+    "anything",
+    "everyone",
+    "everybody",
+    "everything",
+    "nobody",
+    "nothing",
+    // --- prepositions ---
+    "above",
+    "across",
+    "against",
+    "along",
+    "among",
+    "around",
+    "at",
+    "below",
+    "beneath",
+    "beside",
+    "beyond",
+    "by",
+    "despite",
+    "down",
+    "during",
+    "except",
+    "inside",
+    "near",
+    "off",
+    "onto",
+    "out",
+    "outside",
+    "past",
+    "per",
+    "since",
+    "throughout",
+    "toward",
+    "towards",
+    "under",
+    "underneath",
+    "until",
+    "unto",
+    "upon",
+    "within",
+    "without",
+    // --- conjunctions / connectives ---
+    "although",
+    "because",
+    "however",
+    "if",
+    "lest",
+    "or",
+    "provided",
+    "so",
+    "though",
+    "unless",
+    "until",
+    "whenever",
+    "whereas",
+    "wherever",
+    "whether",
+    "while",
+    "whilst",
+    // --- auxiliaries / modals ---
+    "am",
+    "are",
+    "be",
+    "can",
+    "cannot",
+    "did",
+    "do",
+    "had",
+    "has",
+    "is",
+    "may",
+    "might",
+    "must",
+    "shall",
+    "was",
+    "were",
+    "won",
+    "worth",
+    // --- common adverbs / quantifiers ---
+    "again",
+    "ago",
+    "almost",
+    "already",
+    "always",
+    "away",
+    "ever",
+    "far",
+    "hence",
+    "how",
+    "indeed",
+    "instead",
+    "never",
+    "now",
+    "often",
+    "once",
+    "perhaps",
+    "rather",
+    "really",
+    "scarcely",
+    "seldom",
+    "since",
+    "soon",
+    "there",
+    "therefore",
+    "thus",
+    "twice",
+    "usually",
+    "wasn't",
+    "yet",
 ];
 
-/// Extract a deduplicated set of concepts (unigrams union bigrams) from
-/// `content` and `tags`, per the algorithm documented on the module-level
-/// doc comment.
+/// spec-05 R2: reject tokens that cannot carry topical meaning.
 ///
-/// Tokenization, stopword filtering (embedded list, ~50 common English
-/// words), the length->=4 filter, and bigram construction are all
-/// reimplemented here independently — see the module doc comment's "Prior
-/// art" note.
-pub fn extract_concepts(content: &str, tags: &[String]) -> Vec<String> {
+/// These are the measured hubs of the production graph — `2026` alone had
+/// 105,132 edges, joined to 78% of every node — and the timestamp/hash
+/// fragments (`15t14`, `91d59f_turn`, `2026_16t03`) that a normalisation
+/// experiment wrongly promoted because they are *rare*, not because they are
+/// meaningful. Rareness is not significance.
+///
+/// Three rules:
+/// - all digits (`2026`)
+/// - three or more digits anywhere (`15t14`, `91d59f`)
+/// - hex-like and at least 6 characters (`[0-9a-f]{6,}`) — this is what strips
+///   the random-looking id fragments while keeping real words, which contain
+///   letters outside `a-f` or are too short to match.
+fn passes_shape_filter(token: &str) -> bool {
+    let digits = token.chars().filter(|c| c.is_ascii_digit()).count();
+    if digits == 0 {
+        return true;
+    }
+    // all digits, or three-or-more digits
+    if digits >= 3 || digits == token.chars().count() {
+        return false;
+    }
+    // hex-like: every char is a hex digit and it is long enough to be an id
+    // fragment rather than a word.
+    if token.len() >= 6
+        && token.chars().all(|c| c.is_ascii_hexdigit())
+        && token.chars().any(|c| c.is_ascii_digit())
+    {
+        return false;
+    }
+    true
+}
+
+/// spec-05 R1: concepts in **position order**.
+///
+/// Each unigram appears at its token's position. Each bigram appears at the
+/// position of its **first** token, so a bigram is adjacent to its constituent
+/// unigrams in the output. That adjacency is what lets a sliding window (part 2)
+/// capture bigram→unigram containment with no special case, and it is what
+/// makes this function usable where `extract_concepts` is not: a `HashSet` has
+/// no positions at all.
+pub fn concept_sequence(content: &str, tags: &[String]) -> Vec<String> {
     // 1. Concatenate content and tags into a single text blob.
     let tag_str = tags.join(" ");
     let combined = if tag_str.is_empty() {
@@ -511,29 +763,200 @@ pub fn extract_concepts(content: &str, tags: &[String]) -> Vec<String> {
         .map(|s| s.to_lowercase())
         .collect();
 
-    // 3. Build the filtered token sequence (length >= 4, not a stopword).
+    // 3. Filter: shape filter (R2), then stopwords and length >= 4.
     let stopword_set: HashSet<&str> = STOPWORDS.iter().copied().collect();
     let filtered: Vec<String> = tokens
         .into_iter()
+        .filter(|t| passes_shape_filter(t))
         .filter(|t| t.len() >= 4 && !stopword_set.contains(t.as_str()))
         .collect();
 
-    // 4. Collect unigrams.
-    let mut concepts: HashSet<String> = filtered.iter().cloned().collect();
-
-    // 5. Slide a 2-token window to produce bigrams.
-    for window in filtered.windows(2) {
-        concepts.insert(format!("{}_{}", window[0], window[1]));
+    // 4. Unigrams at their own position, bigrams at the position of their
+    //    first token. Order is therefore deterministic (unlike the previous
+    //    HashSet-based result).
+    let mut sequence: Vec<String> = Vec::with_capacity(filtered.len() * 2);
+    for (i, token) in filtered.iter().enumerate() {
+        sequence.push(token.clone());
+        if let Some(next) = filtered.get(i + 1) {
+            sequence.push(format!("{token}_{next}"));
+        }
     }
+    sequence
+}
 
-    // 6. Return as a Vec (order is non-deterministic from HashSet, which is
-    //    acceptable — callers only care about set membership).
-    concepts.into_iter().collect()
+/// Extract a deduplicated set of concepts (unigrams union bigrams) from
+/// `content` and `tags`, per the algorithm documented on the module-level
+/// doc comment.
+///
+/// This is the **set view**: derived from [`concept_sequence`] and deduplicated
+/// in first-appearance order, so the result is deterministic (previously it was
+/// `HashSet` iteration order). Callers that only test membership — the Jaccard
+/// duplicate proxy in `consolidate.rs` and the conflict detector in
+/// `conflict.rs` — are unaffected by the ordering change.
+///
+/// Tokenization, the shape filter, stopword filtering (embedded closed-class
+/// list), the length->=4 filter, and bigram construction all live in
+/// [`concept_sequence`]; see the module doc comment's "Prior art" note.
+pub fn extract_concepts(content: &str, tags: &[String]) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<String> = Vec::new();
+    for concept in concept_sequence(content, tags) {
+        if seen.insert(concept.clone()) {
+            out.push(concept);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---------------------------------------------------------------------
+    // spec-05 part 1 (R1-R3): shape filter, position-ordered sequence,
+    // expanded stoplist.
+    // ---------------------------------------------------------------------
+
+    /// R2: numeric and hex-like fragments are not concepts.
+    ///
+    /// These were the measured hubs of the production graph — `2026` had
+    /// 105,132 edges (78% of all nodes). A normalisation experiment promoted
+    /// `15t14` / `2026_16t03` / `91d59f_turn` because they are *rare*; rarity
+    /// is not significance.
+    #[test]
+    fn shape_filter_drops_numeric_and_hex_tokens() {
+        let concepts = extract_concepts("2026 15t14 91d59f_turn scheduler", &[]);
+        assert!(
+            concepts.contains(&"scheduler".to_string()),
+            "the real word must survive: {concepts:?}"
+        );
+        for junk in ["2026", "15t14", "91d59f_turn", "15t14_scheduler"] {
+            assert!(
+                !concepts.contains(&junk.to_string()),
+                "{junk} must be filtered out: {concepts:?}"
+            );
+        }
+        // No concept may contain the bare year either (as a unigram or a
+        // fragment of a bigram).
+        assert!(
+            !concepts.iter().any(|c| c.contains("2026")),
+            "no concept may contain 2026: {concepts:?}"
+        );
+    }
+
+    /// R2 control: ordinary words are untouched by the shape filter, so the
+    /// rule cannot pass by filtering everything.
+    #[test]
+    fn shape_filter_keeps_ordinary_words() {
+        let concepts = extract_concepts("scheduler pooling alpha", &[]);
+        for word in ["scheduler", "pooling", "alpha"] {
+            assert!(
+                concepts.contains(&word.to_string()),
+                "{word} must survive the shape filter: {concepts:?}"
+            );
+        }
+    }
+
+    /// A word with one incidental digit is kept (`utf8`, `sha256` would be
+    /// dropped but `p4` style tokens are not the target); the rules are
+    /// deliberately blunt only about *junk shapes*.
+    #[test]
+    fn shape_filter_keeps_a_word_with_a_single_digit() {
+        assert!(passes_shape_filter("block2"));
+        assert!(passes_shape_filter("utf8"));
+        assert!(!passes_shape_filter("2026"));
+        assert!(!passes_shape_filter("15t14"));
+        assert!(!passes_shape_filter("91d59f"));
+    }
+
+    /// R1: the sequence is deterministic and position-ordered, unlike a
+    /// `HashSet` result.
+    #[test]
+    fn concept_sequence_is_position_ordered() {
+        let text = "process pooling agent scheduling";
+        let a = concept_sequence(text, &[]);
+        let b = concept_sequence(text, &[]);
+        assert_eq!(a, b, "two calls must return the same order");
+        // Unigrams appear in textual order.
+        let uni: Vec<&String> = a.iter().filter(|c| !c.contains('_')).collect();
+        assert_eq!(
+            uni,
+            vec!["process", "pooling", "agent", "scheduling"],
+            "unigrams must follow the text order: {a:?}"
+        );
+    }
+
+    /// R1: a bigram sits next to its first token, which is what makes a
+    /// sliding window able to see containment without a special case.
+    #[test]
+    fn a_bigram_is_adjacent_to_its_constituents() {
+        let seq = concept_sequence("process pooling agent", &[]);
+        let bi = seq
+            .iter()
+            .position(|c| c == "process_pooling")
+            .expect("bigram present");
+        // The bigram is emitted immediately after its first token.
+        assert_eq!(
+            seq[bi - 1],
+            "process",
+            "a bigram must follow its first token: {seq:?}"
+        );
+        assert_eq!(seq[bi + 1], "pooling", "then its second token: {seq:?}");
+    }
+
+    /// R1: the set view is exactly the sequence deduplicated, in
+    /// first-appearance order.
+    #[test]
+    fn extract_concepts_equals_the_sequence_as_a_set() {
+        let text = "process pooling agent process pooling";
+        let seq = concept_sequence(text, &[]);
+        let set = extract_concepts(text, &[]);
+        let seq_set: HashSet<&String> = seq.iter().collect();
+        let set_set: HashSet<&String> = set.iter().collect();
+        assert_eq!(seq_set, set_set, "same membership");
+        // And the set view has no duplicates.
+        assert_eq!(set.len(), set_set.len(), "set view must be deduplicated");
+    }
+
+    /// R3: closed-class words are stopwords.
+    #[test]
+    fn stoplist_rejects_closed_class_words() {
+        let concepts = extract_concepts("the and of that with into because never", &[]);
+        for w in [
+            "the", "and", "of", "that", "with", "into", "because", "never",
+        ] {
+            assert!(
+                !concepts.contains(&w.to_string()),
+                "{w} must be a stopword: {concepts:?}"
+            );
+        }
+    }
+
+    /// R3 GUARD: domain words are NOT stopwords.
+    ///
+    /// They are frequent *because this corpus is about them*. Hardcoding them
+    /// would hide real structure; part 2's max-df rule is the principled way to
+    /// handle them. This test exists so a future editor cannot quietly add them.
+    #[test]
+    fn domain_words_survive_the_stoplist() {
+        let concepts = extract_concepts("model spec agent path", &[]);
+        for w in ["model", "spec", "agent", "path"] {
+            assert!(
+                concepts.contains(&w.to_string()),
+                "{w} is a corpus fact and must NOT be a stopword: {concepts:?}"
+            );
+        }
+    }
+
+    /// R3: the list really did grow (the spec requires >= 140 entries).
+    #[test]
+    fn the_stoplist_is_at_least_140_entries() {
+        assert!(
+            STOPWORDS.len() >= 140,
+            "stoplist must have >= 140 entries, has {}",
+            STOPWORDS.len()
+        );
+    }
 
     #[test]
     fn extract_concepts_basic() {

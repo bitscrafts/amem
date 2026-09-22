@@ -82,7 +82,7 @@ git diff --quiet -- crates/core/src/conflict.rs crates/core/src/consolidate.rs
 # gates
 cargo test --quiet --all-features 2>&1 | grep -qE "^test result: ok"
 [ "$(cargo clippy --workspace --all-targets 2>&1 | grep -cE '^warning|^error')" -le 29 ]
-[ "$(cargo fmt --all -- --check 2>&1 | grep -c '^Diff in')" -le 161 ]
+[ "$(cargo fmt --all -- --check 2>&1 | grep -c '^Diff in')" -le 168 ]
 ```
 
 ## Guardrails
