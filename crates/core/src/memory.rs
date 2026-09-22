@@ -333,6 +333,29 @@ impl AgentMemory {
         // Open or create the tantivy fulltext index.
         let fulltext = Arc::new(FulltextIndex::open_or_create(&data_dir)?);
 
+        // C53: an index created before the `key_terms` field existed cannot be
+        // upgraded in place (tantivy schemas are immutable), so `open_or_create`
+        // RETIRED the old directory and made an empty one. Repopulate it from
+        // `ITEMS` — the source of truth — exactly as the concept graph is
+        // rebuilt. Without this the store would silently serve keyword search
+        // from an empty index, which is worse than the defect being fixed: the
+        // earlier bug made some items unreachable, this would make ALL of them
+        // unreachable while still reporting healthy.
+        if fulltext.reindex_required() {
+            let all_keys = tokio::task::block_in_place(|| store.list_all_keys())?;
+            let items = tokio::task::block_in_place(|| store.get_items_batch(&all_keys))?;
+            let mut n = 0usize;
+            for item in items.into_iter().flatten() {
+                fulltext.index_item(&item.key, &item.content)?;
+                n += 1;
+            }
+            fulltext.commit()?;
+            tracing::info!(
+                items = n,
+                "fulltext index rebuilt from live items (register C53: key_terms field added)"
+            );
+        }
+
         // spec-05 R6: BUILD the concept graph from the live items rather than
         // loading a snapshot.
         //

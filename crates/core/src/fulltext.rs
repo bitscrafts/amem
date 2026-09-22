@@ -9,7 +9,12 @@
 //   requires boxing in error.rs, deferred to a cross-cutting clean-up stage.
 // - `unused_mut`: the writer lock guard does not need mut, cosmetic fix only.
 // - `collapsible_if`: pre-existing style in the search result extraction loop.
-#![allow(dead_code, clippy::result_large_err, unused_mut, clippy::collapsible_if)]
+#![allow(
+    dead_code,
+    clippy::result_large_err,
+    unused_mut,
+    clippy::collapsible_if
+)]
 
 use std::path::Path;
 
@@ -34,6 +39,14 @@ pub struct FulltextIndex {
     key_field: tantivy::schema::Field,
     /// Resolved `content` field handle.
     content_field: tantivy::schema::Field,
+    /// Resolved `key_terms` field handle — the KEY's tokens, indexed so an item
+    /// is findable by its own name (register C53). `content` alone was searched,
+    /// so a term existing only in the key was unreachable.
+    key_terms_field: tantivy::schema::Field,
+    /// True when this instance was opened over an index that predates
+    /// `key_terms` and had to be recreated from scratch. The caller must
+    /// repopulate it from `ITEMS`, which is the source of truth.
+    reindex_required: bool,
     /// A single long-lived `IndexWriter`, per tantivy's recommended usage
     /// pattern (one writer per index, reused across `index_item`/
     /// `remove_item` calls, committed explicitly via
@@ -59,7 +72,7 @@ impl FulltextIndex {
     /// `key`/`content` schema described on [`FulltextIndex`]) if it does
     /// not already exist.
     pub fn open_or_create(path: &Path) -> Result<Self> {
-        use tantivy::schema::{Schema, STORED, STRING, TEXT};
+        use tantivy::schema::{STORED, STRING, Schema, TEXT};
 
         let fulltext_dir = path.join("fulltext");
         std::fs::create_dir_all(&fulltext_dir).map_err(|source| crate::error::Error::Io {
@@ -68,7 +81,61 @@ impl FulltextIndex {
         })?;
 
         let meta_path = fulltext_dir.join("meta.json");
-        let (index, key_field, content_field) = if meta_path.exists() {
+        let mut reindex_required = false;
+
+        // Does the EXISTING index lack `key_terms`? Two ways that happens, and
+        // both need populating:
+        //
+        //   1. it is a v1 index built before the C53 fix (schema immutable, so
+        //      it cannot be upgraded in place);
+        //   2. it is a freshly created or stray directory whose index was never
+        //      populated — `meta_path` may not even exist.
+        //
+        // Case 2 is a REAL bug found on 2026-09-22: keying the check on
+        // `meta_path.exists()` meant a data dir whose `fulltext/` held only a
+        // stray `meta.json` was treated as current, served an EMPTY index, and
+        // reported health 200 while keyword search returned nothing — the same
+        // "looks healthy, does nothing" class as the backup script that exited 0.
+        //
+        // So the test is on the SCHEMA, not on the directory's history.
+        let pre_c53 = if meta_path.exists() {
+            let idx = tantivy::Index::open_in_dir(&fulltext_dir)?;
+            idx.schema().get_field("key_terms").is_err()
+        } else {
+            // No index here yet: it will be created below and MUST be populated.
+            true
+        };
+
+        // Only a directory that exists and holds a v1 index is worth retiring.
+        // When there is no index at all, `create_in_dir` below handles it and
+        // there is nothing to preserve.
+        if pre_c53 && meta_path.exists() {
+            // RETIRE, never delete (standing rule). A fulltext index is derived,
+            // so it is rebuildable — but the old bytes are kept until the new
+            // path has proven itself, exactly as the concept-graph snapshot was
+            // handled in spec-05.
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let retired = fulltext_dir.with_extension(format!("v1-retired-{ts}"));
+            std::fs::rename(&fulltext_dir, &retired).map_err(|source| crate::error::Error::Io {
+                path: retired.clone(),
+                source,
+            })?;
+            tracing::info!(
+                retired = %retired.display(),
+                "fulltext index predates `key_terms` (register C53); retired and rebuilding"
+            );
+            std::fs::create_dir_all(&fulltext_dir).map_err(|source| crate::error::Error::Io {
+                path: fulltext_dir.clone(),
+                source,
+            })?;
+            reindex_required = true;
+        }
+
+        let index_exists = meta_path.exists();
+        let (index, key_field, content_field, key_terms_field) = if index_exists {
             // Open an existing index and retrieve fields from the stored schema.
             let index = tantivy::Index::open_in_dir(&fulltext_dir)?;
             let schema = index.schema();
@@ -78,15 +145,21 @@ impl FulltextIndex {
             let content_field = schema.get_field("content").map_err(|_| {
                 tantivy::TantivyError::SchemaError("field 'content' not found".to_string())
             })?;
-            (index, key_field, content_field)
+            let key_terms_field = schema.get_field("key_terms").map_err(|_| {
+                tantivy::TantivyError::SchemaError("field 'key_terms' not found".to_string())
+            })?;
+            (index, key_field, content_field, key_terms_field)
         } else {
-            // Create a new index with the two-field schema.
+            // Create a new index. `key_terms` is TEXT and NOT stored: the key is
+            // already stored in `key_field`, so storing it twice would double the
+            // index size for no gain — we only need it to be SEARCHABLE.
             let mut builder = Schema::builder();
             let key_field = builder.add_text_field("key", STRING | STORED);
             let content_field = builder.add_text_field("content", TEXT);
+            let key_terms_field = builder.add_text_field("key_terms", TEXT);
             let schema = builder.build();
             let index = tantivy::Index::create_in_dir(&fulltext_dir, schema)?;
-            (index, key_field, content_field)
+            (index, key_field, content_field, key_terms_field)
         };
 
         let schema = index.schema();
@@ -112,6 +185,10 @@ impl FulltextIndex {
             schema,
             key_field,
             content_field,
+            key_terms_field,
+            // A directory with no index at all was just given an EMPTY one, so it
+            // needs populating exactly as a retired v1 index does.
+            reindex_required: reindex_required || !index_exists,
             writer: std::sync::Mutex::new(writer),
             reader,
             commit_count: std::sync::atomic::AtomicUsize::new(0),
@@ -124,17 +201,21 @@ impl FulltextIndex {
     /// upsert-by-field natively; the standard pattern is delete-then-add
     /// within the same writer transaction).
     pub fn index_item(&self, key: &str, content: &str) -> Result<()> {
-        use tantivy::doc;
         use tantivy::Term;
+        use tantivy::doc;
 
         let mut writer = self.writer.lock().unwrap();
         // Idempotent delete of any prior entry for this key.
         let delete_term = Term::from_field_text(self.key_field, key);
         writer.delete_term(delete_term);
-        // Add the new document.
+        // Add the new document. `key_terms` carries the key so the item is
+        // reachable by its own name (register C53): querying
+        // `agent-memory-containerfile` must match an item whose key is exactly
+        // that, even when the term never appears in its content.
         writer.add_document(doc!(
             self.key_field => key,
             self.content_field => content,
+            self.key_terms_field => Self::key_terms_text(key),
         ))?;
         Ok(())
     }
@@ -148,15 +229,54 @@ impl FulltextIndex {
         Ok(())
     }
 
-    /// Run a BM25 query against the `content` field, returning up to `k`
+    /// Token text for a key, stored in the `key_terms` field.
+    ///
+    /// WHAT ACTUALLY MAKES THIS WORK: putting the key into a field that is
+    /// **searched at all**. `fulltext.rs` used to build its `QueryParser` over
+    /// `content_field` alone, so a term living only in an item's key could never
+    /// match (register C53) — 135 of 141 unreachable production items had exactly
+    /// that shape.
+    ///
+    /// The `>= 2 char` segment filter is the only real logic here. The join is NOT
+    /// the mechanism: tantivy's default tokenizer splits on non-alphanumeric
+    /// characters, so `a/b-c` and `a b c` produce identical tokens — verified by
+    /// falsification (replacing this function's body with the raw key left every
+    /// test passing). It is kept because it states the intent and costs nothing, not
+    /// because the search depends on it.
+    fn key_terms_text(key: &str) -> String {
+        // Associated (not free) because it lives inside the impl block; kept as a
+        // plain fn so it cannot be confused with the public API.
+
+        key.split('/')
+            .filter(|seg| seg.chars().count() >= 2)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Run a BM25 query over `content` + `key_terms`, returning up to `k`
     /// `(key, bm25_score)` pairs sorted by descending score.
+    ///
+    /// BOTH fields are searched. Content alone was the measured cause of 135
+    /// unreachable items (register C53): a term living in an item's key could
+    /// never match, and `key_terms` now carries the key so it can.
+    ///
+    /// AND-FIRST WAS TRIED AND REJECTED (2026-09-22). The idea was to run the
+    /// query with every term REQUIRED first, then fill from an OR pass, to stop
+    /// rare-term matches being diluted by common ones. Measured on the live
+    /// corpus it changed nothing — 7.6% unreachable before, 7.7% after — because
+    /// requiring all terms EXCLUDES the very items the change was meant to
+    /// recover: a target matching only the rare term fails the strict pass, and
+    /// when `k` items match all terms the slots fill and the relaxed pass never
+    /// runs. It trades dilution for exclusion. Do not re-attempt without a
+    /// different mechanism (e.g. per-term IDF boosting, tested against the probe).
     pub fn search(&self, query: &str, k: usize) -> Result<Vec<(String, f32)>> {
         use tantivy::collector::TopDocs;
         use tantivy::query::QueryParser;
         use tantivy::schema::Value;
 
         let searcher = self.reader.searcher();
-        let qp = QueryParser::for_index(&self.index, vec![self.content_field]);
+        let qp =
+            QueryParser::for_index(&self.index, vec![self.content_field, self.key_terms_field]);
         let parsed = qp.parse_query(query)?;
         let top = searcher.search(&parsed, &TopDocs::with_limit(k))?;
 
@@ -164,13 +284,19 @@ impl FulltextIndex {
         for (score, addr) in top {
             let doc: tantivy::TantivyDocument = searcher.doc(addr)?;
             // Retrieve the stored `key` field value.
-            if let Some(value) = doc.get_first(self.key_field) {
-                if let Some(key_str) = value.as_str() {
-                    results.push((key_str.to_string(), score));
-                }
+            if let Some(value) = doc.get_first(self.key_field)
+                && let Some(key_str) = value.as_str()
+            {
+                results.push((key_str.to_string(), score));
             }
         }
         Ok(results)
+    }
+
+    /// True when the index had to be recreated and must be repopulated from
+    /// `ITEMS`. The caller owns that rebuild because only it can reach the store.
+    pub fn reindex_required(&self) -> bool {
+        self.reindex_required
     }
 
     /// Commit buffered writes from [`index_item`][Self::index_item] /
