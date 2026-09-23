@@ -99,6 +99,16 @@ pub struct ConsolidationReportDto {
     /// Candidate merge pairs skipped because they were a synthesis/source
     /// citation pair (spec-07 R12).
     pub synthesis_merge_guarded: usize,
+    /// Canonical keys rewritten by a successful LLM `merge` plan this run
+    /// (register C68: `apply_merge` has no embedder and cannot re-index
+    /// them itself, so `AgentMemory::consolidate` does it afterwards).
+    pub merged_keys: Vec<String>,
+    /// Number of `merged_keys` successfully re-indexed (vector + fulltext +
+    /// graph).
+    pub merges_reindexed: usize,
+    /// Number of `merged_keys` whose re-index attempt failed (never
+    /// swallowed — also logged via `tracing::warn!`).
+    pub merges_reindex_failed: usize,
 }
 
 impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
@@ -134,6 +144,9 @@ impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
             memories_typed: report.memories_typed,
             synthesis: report.synthesis,
             synthesis_merge_guarded: report.synthesis_merge_guarded,
+            merged_keys: report.merged_keys,
+            merges_reindexed: report.merges_reindexed,
+            merges_reindex_failed: report.merges_reindex_failed,
         }
     }
 }
