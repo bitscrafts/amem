@@ -68,3 +68,11 @@ uuid = { workspace = true }
 [[bench]]
 name = "memory_benches"
 harness = false
+
+[[example]]
+# Real-store no-loss gate (deploy/no-loss-gate.sh). Needs the real embedder so
+# query vectors land in the same space as the persisted item vectors — skipped
+# by a plain `cargo check`/`clippy --all-targets` (no default features), only
+# built when `--features fastembed-onnx` is passed explicitly.
+name = "no_loss_gate"
+required-features = ["fastembed-onnx"]

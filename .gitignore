@@ -12,6 +12,12 @@
 _tmp/
 agent-memory-core/_tmp/
 
+# fastembed's ONNX model cache — created wherever `cargo test`/`cargo run` is
+# invoked from when the `fastembed-onnx` feature pulls a real model (e.g. the
+# ignored FastEmbedEmbedder test, or crates/core/examples/no_loss_gate.rs).
+# Re-downloadable; never commit it.
+.fastembed_cache/
+
 .DS_Store
 
 # graphify code knowledge graph (local, regenerate with: graphify extract . --code-only)
