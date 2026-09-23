@@ -329,6 +329,37 @@ pub struct ConsolidationReport {
     /// swallowed — each failure also logs a `tracing::warn!`.
     #[serde(default)]
     pub merges_reindex_failed: usize,
+
+    // ------------------------------------------------------------------
+    // register C71: C68 fixed the ONE instance (the LLM merge path) of a
+    // whole CLASS of bug. `tag_conflict_pair`, `persist_inferred_types`, and
+    // the Layer 1/2 duplicate-merge blocks all rewrite an item's content
+    // and/or tag set via `RedbStore::store_item` directly — no embedder is
+    // reachable at those call sites — so the fulltext `key_terms` field
+    // (which indexes tags: `FulltextIndex::identity_terms_text`, C53c) goes
+    // stale. `retrieve_by_tag` still finds the item via `TAG_INDEX`, but a
+    // fulltext/`search`/`search_with_type` query built from the new tag
+    // text does not. Layer 1/2 merges reuse `merged_keys` above (they are
+    // genuine merges, same shape as the LLM merge path); a tag-only rewrite
+    // is NOT a merge, so it gets its own counters here rather than
+    // overloading `merged_keys` — folding a retag into `merges_reindexed`
+    // would make that counter lie about how many merges actually happened
+    // (R2).
+    // ------------------------------------------------------------------
+    /// Keys whose tag set changed via a tag-only rewrite this run (conflict
+    /// tagging in `tag_conflict_pair`, or the type-inference backfill in
+    /// `persist_inferred_types`). Re-indexed by `AgentMemory::consolidate`
+    /// via `store_insight`, the same way as `merged_keys`.
+    #[serde(default)]
+    pub stale_tag_keys: Vec<String>,
+    /// Number of `stale_tag_keys` successfully re-indexed (vector + fulltext
+    /// + graph).
+    #[serde(default)]
+    pub stale_tag_reindexed: usize,
+    /// Number of `stale_tag_keys` whose re-index attempt failed. Never
+    /// swallowed — each failure also logs a `tracing::warn!`.
+    #[serde(default)]
+    pub stale_tag_reindex_failed: usize,
 }
 
 /// Determine the more permissive of two [`MemoryScope`] values.
@@ -420,6 +451,9 @@ struct ApplyPlansResult {
     /// (register C68); `AgentMemory::consolidate` re-indexes each of these
     /// keys (vector + fulltext + graph) after this function returns.
     merged_keys: Vec<String>,
+    /// Keys that gained the `#conflict` tag via `tag_conflict_pair` this run
+    /// (register C71) — see `ConsolidationReport::stale_tag_keys`.
+    stale_tag_keys: Vec<String>,
 }
 
 /// The action tokens [`apply_plans`] understands.
@@ -551,27 +585,38 @@ async fn apply_merge(
 /// Tag both items in a `tag_conflict` plan with the `#conflict` tag by
 /// re-storing them with updated metadata.
 ///
-/// Returns the number of items successfully re-tagged (0, 1, or 2).
+/// Returns `(re-tagged count (0, 1, or 2), keys whose tag set actually
+/// GAINED `#conflict` this call)`. The second list feeds
+/// `ConsolidationReport::stale_tag_keys` (register C71): `store_item` has no
+/// embedder, so it cannot refresh the fulltext `key_terms` field, which
+/// indexes tags — only keys with a genuinely NEW tag need that repair; an
+/// item that already carried `#conflict` was re-written but its index was
+/// already correct.
 #[cfg(feature = "llm")]
 async fn tag_conflict_pair(
     store: &RedbStore,
     plan: &ConflictResolutionPlan,
     items_by_key: &HashMap<String, MemoryItem>,
-) -> usize {
+) -> (usize, Vec<String>) {
     let mut count = 0usize;
+    let mut newly_tagged_keys = Vec::new();
     for key in [&plan.key_a, &plan.key_b] {
         if let Some(item) = items_by_key.get(key.as_str()) {
             let mut updated = item.clone();
-            if !updated.metadata.tags.contains(&"conflict".to_string()) {
+            let newly_tagged = !updated.metadata.tags.contains(&"conflict".to_string());
+            if newly_tagged {
                 updated.metadata.tags.push("conflict".to_string());
                 updated.metadata.tags.sort();
             }
             if tokio::task::block_in_place(|| store.store_item(&updated)).is_ok() {
                 count += 1;
+                if newly_tagged {
+                    newly_tagged_keys.push(updated.key.clone());
+                }
             }
         }
     }
-    count
+    (count, newly_tagged_keys)
 }
 
 /// Apply all `auto_resolvable` plans from an LLM validation pass.
@@ -636,7 +681,10 @@ async fn apply_plans(
                 }
             }
             "tag_conflict" => {
-                result.tagged_conflict += tag_conflict_pair(store, plan, items_by_key).await;
+                let (tagged, newly_tagged_keys) =
+                    tag_conflict_pair(store, plan, items_by_key).await;
+                result.tagged_conflict += tagged;
+                result.stale_tag_keys.extend(newly_tagged_keys);
             }
             "merge" => {
                 // Destructure into a flat Option tuple to avoid nested if-let.
@@ -1031,6 +1079,11 @@ fn persist_inferred_types(
         updated.metadata.tags.push(tag);
         // metadata.timestamp is deliberately untouched.
         tokio::task::block_in_place(|| store.store_item(&updated))?;
+        // Register C71: `store_item` has no embedder, so the fulltext
+        // `key_terms` field (which indexes tags) still reflects the
+        // pre-backfill tag set. Collect the key so `AgentMemory::consolidate`
+        // can re-index it via `store_insight`.
+        report.stale_tag_keys.push(key.clone());
         resolved.insert(key, updated);
         report.memories_typed += 1;
     }
@@ -1255,6 +1308,13 @@ pub async fn consolidate(
 
                         report.duplicates_merged += 1;
                         report.memories_archived += 1;
+                        // Register C71: `store_item` above has no embedder,
+                        // so the winner's fulltext/vector/graph state still
+                        // reflects its PRE-merge content and tags — same
+                        // class as the C68 LLM-merge bug. Reuse
+                        // `merged_keys`: `AgentMemory::consolidate` already
+                        // re-indexes every key in it via `store_insight`.
+                        report.merged_keys.push(winner.key.clone());
 
                         // Remove loser from active_keys for this topic.
                         active_keys.retain(|k| *k != loser_key.as_str());
@@ -1417,6 +1477,10 @@ pub async fn consolidate(
 
                         report.semantic_duplicates_merged += 1;
                         report.memories_archived += 1;
+                        // Register C71: same fix as the Layer 1 lexical
+                        // merge above — this `store_item` has no embedder
+                        // either.
+                        report.merged_keys.push(winner.key.clone());
                     } else if cos >= opts.cosine_llm_threshold {
                         // Ambiguous pair — queue for optional LLM validation,
                         // bounded by MAX_CANDIDATES like the lexical lane
@@ -1535,7 +1599,12 @@ pub async fn consolidate(
                 report.plans_not_auto_applicable = apply_result.not_auto_applicable;
                 report.plans_merge_synthesis_failed = apply_result.merge_synthesis_failed;
                 report.synthesis_merge_guarded += apply_result.synthesis_merge_guarded;
-                report.merged_keys = apply_result.merged_keys;
+                // `.extend`, not `=`: Layer 1/2 duplicate merges (register
+                // C71) already pushed their own winner keys into
+                // `report.merged_keys` earlier in this function, and an `=`
+                // here would silently discard them.
+                report.merged_keys.extend(apply_result.merged_keys);
+                report.stale_tag_keys.extend(apply_result.stale_tag_keys);
 
                 // Step 2c-bis: withholds inbox (register C38). Every plan the
                 // allowlist REFUSED (destructive one-sided actions, or the

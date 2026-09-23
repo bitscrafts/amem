@@ -1242,6 +1242,42 @@ impl AgentMemory {
             }
         }
 
+        // Register C71: `tag_conflict_pair` and `persist_inferred_types` hit
+        // the exact same gap as C68 above, for a tag-only rewrite instead of
+        // a content merge — `store_item` has no embedder, so the fulltext
+        // `key_terms` field (which indexes tags) goes stale even though
+        // `TAG_INDEX` (and so `retrieve_by_tag`) is fine. Tracked separately
+        // from `merged_keys`/`merges_reindexed` because these are re-tags,
+        // not merges — folding them in would make `merges_reindexed` lie
+        // about how many merges actually happened.
+        let stale_tag_keys = report.stale_tag_keys.clone();
+        for key in stale_tag_keys {
+            let item = match tokio::task::block_in_place(|| self.store.get_item(&key))? {
+                Some(item) => item,
+                None => {
+                    report.stale_tag_reindex_failed += 1;
+                    tracing::warn!(
+                        key = %key,
+                        "consolidation: retagged key vanished before re-index"
+                    );
+                    continue;
+                }
+            };
+            match self
+                .store_insight(&key, &item.content, item.metadata.clone())
+                .await
+            {
+                Ok(()) => report.stale_tag_reindexed += 1,
+                Err(e) => {
+                    report.stale_tag_reindex_failed += 1;
+                    tracing::warn!(
+                        key = %key, reason = %e,
+                        "consolidation: tag re-index failed"
+                    );
+                }
+            }
+        }
+
         // Step 5: Optional quantizer recalibration (HnswBackend-specific).
         // This step needs the concrete backend knowledge that only AgentMemory
         // has, so it lives here rather than in the free function.

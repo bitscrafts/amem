@@ -109,6 +109,16 @@ pub struct ConsolidationReportDto {
     /// Number of `merged_keys` whose re-index attempt failed (never
     /// swallowed — also logged via `tracing::warn!`).
     pub merges_reindex_failed: usize,
+    /// Keys whose tag set changed via a tag-only rewrite (register C71:
+    /// conflict tagging or the type-inference backfill). Separate from
+    /// `merged_keys` because a retag is not a merge — folding it there would
+    /// make `merges_reindexed` lie about how many merges happened.
+    pub stale_tag_keys: Vec<String>,
+    /// Number of `stale_tag_keys` successfully re-indexed.
+    pub stale_tag_reindexed: usize,
+    /// Number of `stale_tag_keys` whose re-index attempt failed (never
+    /// swallowed — also logged via `tracing::warn!`).
+    pub stale_tag_reindex_failed: usize,
 }
 
 impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
@@ -147,6 +157,9 @@ impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
             merged_keys: report.merged_keys,
             merges_reindexed: report.merges_reindexed,
             merges_reindex_failed: report.merges_reindex_failed,
+            stale_tag_keys: report.stale_tag_keys,
+            stale_tag_reindexed: report.stale_tag_reindexed,
+            stale_tag_reindex_failed: report.stale_tag_reindex_failed,
         }
     }
 }
