@@ -537,6 +537,25 @@ impl RedbStore {
         }
     }
 
+    /// spec-06 R1: read a batch of usage records in ONE read transaction,
+    /// index-aligned with `keys` — `None` for a key with no row, never a
+    /// fabricated zero record. Mirrors [`get_items_batch`][Self::get_items_batch]
+    /// so the query path (`retrieve_semantic`) and the archival path
+    /// (`consolidate` Step 3) each pay exactly one extra read txn per pass
+    /// instead of one `read_usage` per candidate.
+    pub fn read_usage_batch(&self, keys: &[String]) -> Result<Vec<Option<crate::types::UsageRecord>>> {
+        let rtxn = self.db.begin_read()?;
+        let table = rtxn.open_table(USAGE)?;
+        let mut results = Vec::with_capacity(keys.len());
+        for key in keys {
+            match table.get(key.as_str())? {
+                Some(guard) => results.push(Some(bincode::deserialize(guard.value())?)),
+                None => results.push(None),
+            }
+        }
+        Ok(results)
+    }
+
     /// spec-04: write a batch of usage records in ONE write transaction.
     ///
     /// Batched because the read path must not pay a store write per query; the

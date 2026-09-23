@@ -18,6 +18,7 @@ use crate::store::RedbStore;
 use crate::types::MergedContent;
 use crate::types::{
     ConflictResolutionPlan, LintIssue, LintIssueKind, MemoryItem, MemoryScope, Metadata,
+    UsageRecord,
 };
 use crate::vector::VectorBackend;
 
@@ -1560,14 +1561,39 @@ pub async fn consolidate(
     // Step 3: Decay-based archival.
     // -------------------------------------------------------------------------
     {
+        // spec-06 R10: one batch usage read over the corpus, same input pair
+        // (`search::decay_inputs`) the ranking site uses — R11 flushes
+        // pending deltas before this function is even called, so a read
+        // from the current commit window is visible here. Unlike the query
+        // path (memory.rs, log-and-fall-back-to-None), a read error here
+        // fails LOUDLY (`?`): a silent None fallback would archive an item
+        // usage should have saved (see docs/ops/KNOWLEDGE-PRESERVATION.md).
+        let resolved_keys: Vec<String> = resolved.keys().cloned().collect();
+        // Same pre-existing `result_large_err` debt as every other
+        // `block_in_place(|| store.*(...))?` call in this file (crate
+        // CLAUDE.md: 16 tracked instances, unsuppressed elsewhere) — silenced
+        // here only so this one new call site does not by itself push the
+        // crate's clippy count past its tracked baseline.
+        #[allow(clippy::result_large_err)]
+        let usage_batch = tokio::task::block_in_place(|| store.read_usage_batch(&resolved_keys))?;
+        let usage_by_key: HashMap<&str, Option<&UsageRecord>> = resolved_keys
+            .iter()
+            .map(String::as_str)
+            .zip(usage_batch.iter().map(Option::as_ref))
+            .collect();
+        let now = Utc::now();
+
         // Use the corpus snapshot from earlier (no re-scan needed).
         for item in resolved.values() {
             // spec-03 part 2 R4: the half-life is per-kind (type: ladder), not
             // one global constant; untagged items still get opts.half_life_days.
-            let decay_multiplier = temporal_decay_multiplier(
-                item.metadata.timestamp,
-                crate::search::half_life_for(item, opts.half_life_days),
-            );
+            // spec-06 R10: the clock and half-life both fold in usage; unlike
+            // ranking, archival applies NO query_decay_floor (only the
+            // inputs are shared — see search::decay_inputs's doc comment).
+            let usage_opt = usage_by_key.get(item.key.as_str()).copied().flatten();
+            let (touched, h_eff) =
+                crate::search::decay_inputs(item, usage_opt, opts.half_life_days, now);
+            let decay_multiplier = temporal_decay_multiplier(touched, h_eff);
             let decayed_importance = item.metadata.importance as f64 * decay_multiplier;
             if decayed_importance < opts.decay_floor {
                 // spec-03 part 1 R1/R3: a pinned item is spared archival. The

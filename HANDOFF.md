@@ -329,7 +329,17 @@ good ranking decision from a bad one, and every further change is faith.
 
 ---
 
-## spec-06 (usage-driven retention) — IN FLIGHT, NOT COMMITTED (2026-09-23)
+## spec-06 (usage-driven retention) — COMPLETE AND COMMITTED (2026-09-23)
+
+All review findings D1–D6 are fixed, and **D3 was verified by the orchestrator
+independently of the implementer**: forcing the archival site to ignore usage
+FAILS 2 tests; doubling the effective half-life FAILS 1 test; restore is
+byte-exact. (A first attempt at that mutation injected a positional `None`
+wrongly and changed nothing — the test passed, proving nothing. It was redone.
+A mutation that looks applied but does not alter behaviour is the same trap as
+the original defect.)
+
+Gates: 278 tests pass / 0 fail; clippy 29 = baseline; fmt 165 < HEAD 167.
 
 **HEAD `7a2fc2c`. Working tree dirty, nothing committed.** The session was
 exhausted mid-review-fix, so this is the exact stopping state.
@@ -366,7 +376,7 @@ correctly popped). Gates at capture: **276 tests pass / 0 fail**, clippy **30**
   and `spec06-e2-{baseline,injected}` — genuine before/after methodology (the
   implementation was stashed to build a clean "before" binary, then popped).
 
-### What is NOT done — the reviewer's remaining findings
+### Review findings — ALL FIXED (kept for the record)
 
 From opus 5.5's review (`do not commit yet`):
 

@@ -558,6 +558,25 @@ impl AgentMemory {
         })
     }
 
+    /// spec-06 R12 test support: read the store's `USAGE` row for `key`
+    /// directly, WITHOUT flushing pending deltas first (unlike
+    /// [`usage_for`][Self::usage_for], which flushes as its first step).
+    /// Lets a caller observe that the query path (`retrieve_semantic`)
+    /// performs no store write of its own — a delta queued by
+    /// `note_surfaced`/`note_read` stays in-memory until an explicit
+    /// `flush()`, the background commit task, or `consolidate()`.
+    ///
+    /// `#[doc(hidden)]`: this exists ONLY so `integration_usage_retention.rs`
+    /// can observe the pre-flush state. It is not part of the supported API
+    /// — do not call it from production code (`agent-memory-server`,
+    /// `agent-memory-mcp`, or `client.rs`).
+    #[doc(hidden)]
+    pub async fn usage_store_peek(&self, key: &str) -> Result<Option<crate::types::UsageRecord>> {
+        let key = key.to_string();
+        let store = self.store.clone();
+        tokio::task::block_in_place(move || store.read_usage(&key))
+    }
+
     pub async fn flush(&self) -> Result<()> {
         // Claim any pending docs so the background task doesn't schedule
         // a redundant follow-up commit for them.
@@ -709,11 +728,28 @@ impl AgentMemory {
         // filter by topic visibility.
         let fused_keys: Vec<String> = fused.iter().map(|(k, _)| k.clone()).collect();
         let items_batch = tokio::task::block_in_place(|| self.store.get_items_batch(&fused_keys))?;
+        // spec-06 R9/R12: ONE extra read txn per query, zipped in by the same
+        // key order as `items_batch` — never a per-item `read_usage` call.
+        // Query-path error handling (per spec-06): log and fall back to no
+        // usage data (today's decay behaviour) rather than failing the
+        // query — unlike the archival path (consolidate.rs Step 3), which
+        // fails loudly.
+        let usage_batch = tokio::task::block_in_place(|| self.store.read_usage_batch(&fused_keys))
+            .unwrap_or_else(|e| {
+                tracing::warn!(
+                    error = %e,
+                    "read_usage_batch failed on the query path; falling back to no usage data"
+                );
+                vec![None; fused_keys.len()]
+            });
 
         let half_life_days = 29.5; // matches ConsolidateOptions default
+        let now = Utc::now();
         let mut results: Vec<(MemoryItem, f64)> = Vec::new();
 
-        for ((_, rrf_score), item_opt) in fused.iter().zip(items_batch.iter()) {
+        for (((_, rrf_score), item_opt), usage_opt) in
+            fused.iter().zip(items_batch.iter()).zip(usage_batch.iter())
+        {
             if let Some(item) = item_opt {
                 // Topic visibility filter: if a topic filter is specified, include only
                 // items visible to that topic (Global, exact-Topic match, or Shared list).
@@ -733,11 +769,13 @@ impl AgentMemory {
                 // spec-03 part 2 R5: per-kind half-life plus a floor, so an
                 // old-but-true item is ranked low, not erased (was x0.0146 at
                 // 180 days, which made it effectively unretrievable).
-                let kind_half_life = crate::search::half_life_for(item, half_life_days);
+                // spec-06 R9: the clock and half-life both fold in usage —
+                // ranking keeps its floor (archival does not; see
+                // consolidate.rs Step 3), so only the *inputs* are shared.
+                let (touched, h_eff) =
+                    crate::search::decay_inputs(item, usage_opt.as_ref(), half_life_days, now);
                 let floor = crate::search::query_decay_floor(item);
-                let decay = floor
-                    + (1.0 - floor)
-                        * temporal_decay_multiplier(item.metadata.timestamp, kind_half_life);
+                let decay = floor + (1.0 - floor) * temporal_decay_multiplier(touched, h_eff);
                 let final_score = rrf_score * decay;
                 results.push((item.clone(), final_score));
             }
@@ -748,8 +786,9 @@ impl AgentMemory {
         results.truncate(k);
 
         // spec-04 R3: count only the items actually RETURNED. Counting before
-        // the cut would credit candidates nobody ever saw.
-        let now = Utc::now().timestamp();
+        // the cut would credit candidates nobody ever saw. Reuses the `now`
+        // read once above (spec-06 R9: one instant per pass).
+        let now = now.timestamp();
         for (item, _score) in &results {
             self.note_surfaced(&item.key, now);
         }
@@ -1136,6 +1175,12 @@ impl AgentMemory {
                 }
             }
         };
+
+        // spec-06 R11: flush pending usage deltas BEFORE delegating. Without
+        // this, a read recorded earlier in the current commit window (not
+        // yet written to the USAGE table) would be invisible to Step 3's
+        // batch usage read, and a just-read item could be archived anyway.
+        flush_usage_deltas(&self.store, &self.usage_deltas)?;
 
         // Steps 1-4: delegate to the free function.
         let mut report = crate::consolidate::consolidate(
