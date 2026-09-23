@@ -269,3 +269,39 @@ cargo build --release -p agent-memory-core --example c48_sweep
 ```
 
 Both are read-only, ~73 s per configuration on a 1,116-item corpus.
+
+---
+
+# The sweep is complete — the lane still does not ship (2026-09-23)
+
+The first run fed `expand_query` **key segments**, but graph nodes come from
+**content** tokens: only **21.0%** of key-segment seeds resolve to a node and
+**59.1%** of items had ZERO resolvable seeds (`c48_seedcheck`). So `SeedMode` was
+added and the sweep re-run over **both** vocabularies, 12 configurations each:
+
+```
+seed mode        best recovery   at                        miss population
+KeySegments          3.2%        seeds=4 hop=2 limit=10      250
+ContentConcepts      6.9%        seeds=3 hop=1 limit=30      101 -> 39
+```
+
+**The seeding fix is real** — it more than doubles recovery, and more tellingly it
+**shrinks the miss population itself**: with 4 content seeds only **39** items fail
+raw BM25, against 250 with 2 key seeds. An item's own *concepts* are far more
+findable than its *key segments*, which is a finding worth keeping independent of
+the lane.
+
+**But 6.9% is still not decisive.** The register's rule is explicit — *"if the lane
+does not beat raw BM25 decisively, do not ship the lane"* — and it does not.
+
+## Decision
+
+**Do not ship the graph retrieval lane. Do not route `retrieve_related`.**
+**6.9% is the number to beat.**
+
+The previously published **1.6% was invalid** — it measured broken seeding, not the
+lane — and is corrected here rather than quietly replaced. That correction is the
+most useful thing this gate produced: it caught a number that would otherwise have
+been cited as evidence about the *graph* when it was evidence about a *tokenizer
+mismatch*.
+

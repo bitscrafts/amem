@@ -326,3 +326,85 @@ good ranking decision from a bad one, and every further change is faith.
 3. Let `USAGE` accumulate; then the decay law keyed on last *use*.
 4. Remove the retired 1.49 GB snapshot once a few days have confirmed the
    rebuild path.
+
+---
+
+## spec-06 (usage-driven retention) — IN FLIGHT, NOT COMMITTED (2026-09-23)
+
+**HEAD `7a2fc2c`. Working tree dirty, nothing committed.** The session was
+exhausted mid-review-fix, so this is the exact stopping state.
+
+### What exists now
+
+```
+M crates/core/src/consolidate.rs    M crates/core/src/memory.rs
+M crates/core/src/search.rs         M crates/core/src/store/redb_store.rs
+M docs/ops/CONCEPT-GRAPH.md   <- NOT part of spec-06 (C48 sweep results; commit separately)
+?? crates/core/examples/usage_retention_probe.rs
+?? crates/core/tests/integration_usage_retention.rs
+?? specs/06-usage-driven-retention.md
+```
+
+No stashes outstanding (a stash was used to run a clean "before" probe and
+correctly popped). Gates at capture: **276 tests pass / 0 fail**, clippy **30**
+(baseline 29 — one over), fmt **166** (< HEAD 167).
+
+### What is verified DONE
+
+* `search::decay_inputs` exists and is called at **both** decay sites
+  (`memory.rs`, `consolidate.rs`) — shared clock, cannot disagree. Review
+  confirmed. `consolidate.rs` shows 3 references to the shared clock.
+* `UsageRecord` schema **unchanged** (bincode-serialized; a new field would
+  poison every USAGE row — review confirmed untouched).
+* No existing test weakened or ignored (review confirmed).
+* **R13 pure-function controls are real and falsifiable** — independently
+  falsified by the orchestrator: M-A (`unwrap_or(now)`) → 4 tests FAIL,
+  M-B (zero-epoch-as-touch) → 4 FAIL, M-C (constant multiplier / corpus
+  re-timing) → 7 FAIL. All restore byte-exact.
+* **D1 (probe example) PRESENT**: `crates/core/examples/usage_retention_probe.rs`,
+  with pristine store copies under `crates/core/_tmp/spec06-probe-{src,before,after}`
+  and `spec06-e2-{baseline,injected}` — genuine before/after methodology (the
+  implementation was stashed to build a clean "before" binary, then popped).
+
+### What is NOT done — the reviewer's remaining findings
+
+From opus 5.5's review (`do not commit yet`):
+
+| # | finding | state |
+|---|---------|-------|
+| D1 | probe evidence / R14 example | **PRESENT** (output not yet pasted into the spec) |
+| D2 | `consolidation_archives_the_same_keys_when_usage_is_empty` missing → Falsification 1 unreachable | **NOT DONE** (grep count 0) |
+| D3 | **the important one — a test that cannot fail**: with the clock mutated to the write timestamp, the multiplier ALONE still saves the item (R10: `0.5^(400/238.6) × 0.5 ≈ 0.156 > 0.1`) | **NOT DONE** |
+| D4 | R11/R12 depend on winning a 500 ms background-flush race | **NOT DONE** — and one transient suite failure was observed, consistent with this |
+| D5 | an exit criterion greps a literal that does not exist where the test lives | **NOT DONE** |
+| D6 | `usage_store_peek` is public only for tests; wants `#[doc(hidden)]` | **NOT DONE** (grep count 0) |
+| D7 | keep `docs/ops/CONCEPT-GRAPH.md` out of the spec-06 commit | noted |
+
+### Exact next step
+
+Resume sonnet with the fix brief (D2–D6 remain):
+
+```
+export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
+MAX_TURNS=60 MODEL=sonnet EFFORT=high REPO=/projects/amem SESSION_NAME=amem-sonnet \
+  bash /projects/_tmp/run-amem-sonnet.sh --resume 7cf66380-e50d-4c1f-a29a-5c7f80a367b5 \
+  /projects/_tmp/amem-s6-fix-brief.md
+```
+
+Then re-review with opus 5.5 (read-only Bash is now enabled so it can RUN tests):
+
+```
+MODEL=claude-opus-5-5 MAX_TURNS=30 REPO=/projects/amem SESSION_NAME=amem-s6-review \
+  bash /projects/_tmp/run-amem-opus.sh --resume 9b6ec16c-b8ad-499c-a69e-99aba1e006e5 \
+  /projects/_tmp/amem-usage-review-brief.md
+```
+
+**Do not commit until D3 is fixed and demonstrated**: a falsification that passes
+for the wrong reason is the defect class this project has hit three times
+(`top_k_overlap` trivially N; the C48 gate fed the wrong vocabulary; now this).
+
+### Sessions (resumable)
+
+* opus 5.5 review: `9b6ec16c-b8ad-499c-a69e-99aba1e006e5`
+* sonnet impl: `7cf66380-e50d-4c1f-a29a-5c7f80a367b5`
+* opus spec author: `7b83b91a-ea03-4a88-ad5e-26de9f616ea4`
