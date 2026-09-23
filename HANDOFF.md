@@ -1,109 +1,104 @@
 # HANDOFF — amem
 
 **Date**: 2026-09-23 (session close)
-**Status**: GREEN — C55 CLOSED AND DEPLOYED; nothing in flight
-**HEAD**: `227a5a7` · production `0.1.0+227a5a7` (`git_dirty=false`) · 1177 live items
+**Status**: GREEN — three items closed today; nothing broken
+**HEAD**: `590cb03` · production `0.1.0+227a5a7` (`git_dirty=false`) · 1179 live items
 
 ## One-glance state
 
 | | |
 |---|---|
-| repo | clean at `227a5a7`, 0 uncommitted |
-| production | `0.1.0+227a5a7`, dirty=false, 1177 items, `amem.service` active |
-| gates | **279 tests / 0 fail** · clippy **29** (= baseline) · fmt **165** (= baseline) |
-| register | **65 rows** (C1–C65), 0 malformed |
-| open | **C49** (cron decision, yours) · **C54** (watch) — C55 CLOSED |
-| deploy script | `deploy/deploy-amem.sh` — use THIS (see C65) |
+| repo | clean at `590cb03`, 0 uncommitted |
+| production | `0.1.0+227a5a7`, dirty=false, 1179 items, `amem.service` active |
+| gates | **282 tests / 0 fail** · clippy **29** (= baseline) · fmt **166** (<= HEAD 168) |
+| register | **66 rows** (C1–C66), 0 malformed |
+| open | **C49** (cron decision, yours) · **C54** (watch) |
+| gates/specs | no-loss gate LIVE in cron `45 3 * * *` |
 
-## C55 CLOSED — the residual was a QUERY PARSER BUG, not ranking
+## Three items closed today
 
-The register said the ~7% unreachable residual was a **ranking** problem and
-pointed at per-term IDF boosting. **That hypothesis was wrong.** Measuring it
-found a different defect underneath:
-
-`QueryParser::parse_query` is **strict**. A term containing a bare `:` is read as a
-`field:value` qualifier — or, with 2+ colons, fails the grammar outright — and the
-parse error aborts the **ENTIRE query** instead of that one clause. Both shapes are
-REAL corpus content:
+**C55 — the residual was a QUERY PARSER bug, not ranking** (`227a5a7`, deployed)
+The register blamed ranking and pointed at IDF boosting. Wrong. `parse_query` is
+strict, so a term containing `:` (`pair:amem-hold/...`, `t20260916_...:...:...`)
+aborted the **entire query** instead of that clause. Live before: every colon
+query → **HTTP 500**. Fixed with `parse_query_lenient`.
 ```
-pair:amem-hold/3d5fdba9a354419e      (a conflict-hold tag)
-t20260916_034614_91d59f:...:...      (an activity-row key)
+41.79% -> 16.68% unreachable · query_errors 297 -> 0 · mean rank 2.81 -> 2.48
+0 were absent from the index, 0 were a rank loss — all 297 were this one failure
 ```
-So any query containing such a token returned **nothing at all**. Measured on the
-live service before the fix: every colon query → **HTTP 500, 0 results**;
-`conflict-hold` alone → 200, 5 results.
 
-**FIX** (`227a5a7`): `parse_query_lenient` — an unparseable clause matches nothing
-on its own instead of erroring the query.
-
+**C66 — the no-loss promise is now ENFORCED, not observed** (`59f8803`, in cron)
+`no_loss_probe` existed but only a human could run it; the C55 bug proved that
+was not enough. Now: `no_loss_gate.rs` (real FastEmbed embedder, not a mock —
+C63), `deploy/no-loss-gate.sh` (copies the store, 4 distinct exit codes so a
+crashing probe cannot read as a pass), and `deploy/no-loss-gate-selfcheck.sh`
+which **proves the gate can fail** (6 cases, stub probes, milliseconds).
 ```
-BEFORE  hit=646 unreachable=491 (41.79%)  mean_hit_rank 2.8065  query_errors 297
-AFTER   hit=891 unreachable=196 (16.68%)  mean_hit_rank 2.4770  query_errors   0
+first real run: unreachable_rate = 0.1298 (1179 items, 15s) · threshold 0.17
+cron: 45 3 * * * — after consolidation (0 3) and backup (30 3)
 ```
-The `c55_decompose` pass established **0 were absent from the index and 0 were a
-genuine rank loss** — all 297 were this one parser failure. That is why C53's
-AND-first fix (correctly rejected) could never have helped: the cause was never
-dilution.
 
-Verified in production after deploy: all four colon queries 500 → **200**.
-Falsified independently: reverting to strict parsing fails the new test.
+**C64 — the test-workspace leak** (`590cb03`)
+`tmp_workspace` created a directory per call and never removed it: **4,558 dirs /
+7.3 GB** in a **gitignored** directory, `/projects` at 93%. Rate measured (~1 GB
+per suite-session), then fixed with a process-exit sweep (`atexit` registry). A
+`Drop` guard was rejected with reasoning: several `make_memory()` helpers return
+only the constructed value, so a guard would delete the dir the moment the helper
+returned. Proven by measurement: **3 consecutive full suites → 282 pass / 0 fail,
+0 directories left each time.**
 
 ## C65 — I deployed the WRONG BINARY, and only health's SHAPE revealed it
 
 The package is `agent-memory-server` but its `[[bin]] name = "amem"`, so
-`cargo build -p agent-memory-server` emits **two** artifacts, including a **stale
-`agent-memory-server` from 2026-09-20**. I installed the wrong one. The unit came
-up `active`, the sha matched my upload, and `strings` even found `lenient` in the
-binary — **every check passed** — while the colon bug kept returning 500.
+`cargo build -p agent-memory-server` emits **two** artifacts, including a stale one
+from 2026-09-20. I installed the wrong one. The unit came up `active`, the sha
+matched my upload, `strings` found `lenient` — **every check passed** while the
+colon bug persisted. The tell: `/v1/health` had shrunk from
+`{build, mounts, store, ...}` to `{"status":"ok"}`.
 
-The tell: `/v1/health` had silently shrunk from `{build, mounts, store, ...}` to
-`{"status":"ok"}`. I was serving a three-day-old build.
-
-**Rule: verify the swap by asking the RUNNING SERVICE what it is** — sha equality
-proves the upload, not the target. Use `deploy/deploy-amem.sh` (built `--bin amem`
-and asserts `build_id` contains the HEAD sha).
+**Use `deploy/deploy-amem.sh`** — builds `--bin amem` and asserts `build_id`
+contains the HEAD sha. **Verify the swap by asking the RUNNING SERVICE what it is.**
 
 ## Critical view of amem as it stands
 
-**Good.** S0–S4 done, deployed and measured. Retention is a hardened, falsified
-ladder; spec-06 made the usage counters actually drive decay; C53 + C55 closed the
-two real retrieval defects, both found by measurement rather than code-reading. The
-graph is correct and nearly free.
+**Good.** S0–S4 done, deployed, measured. Retention is a falsified ladder; spec-06
+made the usage counters actually drive decay; C53 and C55 closed the two real
+retrieval defects — both found by measurement, not code-reading; and now there is
+a nightly gate that makes every future change a measured delta.
 
 **Weak.**
-1. **S5/S6/S7 unbuilt.** Nothing condenses before eviction (decay *destroys*
-   rather than compresses — 365-day grace makes that a policy, not a mechanism);
-   nothing synthesises (1,177 items hold 1,177 facts, and nothing holds "these 40
-   fixes share one root cause").
-2. **`no_loss_probe` measures REACHABILITY, not USEFULNESS.** An item can be
-   reachable and wrong. The harness has no precision measure and effectively never
-   exercises the vector lane (MockEmbedder dim=8 — C63).
+1. **S5/S6/S7 unbuilt — the real missing capability.** Nothing condenses before
+   eviction (decay *destroys* rather than compresses), and nothing generalises:
+   1,179 items hold 1,179 facts, and nothing holds "these 40 fixes share one root
+   cause". A fact saves a lookup; a synthesis saves a decision.
+2. **The gate measures REACHABILITY, not USEFULNESS.** An item can be reachable
+   and wrong. Stated in the gate's own header rather than hidden, but it is a real
+   ceiling on what can be claimed.
 3. **No provenance / supersession.** "We believed X until D, now Y, because Z" is
    the artifact worth keeping, and it is not recorded.
 4. **Operational maturity thin** — one host, one process; the backup prune logic
-   has still never actually pruned; `crates/core/_tmp` leaked **7.3 GB** of test
-   debris in a gitignored directory (C64) until it was cleaned today.
+   has never actually pruned; disk is at 93%.
 
 ## Next session, in order
 
 Full plan: `docs/04-development/2026-09-24-amem-dispatch-plan.md`.
 
-1. **CI no-loss gate** — cheap, highest leverage: a nightly job that fails loudly
-   when the unreachable rate rises. Converts every future change into a measured delta.
-2. **S6 synthesis** (spec-07: opus → sonnet → opus review) — the real missing capability.
-3. **S5 condense-before-evict** — only after the gate exists.
-4. **C64** — fix the test-helper leak (use `tempfile::TempDir`, or `std::env::temp_dir()`).
-5. **C49** — one line from you: `0 4 * * *` or `CRON_TZ=UTC`.
+1. **S6 synthesis** — spec-07: opus authors → sonnet implements → opus 5.5 reviews.
+   Brief ready at `/projects/_tmp/amem-s6-synthesis-spec-brief.md`.
+2. **S5 condense-before-evict** — after S6, and only with the gate in place, since
+   it is the change that *deletes* things.
+3. **C49** — one line from you: `0 4 * * *` or `CRON_TZ=UTC`.
+4. **C54** — one size sample after a consolidation run.
 
 ## Rules that cost blood
 
-1. Verify **the instrument can produce the baseline** before trusting a before/after.
+1. Verify **the instrument can produce the baseline** before trusting a before/after (C63).
 2. Verify the **corpus** by size before measuring (C62).
-3. **Verify the SWAP by asking the running service**, not the file you uploaded (C65).
+3. Verify the **swap by asking the running service**, not the file you uploaded (C65).
 4. A mutation that fails to compile — or does not change behaviour — proves nothing.
 5. A passing falsification may measure the wrong thing; ask what else could make it pass.
 6. Check the **result**, not the exit code (C50).
-7. Never `cargo fmt --all` in this repo — the fmt baseline is *unformatted* (165).
+7. Never `cargo fmt --all` (baseline is *unformatted*; it rewrites ~38 files). Use `rustfmt <file>`.
 8. `/projects/docs` is **not a git repo** — no undo (C60).
 9. Orchestrator commits; workers never do.
 
