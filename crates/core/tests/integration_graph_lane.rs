@@ -12,8 +12,8 @@
 
 use agent_memory_core::graph::ConceptGraph;
 use agent_memory_core::graph_lane::{
-    DEFAULT_EXPANSION_LIMIT, DEFAULT_LANE_K, DEFAULT_SEED_TERMS, index_corpus,
-    leave_one_out_recovery, summarize,
+    DEFAULT_EXPANSION_LIMIT, DEFAULT_LANE_K, DEFAULT_SEED_TERMS, SeedMode, index_corpus,
+    leave_one_out_recovery, leave_one_out_recovery_seeded, summarize,
 };
 use agent_memory_core::types::{MemoryItem, MemoryScope, Metadata};
 
@@ -252,5 +252,75 @@ fn the_sweep_is_deterministic() {
     assert_eq!(a.raw_bm25_miss, b.raw_bm25_miss);
     assert_eq!(a.recovered, b.recovered);
     assert_eq!(a.total, b.total);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_sweep_actually_applies_leave_one_out() {
+    // FOUND BY FALSIFICATION: mutation M1 disabled leave-one-out (the item stayed
+    // in the graph) and NO test failed — the round-trip tests exercise the graph
+    // directly, so neither could catch the sweep forgetting to subtract.
+    //
+    // The first replacement test was ITSELF vacuous, and the reason is the
+    // finding: seed terms come from the item's KEY, but graph nodes are built
+    // from CONTENT, so a key-derived seed usually does not resolve to a node and
+    // the expansion is empty whether or not leave-one-out ran.
+    //
+    // So this test uses CONTENT-derived seeds, which DO resolve, and an item whose
+    // concepts appear nowhere else. With the item left in the graph, expansion
+    // follows its own edges and returns terms; with the item correctly removed,
+    // the graph knows nothing about them and expansion must be EMPTY.
+    let items = vec![
+        item(
+            "t/quixotic-zebra",
+            "quixotic zebra uniqueword",
+            &["type:note"],
+        ),
+        item("t/garden-one", "gardening compost tomatoes", &["type:note"]),
+        item("t/garden-two", "gardening compost peppers", &["type:note"]),
+    ];
+    let dir = tmp("loo-applied");
+    let ft = index_corpus(&items, &dir);
+
+    let rep = leave_one_out_recovery_seeded(
+        &items,
+        &ft,
+        DEFAULT_SEED_TERMS,
+        1,
+        DEFAULT_EXPANSION_LIMIT,
+        DEFAULT_LANE_K,
+        SeedMode::ContentConcepts,
+    );
+
+    let target = rep
+        .results
+        .iter()
+        .find(|r| r.key == "t/quixotic-zebra")
+        .expect("the isolated item must be probed");
+
+    // The seed must actually be graph vocabulary, or the test proves nothing.
+    assert!(
+        !target.seed_terms.is_empty(),
+        "PRECONDITION: the isolated item needs resolvable seed concepts"
+    );
+    // And it must be CONTENT-derived, not the key segment. Found by mutation M4:
+    // with the seed taken from the key, this item's only candidate term is
+    // "quixotic-zebra" (punctuation kept as one token), which is not a graph node
+    // — so the expansion is empty for the wrong reason and the test passed while
+    // the mode was broken. Asserting the KEY SEGMENT is absent from the seed pins
+    // the distinction.
+    assert!(
+        !target.seed_terms.iter().any(|t| t == "quixotic-zebra"),
+        "seeds must come from CONTENT concepts, not key segments; got {:?}",
+        target.seed_terms
+    );
+    assert!(
+        target.expansion_terms.is_empty(),
+        "an item whose concepts appear nowhere else must expand to NOTHING once \
+         removed from the graph; got {:?} — which means the sweep did not apply \
+         leave-one-out and is measuring the item against its own edges",
+        target.expansion_terms
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,14 +1,21 @@
-//! SENSITIVITY SWEEP for the C48 gate.
+//! SENSITIVITY SWEEP for the C48 gate, over BOTH seed modes.
 //!
 //! A single run at the register's prescribed settings (2 seed terms, hop 1,
-//! expansion limit 10) gave a 1.6% recovery rate. Before concluding "do not ship
-//! the lane", rule out that the settings were simply unkind: sweep the plausible
-//! parameter space and report the BEST case. If no setting beats raw BM25
-//! decisively, the negative result is about the mechanism, not the tuning.
+//! expansion limit 10) gave a 1.6% recovery rate — but under
+//! [`SeedMode::KeySegments`], whose vocabulary is key segments, only **21%** of
+//! which are even graph nodes. That run may have measured **broken seeding**
+//! rather than the lane.
+//!
+//! So this sweeps both seed modes and the plausible parameter space, and reports
+//! the BEST case for each. If no setting under either mode beats raw BM25
+//! decisively, the negative result is about the mechanism, not the tuning or the
+//! seeding.
 //!
 //! Usage: `c48_sweep <data_dir>`
 
-use agent_memory_core::graph_lane::{index_corpus, leave_one_out_recovery, load_corpus};
+use agent_memory_core::graph_lane::{
+    SeedMode, index_corpus, leave_one_out_recovery_seeded, load_corpus,
+};
 
 fn main() {
     let dir = std::env::args()
@@ -24,45 +31,46 @@ fn main() {
     std::fs::create_dir_all(&idx_dir).unwrap();
     let index = index_corpus(&items, &idx_dir);
 
-    println!(
-        "{:>6} {:>4} {:>5} {:>7} {:>9} {:>9} {:>10}",
-        "seeds", "hop", "limit", "misses", "recovered", "rate", "circular%"
-    );
-    let mut best: Option<(f64, String)> = None;
+    for mode in [SeedMode::KeySegments, SeedMode::ContentConcepts] {
+        println!("=== seed mode: {mode:?} ===");
+        println!(
+            "{:>6} {:>4} {:>5} {:>8} {:>10} {:>8} {:>10}",
+            "seeds", "hop", "limit", "misses", "recovered", "rate", "circular%"
+        );
+        let mut best: Option<(f64, String)> = None;
 
-    for seeds in [2usize, 3, 4] {
-        for hop in [1usize, 2] {
-            for limit in [10usize, 30] {
-                let t0 = std::time::Instant::now();
-                let rep = leave_one_out_recovery(&items, &index, seeds, hop, limit, 10);
-                let rate = rep.recovery_rate().unwrap_or(0.0);
-                println!(
-                    "{:>6} {:>4} {:>5} {:>7} {:>9} {:>8.1}% {:>9.1}%   ({:.0}s)",
-                    seeds,
-                    hop,
-                    limit,
-                    rep.raw_bm25_miss,
-                    rep.recovered,
-                    100.0 * rate,
-                    100.0 * rep.circular_expansion_rate(),
-                    t0.elapsed().as_secs_f64()
-                );
-                let label = format!("seeds={seeds} hop={hop} limit={limit}");
-                if best.as_ref().map(|(b, _)| rate > *b).unwrap_or(true) {
-                    best = Some((rate, label));
+        for seeds in [2usize, 3, 4] {
+            for hop in [1usize, 2] {
+                for limit in [10usize, 30] {
+                    let rep =
+                        leave_one_out_recovery_seeded(&items, &index, seeds, hop, limit, 10, mode);
+                    let rate = rep.recovery_rate().unwrap_or(0.0);
+                    println!(
+                        "{:>6} {:>4} {:>5} {:>8} {:>10} {:>7.1}% {:>9.1}%",
+                        seeds,
+                        hop,
+                        limit,
+                        rep.raw_bm25_miss,
+                        rep.recovered,
+                        100.0 * rate,
+                        100.0 * rep.circular_expansion_rate()
+                    );
+                    let label = format!("{mode:?} seeds={seeds} hop={hop} limit={limit}");
+                    if best.as_ref().map(|(b, _)| rate > *b).unwrap_or(true) {
+                        best = Some((rate, label));
+                    }
                 }
             }
         }
+        if let Some((rate, label)) = best {
+            println!("  best for {mode:?}: {:.1}%  ({label})\n", 100.0 * rate);
+        }
     }
 
-    match best {
-        Some((rate, label)) => println!(
-            "\nBEST CASE over the sweep: {:.1}% ({label})\n\
-             The decision rule: \"If the lane does not beat raw BM25 decisively, do not ship the lane.\"",
-            100.0 * rate
-        ),
-        None => println!("\nno configuration evaluated"),
-    }
+    println!(
+        "The decision rule: \"If the lane does not beat raw BM25 decisively, do \
+         not ship the lane.\""
+    );
 
     let _ = std::fs::remove_dir_all(&idx_dir);
 }

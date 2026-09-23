@@ -119,6 +119,33 @@ impl LooReport {
     }
 }
 
+/// WHERE the seed terms come from.
+///
+/// This distinction invalidated the first run of this measurement, and is kept
+/// explicit so it cannot be lost again.
+///
+/// * [`SeedMode::KeySegments`] — `eval::rarest_terms`, built from **key segments
+///   and non-`type:` tags**. This is right for the no-loss probe (it asks "is
+///   this item findable by the words a person would type?"), but it is WRONG for
+///   the graph lane: graph nodes come from `graph::concept_sequence`, which
+///   tokenizes **content** on non-alphanumeric characters. Measured on the live
+///   corpus 2026-09-23: only **21.0%** of key-segment seed terms resolve to a
+///   graph node, and **59.1% of items have ZERO resolvable seeds** — so
+///   `expand_query` was being handed terms the graph does not contain and
+///   correctly returned nothing. A 1.6% recovery rate under this mode measures
+///   **broken seeding**, not the lane.
+/// * [`SeedMode::ContentConcepts`] — `graph::extract_concepts` output, which IS
+///   graph vocabulary by construction (**100%** resolvable, measured). This is
+///   what the register describes when it says to query with "an item's two rarest
+///   **concepts**". This is the honest mode for the gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeedMode {
+    /// Rare terms from the item's KEY (what a person would search for).
+    KeySegments,
+    /// Rare CONCEPTS from the item's CONTENT (what the graph is built from).
+    ContentConcepts,
+}
+
 /// How many rarest terms seed the query. The register specifies TWO ("an item's
 /// two rarest concepts"); a parameter so a wider seed can be measured rather
 /// than argued about.
@@ -145,6 +172,32 @@ pub fn leave_one_out_recovery(
     expansion_limit: usize,
     lane_k: usize,
 ) -> LooReport {
+    leave_one_out_recovery_seeded(
+        items,
+        index,
+        seed_terms,
+        hop,
+        expansion_limit,
+        lane_k,
+        SeedMode::KeySegments,
+    )
+}
+
+/// As [`leave_one_out_recovery`], but with an explicit [`SeedMode`].
+///
+/// The gate's honest mode is [`SeedMode::ContentConcepts`]; `KeySegments` is kept
+/// because it is the no-loss probe's vocabulary and the contrast between the two
+/// is itself the finding.
+#[allow(clippy::too_many_arguments)]
+pub fn leave_one_out_recovery_seeded(
+    items: &[MemoryItem],
+    index: &FulltextIndex,
+    seed_terms: usize,
+    hop: usize,
+    expansion_limit: usize,
+    lane_k: usize,
+    mode: SeedMode,
+) -> LooReport {
     use crate::eval::{document_frequencies, rarest_terms};
 
     let df = document_frequencies(items);
@@ -160,7 +213,27 @@ pub fn leave_one_out_recovery(
     }
 
     for item in items {
-        let seed = rarest_terms(item, &df, seed_terms);
+        let seed = match mode {
+            SeedMode::KeySegments => rarest_terms(item, &df, seed_terms),
+            // Rare CONCEPTS from content: restrict to the item's own concepts and
+            // take the rarest by corpus df, mirroring `rarest_terms` but over
+            // graph vocabulary rather than key vocabulary.
+            SeedMode::ContentConcepts => {
+                let mut c = crate::graph::extract_concepts(&item.content, &item.metadata.tags);
+                c.sort_by(|a, b| {
+                    let da = df.get(a).copied().unwrap_or(u32::MAX);
+                    let db = df.get(b).copied().unwrap_or(u32::MAX);
+                    // Corpus-rarity: rarer first. Concepts absent from the df map
+                    // are absent from every KEY, so df cannot rank them — treat
+                    // them as rarest (u32::MAX) and let length break the tie.
+                    da.cmp(&db)
+                        .then_with(|| b.len().cmp(&a.len()))
+                        .then_with(|| a.cmp(b))
+                });
+                c.truncate(seed_terms);
+                c
+            }
+        };
         if seed.is_empty() {
             rep.skipped += 1;
             continue;
