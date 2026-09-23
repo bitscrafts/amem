@@ -37,6 +37,7 @@ fn mcp_and_rest_option_sets_match() {
         cosine_llm_threshold: Some(0.71),
         rescore_importance: Some(true),
         infer_types: Some(true),
+        synthesise: Some(true),
         llm_config: Some(LlmConfigInput {
             base_url: "http://ollama.test:11434".into(),
             model: "test-model".into(),
@@ -69,6 +70,7 @@ fn mcp_and_rest_option_sets_match() {
         "cosine_llm_threshold",
         "rescore_importance",
         "infer_types",
+        "synthesise",
         "llm_config",
         "disable_llm",
     ];
@@ -104,6 +106,7 @@ fn mcp_and_rest_option_sets_match() {
     assert_eq!(opts.cosine_llm_threshold, 0.71);
     assert!(opts.rescore_importance);
     assert!(opts.infer_types);
+    assert!(opts.synthesise);
     // agent-memory-server enables agent-memory-mcp/llm (R11), so the gated
     // fields always exist here.
     assert!(opts.disable_llm);

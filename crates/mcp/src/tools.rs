@@ -39,8 +39,7 @@ use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{ServerCapabilities, ServerInfo},
-    schemars,
-    tool, tool_handler, tool_router,
+    schemars, tool, tool_handler, tool_router,
 };
 use serde::{Deserialize, Serialize};
 
@@ -227,6 +226,13 @@ pub struct ConsolidateMemoryInput {
     #[cfg(feature = "llm")]
     #[serde(default)]
     pub disable_llm: Option<bool>,
+    /// spec-07 (register C39 stage 6): run the memory-synthesis pass after
+    /// consolidation (default `false`). Not gated on the `llm` feature: an
+    /// enhancer is required at run time (`AgentMemory::consolidate` returns
+    /// `InvalidConfig` without one), but the option itself is always
+    /// advertised so the field cannot silently vanish if `llm` is disabled.
+    #[serde(default)]
+    pub synthesise: Option<bool>,
 }
 
 /// Wire-format input for a per-request LLM configuration override,
@@ -325,11 +331,10 @@ impl ConsolidateMemoryInput {
             cosine_merge_threshold: self
                 .cosine_merge_threshold
                 .unwrap_or(d.cosine_merge_threshold),
-            cosine_llm_threshold: self
-                .cosine_llm_threshold
-                .unwrap_or(d.cosine_llm_threshold),
+            cosine_llm_threshold: self.cosine_llm_threshold.unwrap_or(d.cosine_llm_threshold),
             rescore_importance: self.rescore_importance.unwrap_or(d.rescore_importance),
             infer_types: self.infer_types.unwrap_or(d.infer_types),
+            synthesise: self.synthesise.unwrap_or(d.synthesise),
             #[cfg(feature = "llm")]
             llm_config: llm_config_override,
             #[cfg(feature = "llm")]
@@ -399,9 +404,11 @@ impl AgentMemoryTools {
     /// `Authorization: Bearer <token>` header must match (extracted from the
     /// HTTP request parts injected by `StreamableHttpService` into rmcp's
     /// extension map via `Extension<http::request::Parts>`).
-    #[tool(description = "Store (or overwrite) a memory insight: embeds content, \
+    #[tool(
+        description = "Store (or overwrite) a memory insight: embeds content, \
                            persists it in redb, indexes it for BM25 + vector + graph search. \
-                           Optional insight_type is automatically tagged as type:<value>.")]
+                           Optional insight_type is automatically tagged as type:<value>."
+    )]
     pub async fn store_insight(
         &self,
         Parameters(input): Parameters<StoreInsightInput>,
@@ -449,7 +456,11 @@ impl AgentMemoryTools {
             importance: input.importance,
         };
 
-        match self.memory.store_insight(&input.key, &input.content, metadata).await {
+        match self
+            .memory
+            .store_insight(&input.key, &input.content, metadata)
+            .await
+        {
             Ok(()) => serde_json::json!({"stored": true, "key": input.key}).to_string(),
             Err(e) => serde_json::json!({"error": e.to_string()}).to_string(),
         }
@@ -467,9 +478,11 @@ impl AgentMemoryTools {
     /// multiplier to the fused scores, and optionally filters by insight type.
     ///
     /// If `type_filter` is provided, only results with a matching `type:*` tag are returned.
-    #[tool(description = "Hybrid RRF semantic+BM25 search over stored memory items. \
+    #[tool(
+        description = "Hybrid RRF semantic+BM25 search over stored memory items. \
                            Returns scored results in descending relevance order. \
-                           Optional type_filter restricts results to a specific insight type.")]
+                           Optional type_filter restricts results to a specific insight type."
+    )]
     pub async fn search_memory(
         &self,
         Parameters(input): Parameters<SearchMemoryInput>,
@@ -491,24 +504,31 @@ impl AgentMemoryTools {
         // Use search_with_type when type_filter is provided, otherwise use retrieve_semantic
         let search_result = if let Some(type_filter) = input.type_filter.clone() {
             if let Some(topic) = &input.topic {
-                self.memory.search_with_type(&input.query, topic, input.k, Some(type_filter)).await
+                self.memory
+                    .search_with_type(&input.query, topic, input.k, Some(type_filter))
+                    .await
             } else {
                 return serde_json::json!({"error": "type_filter requires a topic"}).to_string();
             }
         } else {
-            self.memory.retrieve_semantic(input.topic.as_deref(), &input.query, input.k).await
+            self.memory
+                .retrieve_semantic(input.topic.as_deref(), &input.query, input.k)
+                .await
         };
 
         match search_result {
             Ok(results) => {
-                let arr: Vec<serde_json::Value> = results.into_iter().map(|(item, score)| {
-                    serde_json::json!({
-                        "key": item.key,
-                        "content": item.content,
-                        "score": score,
-                        "metadata": item.metadata
+                let arr: Vec<serde_json::Value> = results
+                    .into_iter()
+                    .map(|(item, score)| {
+                        serde_json::json!({
+                            "key": item.key,
+                            "content": item.content,
+                            "score": score,
+                            "metadata": item.metadata
+                        })
                     })
-                }).collect();
+                    .collect();
                 serde_json::to_string(&arr)
                     .unwrap_or_else(|e| serde_json::json!({"error": e.to_string()}).to_string())
             }
@@ -546,13 +566,16 @@ impl AgentMemoryTools {
 
         match self.memory.retrieve_by_tag(&input.tag, input.limit).await {
             Ok(items) => {
-                let arr: Vec<serde_json::Value> = items.into_iter().map(|item| {
-                    serde_json::json!({
-                        "key": item.key,
-                        "content": item.content,
-                        "metadata": item.metadata
+                let arr: Vec<serde_json::Value> = items
+                    .into_iter()
+                    .map(|item| {
+                        serde_json::json!({
+                            "key": item.key,
+                            "content": item.content,
+                            "metadata": item.metadata
+                        })
                     })
-                }).collect();
+                    .collect();
                 serde_json::to_string(&arr)
                     .unwrap_or_else(|e| serde_json::json!({"error": e.to_string()}).to_string())
             }
@@ -571,8 +594,10 @@ impl AgentMemoryTools {
     /// sorted by importance descending.
     ///
     /// Useful for browsing/orientation without full content retrieval.
-    #[tool(description = "Retrieve a compact catalog (key, title, type, tags, importance) \
-                           of a topic's memory items for orientation and browsing.")]
+    #[tool(
+        description = "Retrieve a compact catalog (key, title, type, tags, importance) \
+                           of a topic's memory items for orientation and browsing."
+    )]
     pub async fn catalog_memory(
         &self,
         Parameters(input): Parameters<CatalogMemoryInput>,
@@ -615,9 +640,11 @@ impl AgentMemoryTools {
     /// as a `type:<value>` tag.
     ///
     /// Delegates to `AgentMemory::upsert_insight`.
-    #[tool(description = "Upsert (insert or enrich) a memory item. If the key exists, \
+    #[tool(
+        description = "Upsert (insert or enrich) a memory item. If the key exists, \
                            merges content and tags instead of overwriting. Returns whether \
-                           the item was newly created or enriched.")]
+                           the item was newly created or enriched."
+    )]
     pub async fn upsert_insight(
         &self,
         Parameters(input): Parameters<UpsertInsightInput>,
@@ -636,7 +663,7 @@ impl AgentMemoryTools {
             }
         }
 
-        use agent_memory_core::{MemoryScope, Metadata, MemoryItem, types::type_tag};
+        use agent_memory_core::{MemoryItem, MemoryScope, Metadata, types::type_tag};
         use chrono::Utc;
 
         let scope = match input.scope.as_str() {
@@ -672,12 +699,11 @@ impl AgentMemoryTools {
         };
 
         match self.memory.upsert_insight(item).await {
-            Ok(outcome) => {
-                serde_json::json!({
-                    "key": outcome.key(),
-                    "outcome": outcome.as_str()
-                }).to_string()
-            }
+            Ok(outcome) => serde_json::json!({
+                "key": outcome.key(),
+                "outcome": outcome.as_str()
+            })
+            .to_string(),
             Err(e) => serde_json::json!({"error": e.to_string()}).to_string(),
         }
     }
@@ -695,8 +721,10 @@ impl AgentMemoryTools {
     ///          memories_hard_deleted, quantizer_recalibrated).
     ///
     /// Delegates to `AgentMemory::consolidate`.
-    #[tool(description = "Run one decay/merge/eviction consolidation pass over all stored \
-                           memory items. Returns a ConsolidationReport summarising what changed.")]
+    #[tool(
+        description = "Run one decay/merge/eviction consolidation pass over all stored \
+                           memory items. Returns a ConsolidationReport summarising what changed."
+    )]
     pub async fn consolidate_memory(
         &self,
         Parameters(input): Parameters<ConsolidateMemoryInput>,
@@ -736,8 +764,10 @@ impl AgentMemoryTools {
     /// Intentionally does **not** touch `AgentMemory` or any storage
     /// subsystem — this probe must never fail due to those being
     /// uninitialised or unavailable.
-    #[tool(description = "Liveness probe. Returns {\"status\":\"ok\"} with the current \
-                           timestamp. Never requires auth, never touches AgentMemory storage.")]
+    #[tool(
+        description = "Liveness probe. Returns {\"status\":\"ok\"} with the current \
+                           timestamp. Never requires auth, never touches AgentMemory storage."
+    )]
     pub fn health_check(&self) -> String {
         // This is the one tool with a real (non-todo!) body: it is deliberately
         // trivial and must never panic regardless of subsystem state.
@@ -753,11 +783,7 @@ impl AgentMemoryTools {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for AgentMemoryTools {
     fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(
-            ServerCapabilities::builder()
-                .enable_tools()
-                .build(),
-        )
+        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
     }
 }
 
@@ -771,9 +797,9 @@ mod tests {
     use std::sync::Arc;
 
     use agent_memory_core::{
+        AgentMemory, MemoryService,
         config::{MemoryConfig, VectorBackendKind},
         embedder::MockEmbedder,
-        AgentMemory, MemoryService,
     };
 
     fn make_config(subdir: &str) -> MemoryConfig {
@@ -791,7 +817,7 @@ mod tests {
             embedding_dim: 8,
             calibration_sample_size: 4,
             vector_backend: VectorBackendKind::Hnsw,
-        concept_graph_enabled: true,
+            concept_graph_enabled: true,
         }
     }
 
@@ -824,7 +850,10 @@ mod tests {
 
         let json: serde_json::Value = serde_json::from_str(&result).unwrap();
         assert_eq!(json["status"], "ok");
-        assert!(json["timestamp"].is_string(), "timestamp should be a string");
+        assert!(
+            json["timestamp"].is_string(),
+            "timestamp should be a string"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1022,11 +1051,19 @@ mod tests {
         assert_eq!(entries[0]["title"], "Finding Title");
         assert_eq!(entries[0]["insight_type"], "finding");
         assert!(
-            entries[0]["tags"].as_array().unwrap().iter().any(|t| t.as_str() == Some("tag1")),
+            entries[0]["tags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t.as_str() == Some("tag1")),
             "should have tag1"
         );
         assert!(
-            !entries[0]["tags"].as_array().unwrap().iter().any(|t| t.as_str() == Some("type:finding")),
+            !entries[0]["tags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t.as_str() == Some("type:finding")),
             "should not have type: prefix in filtered tags"
         );
 
@@ -1061,7 +1098,10 @@ mod tests {
         let json_1: serde_json::Value =
             serde_json::from_str(&upsert_result_1).expect("first upsert returned invalid JSON");
         assert_eq!(json_1["key"], "upsert-key");
-        assert_eq!(json_1["outcome"], "created", "first upsert should return 'created'");
+        assert_eq!(
+            json_1["outcome"], "created",
+            "first upsert should return 'created'"
+        );
 
         // Verify the item was stored
         let item_opt = memory
@@ -1099,7 +1139,10 @@ mod tests {
         let json_2: serde_json::Value =
             serde_json::from_str(&upsert_result_2).expect("second upsert returned invalid JSON");
         assert_eq!(json_2["key"], "upsert-key");
-        assert_eq!(json_2["outcome"], "enriched", "second upsert should return 'enriched'");
+        assert_eq!(
+            json_2["outcome"], "enriched",
+            "second upsert should return 'enriched'"
+        );
 
         // Verify the item was enriched
         let item_opt = memory

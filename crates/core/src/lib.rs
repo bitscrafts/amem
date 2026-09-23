@@ -72,6 +72,7 @@ pub mod memory;
 pub mod quantize;
 pub mod search;
 pub mod store;
+pub mod synthesis;
 pub mod types;
 pub mod vector;
 

@@ -489,7 +489,8 @@ impl AgentMemory {
             // 3c. Buffer the document in the tantivy writer (cheap,
             //     in-memory). Committed later by the background task /
             //     flush() / Drop — never here.
-            self.fulltext.index_item(key, content, &item.metadata.tags)?;
+            self.fulltext
+                .index_item(key, content, &item.metadata.tags)?;
 
             // 3d. Update the in-memory concept graph. Snapshotting to
             //     disk is deferred to the background commit task.
@@ -1059,7 +1060,11 @@ impl AgentMemory {
                 self.vector.insert(&item.key, &embedding)?;
 
                 // Buffer in tantivy (committed later by background task)
-                self.fulltext.index_item(&item.key, &merged_item.content, &merged_item.metadata.tags)?;
+                self.fulltext.index_item(
+                    &item.key,
+                    &merged_item.content,
+                    &merged_item.metadata.tags,
+                )?;
 
                 // Update concept graph.
                 //
@@ -1238,6 +1243,174 @@ impl AgentMemory {
         // performed above are reflected on disk immediately (rather than
         // waiting for the background commit window).
         self.flush().await?;
+
+        Ok(report)
+    }
+
+    /// spec-07 (register C39 stage 6): run one memory-synthesis pass.
+    ///
+    /// For `d` in `1..=MAX_SYNTHESIS_DEPTH`, re-reads the live corpus (so
+    /// depth 2 sees any depth-1 syntheses this same run just wrote),
+    /// deterministically selects clusters ([`crate::synthesis::
+    /// select_clusters`]), skips clusters whose [`crate::synthesis::
+    /// synthesis_key`] already names a live item (counted
+    /// `skipped_existing`), then calls `synth` sequentially for at most
+    /// [`crate::synthesis::MAX_SYNTHESIS_CALLS_PER_RUN`] clusters in total
+    /// across both levels within [`crate::synthesis::
+    /// SYNTHESIS_DEADLINE_SECS`] of wall clock — clusters beyond either
+    /// bound are counted `clusters_deferred` and are candidates again on
+    /// the next run.
+    ///
+    /// **G6**: every accepted draft is written through
+    /// [`Self::store_insight`] — never `RedbStore::store_item` — because
+    /// that is the only path that embeds, indexes fulltext, and updates the
+    /// graph; a synthesis written any other way would exist but be
+    /// unreachable from [`Self::retrieve_semantic`].
+    ///
+    /// Returns [`crate::error::Error::SynthesisFailed`] iff `attempted > 0
+    /// && written == 0` (R11) — a run that attempted nothing (no eligible
+    /// clusters, or every candidate already had a live synthesis / was
+    /// deferred) is `Ok` with an all-zero report.
+    pub async fn run_synthesis(
+        &self,
+        synth: &dyn crate::synthesis::ClusterSynthesiser,
+    ) -> Result<crate::synthesis::SynthesisReport> {
+        use crate::synthesis::{
+            MAX_SYNTHESIS_CALLS_PER_RUN, MAX_SYNTHESIS_DEPTH, RejectReason,
+            SYNTHESIS_DEADLINE_SECS, SynthesisAttempt, SynthesisReport, select_clusters,
+            synthesis_key, validate_draft,
+        };
+
+        let start = std::time::Instant::now();
+        let mut report = SynthesisReport::default();
+        let mut calls_made = 0usize;
+
+        for depth in 1..=MAX_SYNTHESIS_DEPTH {
+            let all_keys = tokio::task::block_in_place(|| self.store.list_all_keys())?;
+            let items_batch =
+                tokio::task::block_in_place(|| self.store.get_items_batch(&all_keys))?;
+            let corpus: Vec<MemoryItem> = items_batch.into_iter().flatten().collect();
+
+            let selection = select_clusters(&corpus, depth);
+            report.clusters_found += selection.clusters.len();
+            report.concepts_too_common += selection.too_common;
+            report.clusters_overlapping += selection.overlapping;
+            report.malformed_depth += selection.malformed_depth;
+
+            for cluster in selection.clusters {
+                let key = synthesis_key(&cluster);
+                let existing = tokio::task::block_in_place(|| self.store.get_item(&key))?;
+                if existing.is_some() {
+                    report.skipped_existing += 1;
+                    continue;
+                }
+
+                if calls_made >= MAX_SYNTHESIS_CALLS_PER_RUN
+                    || start.elapsed().as_secs() >= SYNTHESIS_DEADLINE_SECS
+                {
+                    report.clusters_deferred += 1;
+                    continue;
+                }
+                calls_made += 1;
+                report.attempted += 1;
+
+                match synth.synthesise_cluster(&cluster).await {
+                    SynthesisAttempt::Declined => {
+                        report.declined += 1;
+                        tracing::warn!(
+                            topic = %cluster.topic, concept = %cluster.concept, depth = cluster.depth,
+                            reason = "declined", "synthesis attempt produced nothing"
+                        );
+                    }
+                    SynthesisAttempt::CallFailed(detail) => {
+                        report.call_failures += 1;
+                        tracing::warn!(
+                            topic = %cluster.topic, concept = %cluster.concept, depth = cluster.depth,
+                            reason = %detail, "synthesis call failed"
+                        );
+                    }
+                    SynthesisAttempt::Unparseable => {
+                        report.unparseable += 1;
+                        tracing::warn!(
+                            topic = %cluster.topic, concept = %cluster.concept, depth = cluster.depth,
+                            reason = "unparseable", "synthesis call returned no usable verdict"
+                        );
+                    }
+                    SynthesisAttempt::Draft(draft) => match validate_draft(&draft, &cluster) {
+                        Err(reason) => {
+                            match reason {
+                                RejectReason::TooFewCitations
+                                | RejectReason::CitationOutsideCluster => {
+                                    report.rejected_citations += 1
+                                }
+                                RejectReason::DepthExceeded => report.rejected_depth += 1,
+                                RejectReason::ContentLength => report.rejected_content += 1,
+                            }
+                            tracing::warn!(
+                                topic = %cluster.topic, concept = %cluster.concept, depth = cluster.depth,
+                                reason = ?reason, "synthesis draft rejected"
+                            );
+                        }
+                        Ok(item) => {
+                            // G6: the reachable write path — see this
+                            // method's doc comment for why this is the only
+                            // path a synthesis may ever be written through.
+                            match self
+                                .store_insight(&item.key, &item.content, item.metadata.clone())
+                                .await
+                            {
+                                Ok(()) => {
+                                    report.written += 1;
+                                    report.written_keys.push(item.key);
+                                }
+                                Err(e) => {
+                                    report.write_failures += 1;
+                                    tracing::warn!(
+                                        topic = %cluster.topic, concept = %cluster.concept,
+                                        depth = cluster.depth, reason = %e,
+                                        "synthesis store_insight failed"
+                                    );
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+
+        // Read-after-write: a caller that inspects `written_keys` via
+        // `retrieve_semantic`/`retrieve_by_tag` immediately after this
+        // returns must see them.
+        self.flush().await?;
+
+        if report.attempted > 0 && report.written == 0 {
+            let detail = format!(
+                "clusters_found={} attempted={} written={} declined={} call_failures={} \
+                 unparseable={} rejected_citations={} rejected_depth={} rejected_content={} \
+                 write_failures={} skipped_existing={} clusters_deferred={} \
+                 concepts_too_common={} clusters_overlapping={} malformed_depth={}",
+                report.clusters_found,
+                report.attempted,
+                report.written,
+                report.declined,
+                report.call_failures,
+                report.unparseable,
+                report.rejected_citations,
+                report.rejected_depth,
+                report.rejected_content,
+                report.write_failures,
+                report.skipped_existing,
+                report.clusters_deferred,
+                report.concepts_too_common,
+                report.clusters_overlapping,
+                report.malformed_depth,
+            );
+            tracing::warn!(report = ?report, "synthesis run attempted clusters and wrote none");
+            return Err(crate::error::Error::SynthesisFailed {
+                attempted: report.attempted,
+                detail,
+            });
+        }
 
         Ok(report)
     }

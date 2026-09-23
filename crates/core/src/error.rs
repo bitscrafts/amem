@@ -153,4 +153,23 @@ pub enum Error {
     /// endpoint (spec-01 Phase 2, R13b).
     #[error("unsupported operation: {0}")]
     Unsupported(String),
+
+    /// A [`crate::memory::AgentMemory::run_synthesis`] pass attempted at
+    /// least one cluster and wrote zero syntheses (register C39 stage 6,
+    /// spec-07 R11). Not feature-gated: the mechanism it guards
+    /// ([`crate::synthesis`]) is always compiled.
+    ///
+    /// Mirrors the C22 rationale (see [`Error::ValidationFailed`]): a
+    /// non-empty attempt set that produces no output is a signal a human
+    /// should see, not a quiet zero. Declines count toward "produced
+    /// nothing" too — a night on which the model declines every cluster is
+    /// exactly the failure mode this variant exists to surface, not a clean
+    /// run with `written = 0`.
+    #[error("synthesis attempted {attempted} cluster(s) and wrote none ({detail})")]
+    SynthesisFailed {
+        /// Number of clusters a synthesiser call was actually made for.
+        attempted: usize,
+        /// Every `SynthesisReport` counter as `name=value` pairs.
+        detail: String,
+    },
 }

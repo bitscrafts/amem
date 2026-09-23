@@ -119,6 +119,14 @@ pub struct ConsolidateOptions {
     /// asked for.
     pub infer_types: bool,
 
+    /// spec-07 (register C39 stage 6): whether to run the memory-synthesis
+    /// pass (`AgentMemory::run_synthesis`) after Steps 1-5. Default `false`,
+    /// so existing consolidation behaviour is unchanged unless explicitly
+    /// asked for (N3): the actual synthesis run requires an LLM enhancer
+    /// (`llm` feature) and is wired in `AgentMemory::consolidate`, not in
+    /// this free function — this field only carries the request through.
+    pub synthesise: bool,
+
     /// Optional LLM configuration override for this consolidation run.
     /// When `None`, falls back to any `llm_config` loaded by
     /// [`crate::memory::AgentMemory`] at construction time.  Ignored unless
@@ -146,6 +154,7 @@ impl Default for ConsolidateOptions {
             cosine_llm_threshold: 0.75,
             rescore_importance: false,
             infer_types: false,
+            synthesise: false,
             #[cfg(feature = "llm")]
             llm_config: None,
             #[cfg(feature = "llm")]
@@ -286,6 +295,19 @@ pub struct ConsolidationReport {
     /// untyped by the conservative rules remain visible as `MissingType`
     /// lint issues — the pass undercounts, never mislabels.
     pub memories_typed: usize,
+
+    // ------------------------------------------------------------------
+    // spec-07 (register C39 stage 6): memory synthesis.
+    // ------------------------------------------------------------------
+    /// Full counters from the synthesis pass (`AgentMemory::run_synthesis`),
+    /// zero-valued when `ConsolidateOptions::synthesise` is `false` (N3).
+    #[serde(default)]
+    pub synthesis: crate::synthesis::SynthesisReport,
+    /// Candidate merge pairs skipped at Layer 1, Layer 2, or the LLM
+    /// `"merge"` plan arm because they were a synthesis/source citation
+    /// pair (spec-07 R12) — never counted as `merge_synthesis_failed`.
+    #[serde(default)]
+    pub synthesis_merge_guarded: usize,
 }
 
 /// Determine the more permissive of two [`MemoryScope`] values.
@@ -368,6 +390,10 @@ struct ApplyPlansResult {
     /// merge could not be produced (LLM call failed, or the reply carried no
     /// parseable `merged_content`). Previously this was completely silent.
     merge_synthesis_failed: usize,
+    /// spec-07 R12: `merge` plans skipped because the pair is a
+    /// synthesis/source citation pair — never counted as
+    /// `merge_synthesis_failed`.
+    synthesis_merge_guarded: usize,
 }
 
 /// The action tokens [`apply_plans`] understands.
@@ -597,6 +623,12 @@ async fn apply_plans(
                     result.merge_synthesis_failed += 1;
                     continue;
                 };
+
+                // spec-07 R12: never merge a synthesis into its own source.
+                if crate::synthesis::is_citation_pair(a, b) {
+                    result.synthesis_merge_guarded += 1;
+                    continue;
+                }
 
                 let maybe_merged = enh.synthesise_merge(a, b, &plan.explanation).await;
                 // Use an async block returning bool to avoid nested if-let.
@@ -1120,7 +1152,9 @@ pub async fn consolidate(
                         intersection_size as f64 / union_size as f64
                     };
 
-                    if jaccard >= opts.merge_similarity_threshold {
+                    if jaccard >= opts.merge_similarity_threshold
+                        && !crate::synthesis::is_citation_pair(item_a, item_b)
+                    {
                         // Merge: winner is the higher-importance item.
                         let (winner_key, loser_key) =
                             if item_a.metadata.importance >= item_b.metadata.importance {
@@ -1190,6 +1224,13 @@ pub async fn consolidate(
                         active_keys.retain(|k| *k != loser_key.as_str());
                         // Do not advance j — next element slid into current j position.
                     } else {
+                        // spec-07 R12: a pair that cleared the similarity gate but
+                        // was skipped only because it is a synthesis/source
+                        // citation pair is counted distinctly from an ordinary
+                        // below-threshold pair, so the guard is visible.
+                        if jaccard >= opts.merge_similarity_threshold {
+                            report.synthesis_merge_guarded += 1;
+                        }
                         j += 1;
                     }
                 }
@@ -1276,6 +1317,14 @@ pub async fn consolidate(
                             Some(v) => v.clone(),
                             None => continue,
                         };
+
+                        // spec-07 R12: never merge a synthesis into its own
+                        // source — that would union away its citations, or
+                        // absorb/archive the source it rests on.
+                        if crate::synthesis::is_citation_pair(&item_a, &item_b) {
+                            report.synthesis_merge_guarded += 1;
+                            continue;
+                        }
 
                         // spec-03 (opus re-review #3): a pinned item must never
                         // LOSE a merge — `pinned` otherwise only guarded decay.
@@ -1449,6 +1498,7 @@ pub async fn consolidate(
                 report.plans_unrecognized = apply_result.unrecognized;
                 report.plans_not_auto_applicable = apply_result.not_auto_applicable;
                 report.plans_merge_synthesis_failed = apply_result.merge_synthesis_failed;
+                report.synthesis_merge_guarded += apply_result.synthesis_merge_guarded;
 
                 // Step 2c-bis: withholds inbox (register C38). Every plan the
                 // allowlist REFUSED (destructive one-sided actions, or the

@@ -93,6 +93,12 @@ pub struct ConsolidationReportDto {
     /// type-inference backfill pass (zero unless `infer_types` was
     /// requested; research #2 S1 / register C36).
     pub memories_typed: usize,
+    /// spec-07 (register C39 stage 6): full counters from the memory-
+    /// synthesis pass, all-zero unless `synthesise` was requested.
+    pub synthesis: agent_memory_core::synthesis::SynthesisReport,
+    /// Candidate merge pairs skipped because they were a synthesis/source
+    /// citation pair (spec-07 R12).
+    pub synthesis_merge_guarded: usize,
 }
 
 impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
@@ -126,6 +132,8 @@ impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
             conflict_candidates_overflow: report.conflict_candidates_overflow,
             memories_rescored: report.memories_rescored,
             memories_typed: report.memories_typed,
+            synthesis: report.synthesis,
+            synthesis_merge_guarded: report.synthesis_merge_guarded,
         }
     }
 }
