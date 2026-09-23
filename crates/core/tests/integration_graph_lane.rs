@@ -1,0 +1,256 @@
+//! Tests for the C48 gate: does the concept graph earn a retrieval lane?
+//!
+//! The measurement is only meaningful if the machinery around it is honest, so
+//! these tests pin the machinery:
+//!
+//!   * the leave-one-out subtraction really is a round trip (otherwise every
+//!     measurement is taken against a corrupted graph);
+//!   * the recovery metric distinguishes the two conditions rather than counting
+//!     items raw BM25 already found;
+//!   * an empty population reports UNDEFINED, not 0% (which would read as a
+//!     failed lane when nothing was actually testable).
+
+use agent_memory_core::graph::ConceptGraph;
+use agent_memory_core::graph_lane::{
+    DEFAULT_EXPANSION_LIMIT, DEFAULT_LANE_K, DEFAULT_SEED_TERMS, index_corpus,
+    leave_one_out_recovery, summarize,
+};
+use agent_memory_core::types::{MemoryItem, MemoryScope, Metadata};
+
+fn item(key: &str, content: &str, tags: &[&str]) -> MemoryItem {
+    MemoryItem {
+        key: key.to_string(),
+        content: content.to_string(),
+        metadata: Metadata {
+            topic: "t".to_string(),
+            related_topics: vec![],
+            tags: tags.iter().map(|s| s.to_string()).collect(),
+            scope: MemoryScope::Topic("t".to_string()),
+            importance: 0.5,
+            timestamp: chrono::Utc::now(),
+        },
+    }
+}
+
+/// A small corpus with a deliberate concept overlap: `alpha`/`beta` co-occur in
+/// two items, so the graph has something real to expand along.
+fn corpus() -> Vec<MemoryItem> {
+    vec![
+        item("t/alpha-one", "alpha beta gamma pipeline", &["type:ops"]),
+        item("t/alpha-two", "alpha beta delta scheduler", &["type:ops"]),
+        item("t/unrelated", "gardening compost tomatoes", &["type:note"]),
+        item("t/beta-three", "beta epsilon zeta worker", &["type:fix"]),
+    ]
+}
+
+fn tmp(name: &str) -> std::path::PathBuf {
+    let p = std::env::temp_dir().join(format!("amem-loo-test-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+#[test]
+fn a_loo_round_trip_restores_the_graph() {
+    // THE LOAD-BEARING TEST for the whole measurement. Leave-one-out works by
+    // subtracting an item's contribution and re-adding it; if that round trip is
+    // lossy, every subsequent item is measured against a graph that has drifted —
+    // and the drift would be invisible, because the report would still print
+    // numbers.
+    //
+    // spec-05 wired `remove_item` as the exact inverse of `index_item`, and this
+    // is the assertion that the inverse holds for real content (df bookkeeping,
+    // weight decrements, orphan pruning).
+    let items = corpus();
+    let graph = ConceptGraph::new();
+    graph.rebuild_from_items(
+        items
+            .iter()
+            .map(|i| (i.content.as_str(), i.metadata.tags.as_slice())),
+    );
+    let before = graph.debug_shape();
+
+    for it in &items {
+        graph.remove_item(&it.content, &it.metadata.tags);
+    }
+    // All items removed: the graph must be empty, not merely smaller.
+    let (nodes, edges) = graph.debug_shape();
+    assert!(
+        nodes.is_empty() && edges.is_empty(),
+        "removing every item must empty the graph; got {} nodes / {} edges",
+        nodes.len(),
+        edges.len()
+    );
+
+    for it in &items {
+        graph.index_item(&it.content, &it.metadata.tags).unwrap();
+    }
+    let after = graph.debug_shape();
+    assert_eq!(
+        before, after,
+        "remove-then-reindex must restore the graph exactly; a lossy round trip \
+         would silently corrupt every leave-one-out measurement"
+    );
+}
+
+#[test]
+fn remove_then_reindex_of_one_item_restores_it() {
+    // The round trip for a SINGLE item, which is what the sweep actually does
+    // (remove one, measure, restore) — as opposed to removing everything.
+    let items = corpus();
+    let graph = ConceptGraph::new();
+    graph.rebuild_from_items(
+        items
+            .iter()
+            .map(|i| (i.content.as_str(), i.metadata.tags.as_slice())),
+    );
+    let before = graph.debug_shape();
+
+    let target = &items[0];
+    graph.remove_item(&target.content, &target.metadata.tags);
+    let (mid_nodes, mid_edges) = graph.debug_shape();
+    assert!(
+        mid_nodes.len() < before.0.len() || mid_edges.len() < before.1.len(),
+        "subtracting an item must change the graph, or leave-one-out is a no-op"
+    );
+
+    graph
+        .index_item(&target.content, &target.metadata.tags)
+        .unwrap();
+    assert_eq!(
+        before,
+        graph.debug_shape(),
+        "single-item round trip must be exact"
+    );
+}
+
+#[test]
+fn the_recovery_metric_counts_only_raw_bm25_misses() {
+    // The decision rule is written against recovery over MISSES. If items raw
+    // BM25 already found were counted as recovered, the lane would look good
+    // while doing nothing.
+    let items = corpus();
+    let dir = tmp("misssonly");
+    let ft = index_corpus(&items, &dir);
+
+    let rep = leave_one_out_recovery(
+        &items,
+        &ft,
+        DEFAULT_SEED_TERMS,
+        1,
+        DEFAULT_EXPANSION_LIMIT,
+        DEFAULT_LANE_K,
+    );
+
+    assert_eq!(
+        rep.total + rep.skipped,
+        items.len(),
+        "every item accounted for"
+    );
+    assert_eq!(
+        rep.raw_bm25_hit + rep.raw_bm25_miss,
+        rep.total,
+        "the two conditions must partition the corpus"
+    );
+    // The decisive invariant: recovered can never exceed the miss population.
+    assert!(
+        rep.recovered <= rep.raw_bm25_miss,
+        "recovered ({}) cannot exceed misses ({})",
+        rep.recovered,
+        rep.raw_bm25_miss
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_empty_population_reports_undefined_not_zero() {
+    // A corpus where raw BM25 finds everything has NO misses, so the recovery
+    // rate is undefined. Reporting 0.0 would read as "the lane recovered
+    // nothing" when in fact nothing was testable — a metric bug that would
+    // wrongly kill the lane.
+    let rep = agent_memory_core::graph_lane::LooReport {
+        total: 10,
+        raw_bm25_hit: 10,
+        raw_bm25_miss: 0,
+        ..Default::default()
+    };
+    assert!(
+        rep.recovery_rate().is_none(),
+        "no misses means the rate is undefined, not zero"
+    );
+
+    let with_misses = agent_memory_core::graph_lane::LooReport {
+        raw_bm25_miss: 4,
+        recovered: 1,
+        ..Default::default()
+    };
+    assert_eq!(with_misses.recovery_rate(), Some(0.25));
+}
+
+#[test]
+fn expansions_never_include_the_seed_terms() {
+    // An "expansion" that is the query itself is not expansion. This is the
+    // narrow version of the circularity guard whose aggregate is reported as
+    // `circular_expansion_rate`.
+    let items = corpus();
+    let dir = tmp("noseed");
+    let ft = index_corpus(&items, &dir);
+
+    let rep = leave_one_out_recovery(
+        &items,
+        &ft,
+        DEFAULT_SEED_TERMS,
+        1,
+        DEFAULT_EXPANSION_LIMIT,
+        DEFAULT_LANE_K,
+    );
+    for r in &rep.results {
+        for t in &r.expansion_terms {
+            assert!(
+                !r.seed_terms.contains(t),
+                "expansion {t:?} must not be part of the seed {:?} (item {})",
+                r.seed_terms,
+                r.key
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_summary_reports_the_decisive_number() {
+    // The summary is what a human reads to make the ship/no-ship call, so it must
+    // name the recovery rate and never present a bare hit count as the result.
+    let rep = agent_memory_core::graph_lane::LooReport {
+        total: 100,
+        raw_bm25_hit: 90,
+        raw_bm25_miss: 10,
+        recovered: 3,
+        ..Default::default()
+    };
+    let s = summarize(&rep);
+    assert!(
+        s.contains("recovery rate"),
+        "the summary must name the decisive metric: {s}"
+    );
+    assert!(s.contains("30.0%"), "and print its value: {s}");
+    assert!(s.contains("MISS"), "and separate the miss population: {s}");
+}
+
+#[test]
+fn the_sweep_is_deterministic() {
+    // A measurement that varies run to run cannot gate anything. Corpus order is
+    // fixed here, so two sweeps must agree exactly.
+    let items = corpus();
+    let dir = tmp("determinism");
+    let ft = index_corpus(&items, &dir);
+
+    let a = leave_one_out_recovery(&items, &ft, 2, 1, 10, 10);
+    let b = leave_one_out_recovery(&items, &ft, 2, 1, 10, 10);
+    assert_eq!(a.raw_bm25_hit, b.raw_bm25_hit);
+    assert_eq!(a.raw_bm25_miss, b.raw_bm25_miss);
+    assert_eq!(a.recovered, b.recovered);
+    assert_eq!(a.total, b.total);
+    let _ = std::fs::remove_dir_all(&dir);
+}

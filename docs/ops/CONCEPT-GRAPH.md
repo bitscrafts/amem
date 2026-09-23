@@ -178,3 +178,94 @@ The designed fix (opus review, `docs/04-development/2026-09-22-opus-concept-grap
 
 Until step 4 passes, the graph is an index awaiting a reader, and `retrieve_related`
 should not be routed.
+
+---
+
+# The gate was run — the answer is NO (2026-09-23)
+
+Step 4 above was implemented and measured. **The lane should not ship, and
+`retrieve_related` should not be routed.**
+
+The measurement is `crates/core/src/graph_lane.rs`, run by the `c48_loo` and
+`c48_sweep` examples against a **copy** of the live store.
+
+## Result
+
+```
+corpus: 1116 items
+  raw BM25 hit   : 866 (77.6%)
+  raw BM25 MISS  : 250   <- the only population where the lane can matter
+  RECOVERED      : 4 of 250 misses
+  recovery rate  : 1.6%
+  circularity    : 2.1% of expansion terms already in the item's own content
+  elapsed        : 73.3s
+```
+
+**1.6% is not decisive — it is noise**, and the four "recoveries" are the wrong
+kind of thing. Every one is an `workspace/activity/...` ledger row reached through
+generic lifecycle words (`ended_task`, `task_ended`, `iterations`,
+`iterations_reached`). The lane did not surface knowledge; it surfaced
+**bookkeeping** through words that mean nothing here. That is worse than a false
+positive — it is a lane that would inject activity noise into results.
+
+The sweep (`c48_sweep`) varies seeds ∈ {2,3,4}, hop ∈ {1,2}, limit ∈ {10,30} and
+reports the **best** configuration, so this is a conclusion about the mechanism,
+not about the settings.
+
+## Why the mechanism cannot work here
+
+The graph's edges are **document-level co-occurrence of concept tokens**. Two
+concepts are adjacent because they appeared in the same item — which is also,
+almost exactly, the evidence BM25 already uses. The graph lane therefore
+re-derives a **lossy, lower-resolution copy of the same signal**: it replaces
+"these terms appear together in a document" with "these terms are neighbours in a
+graph built from that co-occurrence", then queries with the neighbours. The
+information was already available to BM25 at full resolution.
+
+This is also why **PPMI would not rescue it**. The planned design (PPMI edge
+re-weighting, seeding only on rare concepts) changes the *ranking* of neighbours,
+but the candidate set — and so whether the item is reachable at all — still comes
+from the same co-occurrence structure. A better-ordered list of the same
+neighbours cannot recover an item raw BM25 could not reach. The gate was designed
+to catch exactly this, and it did.
+
+## Why leave-one-out was the only honest form of the question
+
+An item's rarest concepts co-occur with its other concepts **by construction** —
+that is how the edges were made. Asking "does expansion from an item's concepts
+reach that item?" would measure the construction: the item would be found because
+*its own edges point at it*. Leave-one-out removes the item's contribution first,
+so the question becomes whether **other items'** concepts carry enough signal.
+
+It is affordable because the graph is built **once** and, per item, the item is
+subtracted with `remove_item`, measured, then restored with `index_item`. That
+round trip is asserted twice — `a_loo_round_trip_restores_the_graph` and
+`remove_then_reindex_of_one_item_restores_it` — because a lossy subtraction would
+corrupt every later measurement *invisibly*, the report still printing numbers.
+
+## The decision, and what it implies
+
+**Do not ship the graph retrieval lane. Do not route `retrieve_related`.**
+
+* The graph's remaining defensible value is **inspection** (the shape of the
+  corpus) and perhaps **consolidation guidance** (near-duplicates by shared
+  concepts) — not query expansion.
+* 1.03 M edges are cheap to maintain (rebuild ~30 s at startup, no snapshot), so
+  leaving the graph in place costs little. But if a future change makes it
+  expensive again, the justification must come from a reader that demonstrably
+  needs it.
+* **1.6% is the number to beat.** A future graph-retrieval proposal must show a
+  materially higher leave-one-out recovery rate over raw-BM25 misses on this
+  corpus — not a plausible mechanism, and not a hit count.
+
+## Reproducing
+
+```bash
+cp -a ~/.local/share/amem/data/rest /tmp/amem-c48-src   # a COPY; redb is single-writer
+cargo build --release -p agent-memory-core --example c48_loo
+cargo build --release -p agent-memory-core --example c48_sweep
+./c48_loo   /tmp/amem-c48-src     # the single prescribed configuration
+./c48_sweep /tmp/amem-c48-src     # sensitivity: reports the BEST case
+```
+
+Both are read-only, ~73 s per configuration on a 1,116-item corpus.

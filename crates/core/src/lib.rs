@@ -67,6 +67,7 @@ pub mod error;
 pub mod eval;
 pub mod fulltext;
 pub mod graph;
+pub mod graph_lane;
 pub mod memory;
 pub mod quantize;
 pub mod search;
