@@ -346,7 +346,7 @@ impl AgentMemory {
             let items = tokio::task::block_in_place(|| store.get_items_batch(&all_keys))?;
             let mut n = 0usize;
             for item in items.into_iter().flatten() {
-                fulltext.index_item(&item.key, &item.content)?;
+                fulltext.index_item(&item.key, &item.content, &item.metadata.tags)?;
                 n += 1;
             }
             fulltext.commit()?;
@@ -489,7 +489,7 @@ impl AgentMemory {
             // 3c. Buffer the document in the tantivy writer (cheap,
             //     in-memory). Committed later by the background task /
             //     flush() / Drop — never here.
-            self.fulltext.index_item(key, content)?;
+            self.fulltext.index_item(key, content, &item.metadata.tags)?;
 
             // 3d. Update the in-memory concept graph. Snapshotting to
             //     disk is deferred to the background commit task.
@@ -1020,7 +1020,7 @@ impl AgentMemory {
                 self.vector.insert(&item.key, &embedding)?;
 
                 // Buffer in tantivy (committed later by background task)
-                self.fulltext.index_item(&item.key, &merged_item.content)?;
+                self.fulltext.index_item(&item.key, &merged_item.content, &merged_item.metadata.tags)?;
 
                 // Update concept graph.
                 //

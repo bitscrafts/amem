@@ -39,7 +39,7 @@ fn an_item_is_findable_by_its_own_compound_key_term() {
         !content.contains("agent-memory-containerfile"),
         "PRECONDITION: the term must be absent from content, or the test proves nothing"
     );
-    ft.index_item(key, content).unwrap();
+    ft.index_item(key, content, &[]).unwrap();
     ft.commit().unwrap();
 
     let hits: Vec<String> = ft
@@ -64,7 +64,7 @@ fn a_key_segment_is_also_searchable() {
     let dir = tmp("segment");
     let ft = FulltextIndex::open_or_create(&dir).unwrap();
     let key = "infra/runbook/agent-memory-containerfile";
-    ft.index_item(key, "unrelated prose about deployment")
+    ft.index_item(key, "unrelated prose about deployment", &[])
         .unwrap();
     ft.commit().unwrap();
 
@@ -88,9 +88,14 @@ fn content_search_still_works() {
     // The fix must not break the field that already worked.
     let dir = tmp("content");
     let ft = FulltextIndex::open_or_create(&dir).unwrap();
-    ft.index_item("t/a/one", "the scheduler pools particles into a buffer")
+    ft.index_item(
+        "t/a/one",
+        "the scheduler pools particles into a buffer",
+        &[],
+    )
+    .unwrap();
+    ft.index_item("t/b/two", "tomatoes need watering", &[])
         .unwrap();
-    ft.index_item("t/b/two", "tomatoes need watering").unwrap();
     ft.commit().unwrap();
 
     let hits: Vec<String> = ft
@@ -117,6 +122,7 @@ fn an_unrelated_query_does_not_return_key_matches() {
     ft.index_item(
         "infra/runbook/agent-memory-containerfile",
         "deployment notes",
+        &[],
     )
     .unwrap();
     ft.commit().unwrap();
@@ -143,10 +149,10 @@ fn reindexing_the_same_key_replaces_its_terms() {
     let dir = tmp("upsert");
     let ft = FulltextIndex::open_or_create(&dir).unwrap();
     let key = "t/a/one";
-    ft.index_item(key, "original content about widgets")
+    ft.index_item(key, "original content about widgets", &[])
         .unwrap();
     ft.commit().unwrap();
-    ft.index_item(key, "replacement content about sprockets")
+    ft.index_item(key, "replacement content about sprockets", &[])
         .unwrap();
     ft.commit().unwrap();
 
@@ -194,7 +200,7 @@ fn remove_item_clears_the_key_terms_too() {
     let dir = tmp("remove");
     let ft = FulltextIndex::open_or_create(&dir).unwrap();
     let key = "infra/runbook/agent-memory-containerfile";
-    ft.index_item(key, "deployment notes").unwrap();
+    ft.index_item(key, "deployment notes", &[]).unwrap();
     ft.commit().unwrap();
     assert!(
         !ft.search("agent-memory-containerfile", 10)
@@ -225,8 +231,8 @@ fn two_distinct_keys_are_both_searchable() {
     // mistaken premise — worth stating explicitly so the behaviour is pinned.)
     let dir = tmp("distinct");
     let ft = FulltextIndex::open_or_create(&dir).unwrap();
-    ft.index_item("t/a/oldname", "some content").unwrap();
-    ft.index_item("t/a/newname", "some content").unwrap();
+    ft.index_item("t/a/oldname", "some content", &[]).unwrap();
+    ft.index_item("t/a/newname", "some content", &[]).unwrap();
     ft.commit().unwrap();
 
     let old: Vec<String> = ft
@@ -320,7 +326,7 @@ fn a_reopened_index_does_not_report_reindex_required() {
     let dir = tmp("noop");
     {
         let ft = FulltextIndex::open_or_create(&dir).unwrap();
-        ft.index_item("t/a/one", "content here").unwrap();
+        ft.index_item("t/a/one", "content here", &[]).unwrap();
         ft.commit().unwrap();
     }
     // Reopen an index that exists and is populated: no rebuild.
@@ -383,7 +389,7 @@ fn a_rebuilt_index_makes_previously_unreachable_items_findable() {
     let ft = FulltextIndex::open_or_create(&dir).unwrap();
     assert!(ft.reindex_required(), "PRECONDITION: must need a rebuild");
     for (k, c) in &items {
-        ft.index_item(k, c).unwrap();
+        ft.index_item(k, c, &[]).unwrap();
     }
     ft.commit().unwrap();
 
@@ -426,12 +432,17 @@ fn the_dilution_case_is_still_open_and_documented() {
     let dir = tmp("dilution");
     let ft = FulltextIndex::open_or_create(&dir).unwrap();
 
-    ft.index_item("t/a/want", "gantt-timeline project-index redbstorepool")
-        .unwrap();
+    ft.index_item(
+        "t/a/want",
+        "gantt-timeline project-index redbstorepool",
+        &[],
+    )
+    .unwrap();
     for i in 0..30 {
         ft.index_item(
             &format!("t/b/decoy{i}"),
             "project-index and redbstorepool are common words here",
+            &[],
         )
         .unwrap();
     }
@@ -474,7 +485,8 @@ fn a_partial_match_is_still_returned() {
     // it is pinned here as a guard against re-introducing that approach.
     let dir = tmp("recall");
     let ft = FulltextIndex::open_or_create(&dir).unwrap();
-    ft.index_item("t/a/partial", "only alpha here").unwrap();
+    ft.index_item("t/a/partial", "only alpha here", &[])
+        .unwrap();
     ft.commit().unwrap();
 
     let hits: Vec<String> = ft
@@ -495,7 +507,7 @@ fn results_are_never_duplicated() {
     // An item matching several terms must be emitted once, not once per term.
     let dir = tmp("dedup");
     let ft = FulltextIndex::open_or_create(&dir).unwrap();
-    ft.index_item("t/a/one", "alpha beta gamma").unwrap();
+    ft.index_item("t/a/one", "alpha beta gamma", &[]).unwrap();
     ft.commit().unwrap();
 
     let hits: Vec<String> = ft
@@ -518,7 +530,7 @@ fn k_is_respected_exactly() {
     let dir = tmp("kbound");
     let ft = FulltextIndex::open_or_create(&dir).unwrap();
     for i in 0..20 {
-        ft.index_item(&format!("t/a/item{i}"), "sharedword unique{i}")
+        ft.index_item(&format!("t/a/item{i}"), "sharedword unique{i}", &[])
             .unwrap();
     }
     ft.commit().unwrap();
@@ -539,7 +551,7 @@ fn an_empty_query_returns_nothing_rather_than_erroring() {
     // build a degenerate BooleanQuery or panic.
     let dir = tmp("empty");
     let ft = FulltextIndex::open_or_create(&dir).unwrap();
-    ft.index_item("t/a/one", "some content").unwrap();
+    ft.index_item("t/a/one", "some content", &[]).unwrap();
     ft.commit().unwrap();
 
     let hits = ft.search("   ", 5).unwrap();
@@ -605,7 +617,7 @@ fn a_populated_index_does_not_report_reindex_required_after_commit() {
             ft.reindex_required(),
             "a brand-new index needs its first population"
         );
-        ft.index_item("t/a/one", "content").unwrap();
+        ft.index_item("t/a/one", "content", &[]).unwrap();
         ft.commit().unwrap();
     }
     let ft2 = FulltextIndex::open_or_create(&dir).unwrap();
@@ -614,4 +626,191 @@ fn a_populated_index_does_not_report_reindex_required_after_commit() {
         "a populated index must not need rebuilding"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// Fix (c): TAGS are indexed
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_item_is_findable_by_its_tag() {
+    // MEASURED (2026-09-22/23, live service): of 210 unreachable items, 152 had a
+    // tag among their query terms. Tags appeared in NO field of the fulltext
+    // index, so those queries were unanswerable BY CONSTRUCTION — a missing
+    // field, not a ranking failure, which no IDF tuning could ever fix.
+    let dir = tmp("tags");
+    let ft = FulltextIndex::open_or_create(&dir).unwrap();
+    let tags = vec!["gantt-timeline".to_string(), "type:ops".to_string()];
+    ft.index_item(
+        "workspace/index/all-projects",
+        "nothing relevant here",
+        &tags,
+    )
+    .unwrap();
+    ft.commit().unwrap();
+
+    let hits: Vec<String> = ft
+        .search("gantt-timeline", 10)
+        .unwrap()
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
+    assert!(
+        hits.contains(&"workspace/index/all-projects".to_string()),
+        "a tag-only term must find its item; got {hits:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn type_tags_are_searchable_too() {
+    // `type:` tags are indexed deliberately: they are how the type-filter path
+    // narrows results, and they cost one token each.
+    let dir = tmp("typetag");
+    let ft = FulltextIndex::open_or_create(&dir).unwrap();
+    ft.index_item("t/a/one", "prose", &["type:finding".to_string()])
+        .unwrap();
+    ft.commit().unwrap();
+    let hits: Vec<String> = ft
+        .search("finding", 10)
+        .unwrap()
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
+    assert!(
+        hits.contains(&"t/a/one".to_string()),
+        "type tag must be searchable; got {hits:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reindexing_replaces_the_old_tags() {
+    // Same-key re-index must replace the TAGS as well as the key and content —
+    // otherwise a retagged item stays reachable under its former tag.
+    let dir = tmp("retag");
+    let ft = FulltextIndex::open_or_create(&dir).unwrap();
+    ft.index_item("t/a/one", "prose", &["oldtagword".to_string()])
+        .unwrap();
+    ft.commit().unwrap();
+    ft.index_item("t/a/one", "prose", &["newtagword".to_string()])
+        .unwrap();
+    ft.commit().unwrap();
+
+    let old: Vec<String> = ft
+        .search("oldtagword", 10)
+        .unwrap()
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
+    let new: Vec<String> = ft
+        .search("newtagword", 10)
+        .unwrap()
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
+    assert!(
+        old.is_empty(),
+        "the superseded tag must not stay searchable; got {old:?}"
+    );
+    assert_eq!(
+        new,
+        vec!["t/a/one".to_string()],
+        "the new tag must be searchable"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_short_tag_is_skipped_like_a_short_key_segment() {
+    // Consistency with the key-segment rule: terms under 2 chars carry no signal.
+    let dir = tmp("shorttag");
+    let ft = FulltextIndex::open_or_create(&dir).unwrap();
+    ft.index_item("t/a/one", "prose", &["x".to_string()])
+        .unwrap();
+    ft.commit().unwrap();
+    let hits = ft.search("x", 10).unwrap();
+    assert!(
+        hits.is_empty(),
+        "a 1-char tag must not be indexed; got {hits:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// END-TO-END through `AgentMemory`: an item must be findable by a TAG after the
+/// real store path indexes it.
+///
+/// FALSIFICATION FOUND THIS GAP: mutating `memory.rs` so the store path passed
+/// `&[]` instead of the item's tags left every other test GREEN, because they
+/// call `FulltextIndex::index_item` directly. The unit tests prove the FIELD
+/// works; only this proves the STORE actually populates it. A fix wired at the
+/// library but not at the call site is a fix that does nothing in production.
+mod store_path {
+    use super::tmp;
+    use agent_memory_core::config::{MemoryConfig, VectorBackendKind};
+    use agent_memory_core::embedder::MockEmbedder;
+    use agent_memory_core::types::{MemoryItem, MemoryScope, Metadata};
+
+    fn config_for(dir: std::path::PathBuf) -> MemoryConfig {
+        MemoryConfig {
+            data_dir: dir,
+            embedding_dim: 8,
+            calibration_sample_size: 4,
+            vector_backend: VectorBackendKind::Hnsw,
+            concept_graph_enabled: true,
+        }
+    }
+
+    #[test]
+    fn an_item_stored_through_agent_memory_is_findable_by_its_tag() {
+        let dir = tmp("storepath");
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let embedder = Box::new(MockEmbedder::new(8));
+            let mem =
+                agent_memory_core::memory::AgentMemory::new(config_for(dir.clone()), embedder)
+                    .await
+                    .unwrap();
+
+            // The tag is distinctive and appears NOWHERE in the content or the
+            // key, so only tag indexing can make this item findable by it.
+            let tag = "uniquetagterm";
+            let it = MemoryItem {
+                key: "probe/plain-key-name".to_string(),
+                content: "ordinary prose with no distinctive words at all".to_string(),
+                metadata: Metadata {
+                    topic: "probe".to_string(),
+                    related_topics: vec![],
+                    tags: vec![tag.to_string(), "type:finding".to_string()],
+                    scope: MemoryScope::Topic("probe".to_string()),
+                    timestamp: chrono::Utc::now(),
+                    importance: 0.5,
+                },
+            };
+            assert!(
+                !it.content.contains(tag),
+                "PRECONDITION: tag absent from content"
+            );
+            assert!(!it.key.contains(tag), "PRECONDITION: tag absent from key");
+
+            mem.upsert_insight(it).await.unwrap();
+            mem.flush().await.unwrap();
+
+            let hits = mem.retrieve_semantic(Some("probe"), tag, 10).await.unwrap();
+            let keys: Vec<String> = hits.into_iter().map(|(i, _)| i.key).collect();
+            assert!(
+                keys.contains(&"probe/plain-key-name".to_string()),
+                "the store path must index tags, or a tag-only query finds nothing; got {keys:?}"
+            );
+            Ok::<_, agent_memory_core::error::Error>(())
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

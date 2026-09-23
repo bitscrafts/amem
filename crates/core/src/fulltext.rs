@@ -200,7 +200,7 @@ impl FulltextIndex {
     /// first if `key` was previously indexed (tantivy does not
     /// upsert-by-field natively; the standard pattern is delete-then-add
     /// within the same writer transaction).
-    pub fn index_item(&self, key: &str, content: &str) -> Result<()> {
+    pub fn index_item(&self, key: &str, content: &str, tags: &[String]) -> Result<()> {
         use tantivy::Term;
         use tantivy::doc;
 
@@ -215,7 +215,7 @@ impl FulltextIndex {
         writer.add_document(doc!(
             self.key_field => key,
             self.content_field => content,
-            self.key_terms_field => Self::key_terms_text(key),
+            self.key_terms_field => Self::identity_terms_text(key, tags),
         ))?;
         Ok(())
     }
@@ -229,7 +229,8 @@ impl FulltextIndex {
         Ok(())
     }
 
-    /// Token text for a key, stored in the `key_terms` field.
+    /// Token text for an item's IDENTITY terms — its key segments and its tags —
+/// stored in the `key_terms` field.
     ///
     /// WHAT ACTUALLY MAKES THIS WORK: putting the key into a field that is
     /// **searched at all**. `fulltext.rs` used to build its `QueryParser` over
@@ -243,14 +244,28 @@ impl FulltextIndex {
     /// falsification (replacing this function's body with the raw key left every
     /// test passing). It is kept because it states the intent and costs nothing, not
     /// because the search depends on it.
-    fn key_terms_text(key: &str) -> String {
+    fn identity_terms_text(key: &str, tags: &[String]) -> String {
         // Associated (not free) because it lives inside the impl block; kept as a
         // plain fn so it cannot be confused with the public API.
 
-        key.split('/')
+        let mut parts: Vec<&str> = key
+            .split('/')
             .filter(|seg| seg.chars().count() >= 2)
-            .collect::<Vec<_>>()
-            .join(" ")
+            .collect();
+        // C53 fix (c): TAGS ARE INDEXED HERE TOO. Measured 2026-09-22/23: 152 of
+        // 210 unreachable items had a tag among their query terms, and tags
+        // appeared in NO field of this index — so those queries were
+        // unanswerable by construction. A missing field is not a ranking
+        // problem, so no amount of IDF tuning could have fixed it.
+        //
+        // `type:` tags are INCLUDED deliberately: they are how the type-filter
+        // path narrows results, and they cost one token each.
+        for t in tags {
+            if t.chars().count() >= 2 {
+                parts.push(t.as_str());
+            }
+        }
+        parts.join(" ")
     }
 
     /// Run a BM25 query over `content` + `key_terms`, returning up to `k`
