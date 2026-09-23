@@ -10,7 +10,11 @@
 # agent-memory-core/tests/test_support.rs::tmp_workspace and must never be
 # committed.
 _tmp/
+# retired-by-mv artifacts (deletion ban): not ignored, reviewed manually
+# _trash/ is deliberately NOT ignored so it shows up in `git status`
 agent-memory-core/_tmp/
+# retired-by-mv artifacts (deletion ban): not ignored, reviewed manually
+# _trash/ is deliberately NOT ignored so it shows up in `git status`
 
 # fastembed's ONNX model cache — created wherever `cargo test`/`cargo run` is
 # invoked from when the `fastembed-onnx` feature pulls a real model (e.g. the
