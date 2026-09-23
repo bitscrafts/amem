@@ -2,19 +2,19 @@
 
 **Date**: 2026-09-23
 **Status**: GREEN — deployed and verified
-**HEAD**: `cad8cd4` · production `0.1.0+cad8cd4` (`git_dirty=false`) · 1109 live items
+**HEAD**: `3d4786c` · production `0.1.0+3d4786c` (`git_dirty=false`) · 1110 live items
 
 ## One-glance state
 
 | | |
 |---|---|
 | repo | clean at `ff90647` |
-| production | `0.1.0+cad8cd4`, dirty=false, 1109 items, RSS **281 MB** |
+| production | `0.1.0+3d4786c`, dirty=false, 1110 items |
 | graph | **derived from `ITEMS`** at startup — `items=1106 nodes=123730 edges=1017298` |
 | snapshot | **retired** (`concept-graph.json.retired-20260922T031643Z`, 1.49 GB, `mv` not deleted) |
 | backups | nightly cron `30 3 * * *` host-local; script fixes `533d9a6`; **first scheduled run not yet observed** (installed 04:12, after the 03:30 slot) |
 | gates | suite green (29 binaries, 0 failed) · clippy 29 (= baseline) · fmt 156 (HEAD-at-session-start 167) |
-| register | 54 rows (C1–C54) |
+| register | 55 rows (C1–C55) |
 
 ## What was done today
 
@@ -185,6 +185,47 @@ line exposed it. Detection is now schema-based.
 
 **Two lessons, both reinforced:** an invalid measurement is worse than none, and a
 mutation that fails to compile proves nothing (M6 was redone for exactly that).
+
+## C53 complete — the fulltext index now holds what an item IS (fixes a, c)
+
+Three fixes, all measured against the no-loss probe on the live corpus:
+
+```
+baseline (content only)   11.7% unreachable   mean rank 3.10
++ key segments (a)         7.4%               mean rank 2.28
++ tags (c)                 7.1%
+DEPLOYED, measured live    6.8%               mean rank 2.34
+```
+
+`index_item` now indexes an item's **identity terms** — its key segments and its
+tags — into a `key_terms` field that is also searched. Both were previously
+invisible to BM25: the key was stored but never queried, and tags appeared in **no
+field at all**, so 152 of 210 unreachable items had a query term that was
+unsearchable by construction.
+
+**The deploy found a gap the tests could not.** Fix (c) changed what is *written*
+into the index without changing its *schema*, so nothing triggered a rebuild and
+the existing index kept serving stale contents — tags would never have become
+searchable in production. The verification's `!! NO migration/rebuild line` was the
+bug announcing itself. Generalised into an explicit **`INDEX_VERSION`** marker
+(now `3`): a schema change is self-announcing, a contents change is not.
+
+**The residual is a RANKING problem (C55), not a missing field.** 0 of 206 items
+have all query terms matching alone; they are heavily-tagged global-scope items
+whose terms are shared with hundreds of others and which rank below the k=10 cut.
+The next step is per-term IDF boosting, not another field.
+
+### Two of my own diagnostics produced confident wrong answers
+
+1. **A route typo manufactured a finding.** I probed `/v1/memory/:topic/item/:key`
+   (singular), got 404 for everything, and concluded *"100% of the residual are
+   ghost catalog entries"*. The real route is **`/items/*key`** (plural); with it,
+   0 ghosts and 80/80 live.
+2. **A plausible mechanism is not established until the fix moves the metric.** I
+   treated combined-query misses as dilution; the AND-first fix then changed
+   nothing, because the cause was field-level.
+
+Both are recorded because each looked solid at the time.
 
 ## Remaining — ranked
 
