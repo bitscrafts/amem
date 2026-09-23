@@ -1,20 +1,20 @@
 # HANDOFF — amem
 
-**Date**: 2026-09-22
+**Date**: 2026-09-23
 **Status**: GREEN — deployed and verified
-**HEAD**: `ff90647` · production `0.1.0+ff90647` (`git_dirty=false`) · 1106 live items
+**HEAD**: `cad8cd4` · production `0.1.0+cad8cd4` (`git_dirty=false`) · 1109 live items
 
 ## One-glance state
 
 | | |
 |---|---|
 | repo | clean at `ff90647` |
-| production | `0.1.0+ff90647`, dirty=false, 1106 items, RSS **256 MB** |
+| production | `0.1.0+cad8cd4`, dirty=false, 1109 items, RSS **281 MB** |
 | graph | **derived from `ITEMS`** at startup — `items=1106 nodes=123730 edges=1017298` |
 | snapshot | **retired** (`concept-graph.json.retired-20260922T031643Z`, 1.49 GB, `mv` not deleted) |
 | backups | nightly cron `30 3 * * *` host-local; script fixes `533d9a6`; **first scheduled run not yet observed** (installed 04:12, after the 03:30 slot) |
 | gates | suite green (29 binaries, 0 failed) · clippy 29 (= baseline) · fmt 156 (HEAD-at-session-start 167) |
-| register | 47 rows (C1–C47) |
+| register | 54 rows (C1–C54) |
 
 ## What was done today
 
