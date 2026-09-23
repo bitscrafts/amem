@@ -478,6 +478,69 @@ fn the_dilution_case_is_still_open_and_documented() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// ---------------------------------------------------------------------------
+// C55: a colon-qualified term must not abort the WHOLE query
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_colon_qualified_term_does_not_abort_the_whole_query() {
+    // MEASURED DEFECT (register C55): `c55_decompose` against a verified
+    // production corpus copy (1175 items) found the no-loss probe's entire
+    // ranking-loss residual — 297 of 297 "unreachable" items, 0 absent from
+    // the index and 0 a genuine rank/dilution loss — was this ONE mechanism.
+    //
+    // The corpus has two real shapes that put a bare `:` into a term the probe
+    // builds from an item's own vocabulary: a conflict-hold tag
+    // (`pair:amem-hold/3d5fdba9a354419e`) and an activity-row key segment
+    // (`t20260916_034614_91d59f:...:...`, two or more colons). `QueryParser`
+    // reads `word:` as a `field:value` qualifier (or, with 2+ colons, fails the
+    // grammar outright) and `parse_query` errors the ENTIRE query — not just
+    // that clause — so a query that also contains perfectly good terms
+    // (`conflict-hold`) got ZERO results instead of a partial match.
+    //
+    // Fix: `search` now calls `parse_query_lenient`, which turns an
+    // unparseable clause into "match nothing" for that clause alone.
+    let dir = tmp("colon-qualified");
+    let ft = FulltextIndex::open_or_create(&dir).unwrap();
+    ft.index_item(
+        "workspace/conflict-hold/example",
+        "a conflict hold record",
+        &["conflict-hold".to_string()],
+    )
+    .unwrap();
+    ft.commit().unwrap();
+
+    // The real shape: a `pair:` tag term joined with a normal term. Before the
+    // fix this returned `Err(fulltext ... Field does not exist: 'pair')`.
+    let hits: Vec<String> = ft
+        .search("pair:amem-hold/3d5fdba9a354419e conflict-hold", 10)
+        .expect("a colon-qualified clause must not fail the whole query")
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
+    assert!(
+        hits.contains(&"workspace/conflict-hold/example".to_string()),
+        "the good term ('conflict-hold') must still match; got {hits:?}"
+    );
+
+    // The other real shape: 2+ colons, a hard grammar SyntaxError, not just an
+    // unknown-field semantic error.
+    let hits2: Vec<String> = ft
+        .search(
+            "t20260916_034614_91d59f:20260916_034614_91d59f:eefd49a7 conflict-hold",
+            10,
+        )
+        .expect("a multi-colon syntax error must not fail the whole query")
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
+    assert!(
+        hits2.contains(&"workspace/conflict-hold/example".to_string()),
+        "the good term must still match past a multi-colon clause; got {hits2:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_partial_match_is_still_returned() {
     // An item matching just ONE of the query's terms must still come back. This

@@ -326,6 +326,19 @@ impl FulltextIndex {
     /// when `k` items match all terms the slots fill and the relaxed pass never
     /// runs. It trades dilution for exclusion. Do not re-attempt without a
     /// different mechanism (e.g. per-term IDF boosting, tested against the probe).
+    ///
+    /// PARSES LENIENTLY (register C55). `QueryParser::parse_query` is strict:
+    /// a query containing a bare `:` — `pair:amem-hold/3d5fdba9a354419e`, a
+    /// conflict-hold tag; `t20260916_034614_91d59f:...:...`, an activity-row
+    /// key segment, both real corpus shapes, not probe artifacts — is read as a
+    /// `field:value` qualifier or (with two or more colons) fails the grammar
+    /// outright, and `parse_query` errors the WHOLE query rather than the one
+    /// bad clause. Measured on a verified production corpus copy
+    /// (`c55_decompose`, 1175 items): every one of the 297 items this made
+    /// "unreachable" was this exact failure — 0 were absent from the index, 0
+    /// were a genuine rank/dilution loss. `parse_query_lenient` turns an
+    /// unparseable clause into "match nothing" for that clause alone instead of
+    /// failing the whole query, so the OTHER terms still search normally.
     pub fn search(&self, query: &str, k: usize) -> Result<Vec<(String, f32)>> {
         use tantivy::collector::TopDocs;
         use tantivy::query::QueryParser;
@@ -334,7 +347,7 @@ impl FulltextIndex {
         let searcher = self.reader.searcher();
         let qp =
             QueryParser::for_index(&self.index, vec![self.content_field, self.key_terms_field]);
-        let parsed = qp.parse_query(query)?;
+        let (parsed, _lenient_errors) = qp.parse_query_lenient(query);
         let top = searcher.search(&parsed, &TopDocs::with_limit(k))?;
 
         let mut results = Vec::with_capacity(top.len());
