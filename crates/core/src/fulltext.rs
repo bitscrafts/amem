@@ -20,7 +20,7 @@ use std::path::Path;
 
 use crate::error::Result;
 
-/// Wraps a `tantivy::Index` with a fixed two-field schema:
+/// Wraps a `tantivy::Index` with a fixed schema:
 ///
 /// - `key` — stored + indexed as a raw (untokenized) string field, so
 ///   search results can be mapped back to [`crate::types::MemoryItem`]
@@ -28,6 +28,36 @@ use crate::error::Result;
 /// - `content` — indexed (tokenized, BM25-scored) but not stored (the
 ///   authoritative content lives in `store::schema::ITEMS`; tantivy is
 ///   purely a search index here, not a second source of truth).
+/// - `key_terms` — indexed but not stored, holding an item's IDENTITY terms:
+///   its key segments and its tags. Added by C53 fix (a) and extended by fix
+///   (c); see [`FulltextIndex::identity_terms_text`].
+///
+/// Version of the index CONTENTS (not the schema).
+///
+/// Bump this whenever what gets WRITTEN into the index changes. Schema changes
+/// are caught by the field check, but a change to the indexed CONTENTS has no
+/// schema signature — so without this marker it would silently never take
+/// effect on an existing index.
+///
+/// History:
+///   1  content only
+///   2  + key segments (`key_terms` field added, C53 fix a)
+///   3  + tags in `key_terms` (C53 fix c)
+const INDEX_VERSION: u32 = 3;
+
+/// File (inside the fulltext dir) recording which [`INDEX_VERSION`] built it.
+const INDEX_VERSION_FILE: &str = "amem-index-version";
+
+fn read_index_version(dir: &std::path::Path) -> Option<u32> {
+    std::fs::read_to_string(dir.join(INDEX_VERSION_FILE))
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+}
+
+fn write_index_version(dir: &std::path::Path, v: u32) -> std::io::Result<()> {
+    std::fs::write(dir.join(INDEX_VERSION_FILE), v.to_string())
+}
+
 pub struct FulltextIndex {
     /// The underlying tantivy index.
     index: tantivy::Index,
@@ -98,13 +128,18 @@ impl FulltextIndex {
         // "looks healthy, does nothing" class as the backup script that exited 0.
         //
         // So the test is on the SCHEMA, not on the directory's history.
-        let pre_c53 = if meta_path.exists() {
+        let schema_ok = if meta_path.exists() {
             let idx = tantivy::Index::open_in_dir(&fulltext_dir)?;
-            idx.schema().get_field("key_terms").is_err()
+            idx.schema().get_field("key_terms").is_ok()
         } else {
-            // No index here yet: it will be created below and MUST be populated.
-            true
+            false
         };
+        // The CONTENTS version matters as much as the schema: fix (c) added tags
+        // to what is written without changing a single field, so an index would
+        // otherwise keep serving stale contents forever. Caught by a deploy whose
+        // verification correctly reported "no rebuild line" — which WAS the bug.
+        let version_ok = read_index_version(&fulltext_dir) == Some(INDEX_VERSION);
+        let pre_c53 = !schema_ok || !version_ok;
 
         // Only a directory that exists and holds a v1 index is worth retiring.
         // When there is no index at all, `create_in_dir` below handles it and
@@ -180,6 +215,13 @@ impl FulltextIndex {
             .reload_policy(tantivy::ReloadPolicy::Manual)
             .try_into()?;
 
+        // Stamp the version when the directory is new or was just rebuilt, so the
+        // next start does not rebuild again.
+        if reindex_required || !schema_ok {
+            let _ = std::fs::create_dir_all(&fulltext_dir);
+            let _ = write_index_version(&fulltext_dir, INDEX_VERSION);
+        }
+
         Ok(Self {
             index,
             schema,
@@ -230,7 +272,7 @@ impl FulltextIndex {
     }
 
     /// Token text for an item's IDENTITY terms — its key segments and its tags —
-/// stored in the `key_terms` field.
+    /// stored in the `key_terms` field.
     ///
     /// WHAT ACTUALLY MAKES THIS WORK: putting the key into a field that is
     /// **searched at all**. `fulltext.rs` used to build its `QueryParser` over

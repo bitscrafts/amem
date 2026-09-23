@@ -814,3 +814,69 @@ mod store_path {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn a_stale_index_version_forces_a_rebuild() {
+    // FOUND BY A DEPLOY GAP: fix (c) changed what is WRITTEN into the index (tags
+    // in `key_terms`) without changing the SCHEMA, so nothing triggered a rebuild
+    // and the existing index kept serving stale contents — tags would never have
+    // become searchable in production. The deploy verification printed "no rebuild
+    // line", which was the bug announcing itself.
+    //
+    // So the contents version is a first-class signal, independent of the schema.
+    let dir = tmp("version");
+    {
+        let ft = FulltextIndex::open_or_create(&dir).unwrap();
+        ft.index_item("t/a/one", "content", &["tagword".to_string()])
+            .unwrap();
+        ft.commit().unwrap();
+        // A brand-new index legitimately reports reindex_required (never
+        // populated); this test is about the CONTENTS version, so the meaningful
+        // check is on a REOPEN of a populated index.
+    }
+    {
+        let ft = FulltextIndex::open_or_create(&dir).unwrap();
+        assert!(
+            !ft.reindex_required(),
+            "PRECONDITION: a populated, stamped index is current"
+        );
+    }
+
+    // Corrupt the marker to simulate an index built by an older CONTENTS version.
+    let marker = dir.join("fulltext").join("amem-index-version");
+    assert!(marker.exists(), "the version marker must be written");
+    std::fs::write(&marker, "1").unwrap();
+
+    let ft2 = FulltextIndex::open_or_create(&dir).unwrap();
+    assert!(
+        ft2.reindex_required(),
+        "an index stamped with an older CONTENTS version must be rebuilt"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_version_marker_is_written_and_current_after_population() {
+    // The complement: after the rebuild + stamp, a further open must NOT rebuild,
+    // or every startup would be O(corpus).
+    let dir = tmp("versionok");
+    {
+        let ft = FulltextIndex::open_or_create(&dir).unwrap();
+        ft.index_item("t/a/one", "content", &[]).unwrap();
+        ft.commit().unwrap();
+    }
+    let ft2 = FulltextIndex::open_or_create(&dir).unwrap();
+    assert!(!ft2.reindex_required(), "a stamped index must be current");
+    let hits: Vec<String> = ft2
+        .search("content", 10)
+        .unwrap()
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
+    assert!(
+        hits.contains(&"t/a/one".to_string()),
+        "and still searchable; got {hits:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
