@@ -1206,6 +1206,42 @@ impl AgentMemory {
         )
         .await?;
 
+        // Register C68: `crate::consolidate::apply_merge` has no embedder,
+        // so an LLM `merge` plan rewrote the canonical key's `redb` record
+        // only — the vector index, the BM25 document, and the graph node
+        // still reflected the pre-merge content, so the merged item was
+        // permanently unreachable by its new wording. Re-index every key
+        // `apply_plans` reported as merged, here, where `self.embedder`
+        // exists — the same fix spec-07 (G6) applied to synthesis writes.
+        // Never `let _ =`: a failed re-index is counted and logged.
+        let merged_keys = report.merged_keys.clone();
+        for key in merged_keys {
+            let item = match tokio::task::block_in_place(|| self.store.get_item(&key))? {
+                Some(item) => item,
+                None => {
+                    report.merges_reindex_failed += 1;
+                    tracing::warn!(
+                        key = %key,
+                        "consolidation: merged key vanished before re-index"
+                    );
+                    continue;
+                }
+            };
+            match self
+                .store_insight(&key, &item.content, item.metadata.clone())
+                .await
+            {
+                Ok(()) => report.merges_reindexed += 1,
+                Err(e) => {
+                    report.merges_reindex_failed += 1;
+                    tracing::warn!(
+                        key = %key, reason = %e,
+                        "consolidation: merge re-index failed"
+                    );
+                }
+            }
+        }
+
         // Step 5: Optional quantizer recalibration (HnswBackend-specific).
         // This step needs the concrete backend knowledge that only AgentMemory
         // has, so it lives here rather than in the free function.

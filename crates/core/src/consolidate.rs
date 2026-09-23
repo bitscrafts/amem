@@ -308,6 +308,27 @@ pub struct ConsolidationReport {
     /// pair (spec-07 R12) — never counted as `merge_synthesis_failed`.
     #[serde(default)]
     pub synthesis_merge_guarded: usize,
+
+    // ------------------------------------------------------------------
+    // register C68: LLM `merge` plans rewrite the canonical key's content
+    // via the free `apply_merge` fn, which has no embedder and so cannot
+    // re-index vector/fulltext/graph state. `AgentMemory::consolidate`
+    // re-indexes each key below (via `store_insight`) after this report
+    // comes back from the free `consolidate` function.
+    // ------------------------------------------------------------------
+    /// Canonical keys rewritten by a successful LLM `merge` plan this run
+    /// (populated by `apply_plans`). Zero when the `llm` feature is absent
+    /// or no merge plans were applied.
+    #[serde(default)]
+    pub merged_keys: Vec<String>,
+    /// Number of `merged_keys` successfully re-indexed (vector + fulltext +
+    /// graph) by `AgentMemory::consolidate`.
+    #[serde(default)]
+    pub merges_reindexed: usize,
+    /// Number of `merged_keys` whose re-index attempt failed. Never
+    /// swallowed — each failure also logs a `tracing::warn!`.
+    #[serde(default)]
+    pub merges_reindex_failed: usize,
 }
 
 /// Determine the more permissive of two [`MemoryScope`] values.
@@ -394,6 +415,11 @@ struct ApplyPlansResult {
     /// synthesis/source citation pair — never counted as
     /// `merge_synthesis_failed`.
     synthesis_merge_guarded: usize,
+    /// Canonical keys rewritten by a successful `apply_merge` this run.
+    /// `apply_merge` has no embedder and writes only the `redb` record
+    /// (register C68); `AgentMemory::consolidate` re-indexes each of these
+    /// keys (vector + fulltext + graph) after this function returns.
+    merged_keys: Vec<String>,
 }
 
 /// The action tokens [`apply_plans`] understands.
@@ -470,13 +496,18 @@ fn normalize_action(raw: &str) -> Option<&'static str> {
 /// consistent), then archive.  If the archive step fails after the write, the
 /// merged content is still correct — the absorbed item stays accessible and
 /// will be cleaned up on the next consolidation pass.
+///
+/// Returns the canonical key that was rewritten. This function has no
+/// embedder, so it writes only the `redb` record (register C68) — the
+/// caller (`AgentMemory::consolidate`, which does have an embedder) uses the
+/// returned key to re-index the vector/fulltext/graph state afterwards.
 #[cfg(feature = "llm")]
 async fn apply_merge(
     store: &RedbStore,
     a: &MemoryItem,
     b: &MemoryItem,
     merged: &MergedContent,
-) -> crate::error::Result<()> {
+) -> crate::error::Result<String> {
     // Determine which key is canonical and which to absorb.
     let (canonical, absorbed) = if merged.canonical_key == a.key {
         (a, b)
@@ -514,7 +545,7 @@ async fn apply_merge(
     // Archive the absorbed key.
     tokio::task::block_in_place(|| store.archive_item(&absorbed.key))?;
 
-    Ok(())
+    Ok(merged_item.key)
 }
 
 /// Tag both items in a `tag_conflict` plan with the `#conflict` tag by
@@ -631,17 +662,22 @@ async fn apply_plans(
                 }
 
                 let maybe_merged = enh.synthesise_merge(a, b, &plan.explanation).await;
-                // Use an async block returning bool to avoid nested if-let.
+                // Use an async block returning the rewritten canonical key to
+                // avoid nested if-let.
                 let applied = async {
                     let merged = maybe_merged?;
-                    apply_merge(store, a, b, &merged).await.ok()?;
-                    Some(())
+                    apply_merge(store, a, b, &merged).await.ok()
                 }
                 .await;
-                if applied.is_some() {
+                if let Some(canonical_key) = applied {
                     result.merged += 1;
                     // The absorbed item was archived inside apply_merge.
                     result.archived += 1;
+                    // Register C68: apply_merge has no embedder, so the
+                    // rewritten key is not yet re-indexed — collect it so
+                    // AgentMemory::consolidate can re-index it via
+                    // store_insight after this function returns.
+                    result.merged_keys.push(canonical_key);
                 } else {
                     // Synthesis failed or returned no parseable `merged_content`
                     // (the model omits `merged_content` under a tight token
@@ -1499,6 +1535,7 @@ pub async fn consolidate(
                 report.plans_not_auto_applicable = apply_result.not_auto_applicable;
                 report.plans_merge_synthesis_failed = apply_result.merge_synthesis_failed;
                 report.synthesis_merge_guarded += apply_result.synthesis_merge_guarded;
+                report.merged_keys = apply_result.merged_keys;
 
                 // Step 2c-bis: withholds inbox (register C38). Every plan the
                 // allowlist REFUSED (destructive one-sided actions, or the
