@@ -123,9 +123,38 @@ nothing — the same "looks healthy, does nothing" class as the backup script th
 exited 0. The bad measurement (15.3% "unreachable", plus a missing rebuild log
 line) is what exposed it. Detection is now schema-based.
 
-**Residual 7.4%, still open:** (a′) index the key into a *stored* field so it can
-be returned or explicitly boosted; (b′) a real dilution fix via per-term IDF
-boosting, validated against this probe.
+**Fix (c) APPLIED 2026-09-23** (commit `25c454a`): `index_item` now indexes TAGS
+into the same `key_terms` field. Measured: tags appeared in NO field, so 152 of 210
+unreachable items had a query term that was **unsearchable by construction**. Tag
+indexing verified working — tag-only terms now find their items **10/10**, up from
+4/10 (the earlier 4 were coincidence: tag terms that happened to appear in content).
+
+```
+baseline (content only)   11.7% unreachable   mean rank 3.10
++ key_terms (a)            7.4%               mean rank 2.28
++ tags (c)                 7.1%               mean rank 2.36
+```
+
+**The residual is a RANKING problem, not a missing field** (C55). Over 206 items:
+**0** have all query terms matching alone, **168** have some, **38** have none —
+but every unreachable item is **live** and some are findable by a wider search.
+These are heavily-tagged global-scope items whose terms are shared with hundreds of
+others and which rank below the k=10 cut. The next step is per-term IDF boosting,
+not another field.
+
+### Two diagnostic errors worth remembering
+
+Both produced findings that looked solid:
+
+1. **A route typo manufactured a finding.** I probed
+   `/v1/memory/:topic/item/:key` (singular), got 404 for everything, and concluded
+   *"100% of the residual are ghost catalog entries"*. The real route is
+   `/v1/memory/:topic/items/*key` (**plural**). Correct route: **0 ghosts**, 80/80
+   live. Always verify a route exists before reading 404s as data.
+2. **A plausible mechanism is not established until the fix moves the metric.**
+   I treated combined-query misses as evidence of dilution; the AND-first fix then
+   changed nothing, because the real cause was field-level. Both errors are why the
+   harness reports by *mechanism* rather than by correlation.
 
 **Do NOT read the 11.7% as ranking loss.** Reachability is the prerequisite, and
 the probe **over-counts loss for this class deliberately**: it queries the key
