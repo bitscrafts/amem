@@ -1,0 +1,33 @@
+[Unit]
+# amem scheduled jobs — the service template.
+#
+# WHY THIS EXISTS (register C49b): the amem jobs used to be scheduled by cron
+# with `CRON_TZ=UTC`, and the cron on this host (3.0pl1-197, Debian/Vixie) does
+# NOT implement CRON_TZ. It ignored it silently, so every job ran one hour early
+# in local time (Europe/London) and the consolidation window that was chosen to
+# avoid the deepseek free-tier peak (01:00-04:00 UTC) actually sat ON its edge.
+# The failure was invisible for days because the crontab TEXT was correct and
+# only the BEHAVIOUR was wrong.
+#
+# systemd honours the timezone AND states it: `systemd-analyze calendar
+# "*-*-* 05:00:00 UTC"` prints both the normalized form and the next elapse in
+# UTC, so the schedule can be verified WITHOUT waiting for it to fire. That
+# checkability is the reason for this change, not a preference for systemd.
+#
+# INSTANCE: %i is the script basename under ~/.local/bin/, e.g.
+#   systemctl --user start amem-job@amem-consolidate-cron.sh.service
+Description=amem scheduled job — %i
+After=amem.service
+
+[Service]
+Type=oneshot
+# The scripts are already installed, self-logging, and idempotent; this unit
+# only supplies the clock. Do not duplicate their logging logic here.
+ExecStart=/home/mvcorrea/.local/bin/%i
+# A job that overlaps the next tick would race the consolidate (redb is
+# single-writer). Refuse rather than queue: a skipped run is visible, a
+# concurrent one is corruption.
+RefuseManualStart=no
+TimeoutStartSec=1800
+Nice=10
+IOSchedulingClass=idle

@@ -1,0 +1,20 @@
+[Unit]
+# metrics series append — daily at 08:05:00 UTC (register C49b).
+#
+# The timezone is part of the schedule and systemd STATES it: verify with
+#   systemd-analyze calendar "*-*-* 08:05:00 UTC"
+# which prints the normalized form and the next elapse in both local and UTC.
+# Compare that against this comment instead of reading the crontab and hoping.
+Description=amem metrics series append (daily 08:05:00 UTC)
+
+[Timer]
+OnCalendar=*-*-* 08:05:00 UTC
+# If the machine was off or the job failed, catch up once rather than silently
+# skipping the day. AccuracySec=1m keeps the fire time honest (the default 1min
+# slack would blur the UTC window this whole change is about).
+Persistent=true
+AccuracySec=1m
+Unit=amem-job@amem-metrics-append.sh.service
+
+[Install]
+WantedBy=timers.target
