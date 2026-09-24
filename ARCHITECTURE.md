@@ -557,6 +557,25 @@ population is `ITEMS` and archived items are never probed.
 
 ---
 
+## 11c. Production state — what runs, and what is deliberately off
+
+Verified 2026-09-24 against the running service, not from the repository.
+
+| subsystem | state | evidence |
+|---|---|---|
+| **consolidation** | RUNNING nightly | systemd timer `05:00 UTC`; last run `2026-09-24T04:07Z`; `call_failures=0` |
+| **synthesis** (spec-07) | RUNNING — proved on a copy | `clusters_found 7386` · `attempted 10` · `written 7` · `call_failures 0` · `rejected_citations 2`; the 7 written keys are in the `synthesis/` topic |
+| **condense / eviction** (spec-08) | OFF BY DESIGN, code complete | `evict_archived` defaults `false`, `evict_off_by_default_even_with_zero_grace` guards it, `memories_hard_deleted = 0` on every logged night. E0–E3 evidence gathered; **enabling it in production is a human decision on the E2 loss** (up to 5949 chars discarded on one key), never an exit criterion |
+| **concept graph** | MAINTAINED but **NOT READ in production** | rebuilt from 1181 items → `nodes=136820 edges=1123468`; `graph_enabled` exists and the comment is explicit: *"nothing reads the graph in production, so this removes pure cost and changes nothing"*. C48 measured the graph lane at 6.9% (misses 101→39, not decisive) and **the lane was deliberately NOT shipped** |
+| **observability** | RUNNING | append-only series `~/.local/state/amem/metrics.jsonl`; timers `05:45` gate, `07:00` health, `08:05` metrics |
+| **archive census** | AVAILABLE on demand | `crates/core/examples/archive_census.rs` → `956 rows / 56 live_and_archived / 42 overwrite_suspects` |
+
+**The graph deserves a plain statement, because "the graph works" and "the graph is used" are different claims.** It is built, maintained, snapshotted and correct — and no production retrieval path reads it. The only reader is `graph_lane.rs`, and the lane it feeds was measured (C48) and rejected: 6.9% of otherwise-unreachable items recovered, which does not beat the free alternative. So the graph is **cost with no measured benefit**, and `concept_graph_enabled` exists precisely to turn it off. That is a deliberate open decision, not an oversight — and it is why the answer to "is the graph working?" is "it is maintained; it is not on the retrieval path".
+
+**A second honesty note on synthesis**, learned the hard way today: an earlier attempt to prove it on a copy reported `call_failures=77` and looked like a defect or a quota problem. It was neither — the test ran the binary WITHOUT the LLM key. With the key, loaded the same way the systemd unit does (`EnvironmentFile`), `call_failures=0` and 7 syntheses were written. **A probe that is missing its credentials reports a fault that does not exist**, which is the same class of error as the C73 probe that mutated the store it was measuring.
+
+---
+
 ## 12. Document index
 
 | document | read it for |
