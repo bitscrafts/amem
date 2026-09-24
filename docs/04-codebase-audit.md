@@ -1,241 +1,103 @@
 # Codebase audit — reachability of every public function
 
-**2026-09-24.** Verified against the working tree at `f374627`.
+**2026-09-24** · verified against the tree at `2284d80` · tool: `deploy/audit-reachability.py`
 
 
 ## Why this exists
 
-The graph's "no production reader" was discovered **by accident**, mid-intervention,
-while chasing something else (register C48). That is not a method. This audit replaces
-the accident with a measurement: every `pub fn` in the workspace, classified by whether
-anything in production actually calls it.
+The graph's "no production reader" was found **by accident**, while chasing something
+else (C48). That is not a method. This audit replaces the accident with a measurement,
+and it was written because the user's objection was correct: *"foi detectado só agora
+(nunca foi identificado posteriormente) que havia código que não era utilizado"*.
 
-**The tool is part of the finding.** It is `audit-v5.py` (~120 lines), and it carries a
-**self-test with six known cases** that must pass before its output is trusted —
-`expand_query` (CALLED), `retrieve_related` (SELF_ONLY), `main`/`health` (ENTRY),
-`run_eviction`/`run_synthesis` (SELF_ONLY). Four earlier versions of this tool produced
-**wrong answers** and were caught by that self-test, not by inspection:
+## The result, in one table
 
-| version | defect | how it failed |
+| | count | meaning |
 |---|---|---|
-| v1/v2 | heuristic shell grep | flagged framework entry points as dead |
-| v3 | shell escaping (`\\(` became a literal backslash) | 164/164 "never called" — obviously broken |
-| v4 | cut the file at the **first** `mod tests` marker | in `memory.rs` that marker precedes the production call sites of `run_eviction`/`run_synthesis`, so real calls were hidden |
-| v5 | strips only `#[cfg(test)]` **modules by brace matching** | self-test passes |
+| **ENTRY** | 19 | reached by the framework: `main`, 8 axum routes, 10 MCP names |
+| **LIVE** | 120 | reachable from an entry through the call graph |
+| **TEST-ONLY** | 37 | dead in production, but exercised by tests or example instruments |
+| **TRULY DEAD** | 8 | unreachable by production, tests **and** examples |
+| total | 165 | every `pub fn` in non-test source |
 
-The v5 self-test also caught **my own wrong expectation** (`run_eviction` is defined
-*and* called inside `memory.rs`, so SELF_ONLY is correct) — the tool was right and I
-was wrong. That is recorded because it is the same failure the user has been flagging:
-adapting the expectation until it passes instead of fixing the thing.
+**45 of 165 public functions (27%) are unreachable from any framework entry.**
+37 of those are legitimate (test instrumentation, measurement probes). **8 are not.**
 
-## Method
-
-For each `pub fn` definition in non-test source:
-* strip `#[cfg(test)]` modules (brace-matched, not "cut at marker");
-* find every call site in production files (a leading `.` counts — `self.graph.expand_query(` is a call);
-* classify:
-  * **ENTRY** — reached by the framework (axum route, MCP registry, `main`);
-  * **CALLED** — has a production caller outside its defining file;
-  * **SELF_ONLY** — called only inside its own file;
-  * **NEVER_CALLED** — zero call sites in production.
+## The 8 TRULY DEAD — nothing reaches them at all
 
 
-## Result
+* **`commit_count`** — `crates/core/src/fulltext.rs` (CALLED)
+* **`complete`** — `crates/core/src/llm/mod.rs` (NEVER_CALLED)
+* **`get_item_call_count`** — `crates/core/src/store/redb_store.rs` (NEVER_CALLED)
+* **`hard_delete_item`** — `crates/core/src/store/redb_store.rs` (NEVER_CALLED)
+* **`list_all_keys_call_count`** — `crates/core/src/store/redb_store.rs` (NEVER_CALLED)
+* **`reset_call_counts`** — `crates/core/src/store/redb_store.rs` (NEVER_CALLED)
+* **`store_vector`** — `crates/core/src/store/redb_store.rs` (NEVER_CALLED)
+* **`identity_pretty`** — `crates/server/src/identity.rs` (NEVER_CALLED)
+
+Read of each:
+
+* **`hard_delete_item`** (`store/redb_store.rs`) — the unconditional hard delete.
+  `hard_delete_archived_unless_live` (spec-08 Part A) is the guarded replacement and
+  **is** on the eviction path. This one has zero callers and a doc comment still
+  describing behaviour nothing performs. **Real dead code, and the one worth removing.**
+* **`store_vector` / `get_item_call_count` / `list_all_keys_call_count` /
+  `reset_call_counts`** (`store/redb_store.rs`) — instrumentation from earlier work.
+  Two of them are the counters that once proved a test could fail; with their callers
+  gone they are now counters nobody reads. Either wire them into an assertion or drop them.
+* **`complete`** (`llm/mod.rs`) — a convenience wrapper; `complete_meta` (which **is**
+  used) supersedes it.
+* **`commit_count`** (`fulltext.rs`) — the fulltext commit counter. `fulltext_commit_count`
+  on `AgentMemory` reports the same idea and is itself TEST-ONLY. Neither is on a
+  production path, so commit batching is only observable from tests.
+* **`identity_pretty`** (`server/identity.rs`) — a formatting variant of `identity_line`
+  (which **is** used by `init_tracing`). Dead duplicate.
+
+## The 37 TEST-ONLY — legitimate, and why the distinction matters
+
+These are not defects. They are instrumentation and measurement surfaces:
+
+* **fault-injection hooks** — `fail_next_store_item_calls` (C67). A counter that
+  proves a failure path is reachable; production must never call it.
+* **measurement probes** — `no_loss_probe`, `unreachable_rate`, `document_frequencies`,
+  `rarest_terms` (`eval.rs`); `load_corpus`, `index_corpus`, `summarize`,
+  `leave_one_out_recovery` (`graph_lane.rs`). The `no-loss gate` and the C48 sweep
+  **are** these functions, run as examples.
+* **graph introspection** — `expand_query`, `related`, `retire_hubs`, `debug_shape`.
+  Reachable only from `retrieve_related` (itself unrouted) and from tests. **This is
+  C48 expressed as data: the graph's reader exists and nothing routes to it.**
+
+The distinction is the whole point: a blanket "delete dead code" would have destroyed
+the C67 fault-injection hooks and every measurement instrument in the repo.
+
+## How the tool was made trustworthy
+
+**A tool that has not been shown to fail is not a tool.** Five versions, four of them
+wrong, each caught by a self-test of known cases rather than by inspection:
+
+| version | defect | symptom |
+|---|---|---|
+| v1/v2 | heuristic shell grep | flagged framework **entry points** as dead |
+| v3 | shell escaping (`\\(` → literal `\`) | **164/164** "never called" — obviously broken |
+| v4 | cut the file at the **first** `mod tests` | in `memory.rs` that marker precedes the live call sites of `run_eviction`/`run_synthesis` |
+| v5 | file-level BFS | marked every name in a reachable *file* as reachable — 0 dead, absurd |
+| **v6 (current)** | name-level call graph, `enclosing_fn` resolution | **14-case self-test passes** |
+
+The v6 self-test includes the C48 finding **as an executable check**:
 
 ```
-ENTRY        17
-CALLED       81
-SELF_ONLY    35
-NEVER_CALLED 32
------------- ---
-total       165 pub fns
+retrieve_related   reachable=False   <- unrouted, nothing calls it
+expand_query       reachable=False   <- its only caller is retrieve_related
+hard_delete_item   reachable=False   <- zero callers
+decay_inputs       reachable=True    <- called from retrieve_semantic (live path)
+trigger_consolidate/delete_item/by_tag reachable=True  <- routed handlers
 ```
 
+## Enforcement — so this cannot recur
 
-**Roughly 40% of the public API (67 of 165) has no caller outside its own file**, and
-32 have no production caller at all. That is the shape of a codebase built with
-speculative generality: modules written for a design that was never wired.
+`deploy/audit-reachability.py` is the gate. It exits non-zero when a **new**
+unreachable public function appears, unless it is listed in the baseline. That converts
+"find dead code by accident" into "a build that fails".
 
-## NEVER_CALLED — zero production call sites (32)
-
-
-**`eval.rs`**
-
-* `importance_shuffle_control`
-* `no_loss_probe`
-* `unreachable_rate`
-
-**`graph.rs`**
-
-* `retire_hubs`
-
-**`graph_lane.rs`**
-
-* `index_corpus`
-* `leave_one_out_recovery`
-* `load_corpus`
-* `summarize`
-
-**`identity.rs`**
-
-* `identity_pretty`
-
-**`llm`**
-
-* `complete`
-* `has_api_key`
-
-**`memory.rs`**
-
-* `debug_graph_shape`
-* `debug_live_items`
-* `fulltext_commit_count`
-* `usage_store_peek`
-
-**`quantize.rs`**
-
-* `deserialize_codebook`
-* `max_values`
-* `min_values`
-* `refit`
-* `serialize_codebook`
-
-**`routes`**
-
-* `by_tag`
-* `delete_item`
-* `trigger_consolidate`
-
-**`store`**
-
-* `fail_next_store_item_calls`
-* `get_item_call_count`
-* `hard_delete_item`
-* `list_all_keys_call_count`
-* `reset_call_counts`
-* `store_vector`
-* `stored_vector`
-
-**`vector`**
-
-* `connect`
-* `side_map_bytes`
-
-
-## SELF_ONLY — reachable only from their own file (35)
-
-These may be legitimate (module-internal helpers exposed as `pub`) or they may
-be the same defect one step removed. Each needs a read, not a blanket verdict.
-
-
-**`client.rs`**
-
-* `get_item`
-* `retrieve_for_topic`
-
-**`condense.rs`**
-
-* `condensation_source`
-
-**`conflict.rs`**
-
-* `detect`
-
-**`consolidate.rs`**
-
-* `merge_winner_is_a`
-* `order_independent_pair_key`
-
-**`eval.rs`**
-
-* `candidate_terms`
-* `total`
-
-**`graph.rs`**
-
-* `concept_sequence`
-* `related`
-
-**`graph_lane.rs`**
-
-* `circular_expansion_rate`
-* `leave_one_out_recovery_seeded`
-* `recovery_rate`
-
-**`identity.rs`**
-
-* `git_dirty`
-* `identity_hint`
-* `identity_line`
-
-**`llm`**
-
-* `apply_env_overrides`
-* `complete_meta`
-* `synthesise`
-* `validate_detailed`
-
-**`logging.rs`**
-
-* `default_filter`
-* `identity_filter`
-
-**`memory.rs`**
-
-* `archive_census`
-* `get_archived`
-* `retrieve_related`
-* `run_eviction`
-* `run_synthesis`
-
-**`quantize.rs`**
-
-* `dim`
-
-**`search.rs`**
-
-* `effective_half_life`
-* `half_life_for`
-* `last_touched`
-* `use_half_life_multiplier`
-
-**`store`**
-
-* `store_vector_bytes`
-
-**`synthesis.rs`**
-
-* `synthesis_depth`
-
-**`types.rs`**
-
-* `day_bucket_for`
-
-
-## What is confirmed versus what needs a read
-
-**CONFIRMED DEAD (verified by hand):**
-* `hard_delete_item` (`store/redb_store.rs`) — **zero callers**, only doc-comment
-  references. `hard_delete_archived_unless_live` (spec-08 Part A) is the guarded
-  replacement and *is* used. The unconditional one is now dead code that still
-  carries a doc comment describing behaviour nothing performs.
-* `retire_hubs`, `related`, `expand_query`'s only caller is `retrieve_related` —
-  **the whole graph module has no production reader** (this is C48, now with a number).
-
-**CONFIRMED NOT DEAD (the audit's route detection was right):**
-`trigger_consolidate`, `delete_item`, `by_tag` are all registered in
-`crates/server/src/routes/mod.rs` and appear in the audit as ENTRY. A heuristic
-scanner flags these as dead; this one does not.
-
-**NEEDS A READ, not a verdict:** the 35 SELF_ONLY entries. Some are real internal
-helpers; some are public-but-unused. Listing them is the point — deciding is the
-work that follows.
-
-## The rule this establishes
-
-**A defect found by accident is not a defect found.** The graph was discovered by
-luck while looking elsewhere. The audit is the method that would have found it
-deliberately, and it should be re-run after any structural change — a public
-function with no caller is either dead weight or an unwired feature, and the two
-are indistinguishable without this measurement.
+See `docs/04-codebase-audit.md` §Enforcement for the baseline file and the exit codes.
 

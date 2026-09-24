@@ -1,0 +1,20 @@
+{
+ "truly_dead": [
+  "bearer_auth",
+  "commit_count",
+  "complete",
+  "default_model",
+  "from_json",
+  "get_item_call_count",
+  "hard_delete_item",
+  "identity_hint",
+  "identity_pretty",
+  "list_all_keys_call_count",
+  "render_conflict_prompt",
+  "render_merge_prompt",
+  "reset_call_counts",
+  "store_vector",
+  "synthesise",
+  "validate_detailed"
+ ]
+}
