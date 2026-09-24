@@ -401,6 +401,20 @@ pub struct ConsolidationReport {
     /// merged, conflict-scanned, re-scored, typed, or decay-archived (R12).
     #[serde(default)]
     pub condensations_excluded: usize,
+
+    // ------------------------------------------------------------------
+    // register C77: archive-overwrite observability.
+    // ------------------------------------------------------------------
+    /// Number of times THIS run's `archive_item` calls replaced a body
+    /// already sitting in `ARCHIVE` for the same key (the archive -> restore
+    /// -> archive sequence). A raw count for this run only — derived as the
+    /// delta of `RedbStore::archive_overwrite_count()` across the run, not a
+    /// running sum or a rate. Represents a *would-be data loss the run
+    /// caused*, not a merge/re-index/deletion it performed, so it is never
+    /// folded into `memories_archived` or any other total. Non-zero means
+    /// this run silently replaced at least one earlier archived body.
+    #[serde(default)]
+    pub archive_overwrites: usize,
 }
 
 /// Determine the more permissive of two [`MemoryScope`] values.
@@ -1200,6 +1214,14 @@ pub async fn consolidate(
 ) -> Result<ConsolidationReport> {
     let mut report = ConsolidationReport::default();
 
+    // Register C77: `RedbStore::archive_overwrite_count()` is a
+    // process-lifetime counter, not a per-run one, so this run's own
+    // contribution is the delta between a snapshot taken here (before any of
+    // this run's `archive_item` calls, several lines below and in
+    // `apply_plans`) and the value read again just before `report` is
+    // returned.
+    let archive_overwrites_before = store.archive_overwrite_count();
+
     // -------------------------------------------------------------------------
     // Corpus Snapshot: Load all live items ONCE and thread through all passes.
     //
@@ -1916,6 +1938,12 @@ pub async fn consolidate(
     // Step 6: Quantizer recalibration is handled by AgentMemory::consolidate,
     // not here (this free function has no access to the concrete backend type).
     report.quantizer_recalibrated = false;
+
+    // Register C77: this run's share of the process-lifetime counter — see
+    // `archive_overwrites_before` above. `AgentMemory::consolidate` does not
+    // call `archive_item` itself after this function returns (eviction is a
+    // hard delete, never another archive), so no further delta is needed.
+    report.archive_overwrites = store.archive_overwrite_count() - archive_overwrites_before;
 
     Ok(report)
 }

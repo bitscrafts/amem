@@ -202,6 +202,10 @@ fields += [
     ("evict_skipped_live_key", eviction.get("skipped_live_key")),
     ("evict_deferred", eviction.get("deferred")),
     ("condensations_excluded", report.get("condensations_excluded")),
+    # Register C77: archive-overwrite observability — a raw per-run count of
+    # `archive_item` calls that silently replaced an already-archived body
+    # for the same key. Non-zero means this run caused a would-be data loss.
+    ("archive_overwrites", report.get("archive_overwrites")),
 ]
 line = " ".join("%s=%s" % (k, v) for k, v in fields if v is not None)
 ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

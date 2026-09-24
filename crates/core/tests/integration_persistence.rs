@@ -18,7 +18,7 @@ use agent_memory_core::config::{MemoryConfig, VectorBackendKind};
 use agent_memory_core::embedder::MockEmbedder;
 use agent_memory_core::memory::AgentMemory;
 use agent_memory_core::store::RedbStore;
-use agent_memory_core::types::{MemoryScope, Metadata};
+use agent_memory_core::types::{MemoryItem, MemoryScope, Metadata};
 use chrono::Utc;
 
 const DIM: usize = 8;
@@ -327,5 +327,78 @@ async fn test_deleted_item_vector_removed() {
     assert!(
         !keys.contains(&"vector/item-7".to_string()),
         "archived item resurfaced in search after restart"
+    );
+}
+
+/// Register C77 falsification: `RedbStore::archive_item` writes `ARCHIVE[key]`
+/// with a plain `insert`, so archiving a key, restoring it to live, then
+/// archiving it again silently replaces the first archived body. This test
+/// proves the replacement is now COUNTED (not silent) and demonstrates
+/// exactly what was lost — the archive table ends up holding the SECOND
+/// body, not the first.
+///
+/// Uses `RedbStore` directly (no `AgentMemory`/embedder needed): the
+/// overwrite counter lives on `RedbStore`, and `store_item`/`archive_item`
+/// are synchronous.
+#[test]
+fn test_archive_overwrite_is_counted_and_replaces_prior_body() {
+    let data_dir = test_support::tmp_workspace("archive-overwrite");
+    let store = RedbStore::open(&data_dir).expect("RedbStore::open");
+
+    let key = "overwrite/key-1";
+    let item_v1 = MemoryItem {
+        key: key.to_string(),
+        content: "body_1 original content".to_string(),
+        metadata: metadata("overwrite-topic", &["t"]),
+    };
+    store.store_item(&item_v1).expect("store_item v1");
+
+    assert_eq!(
+        store.archive_overwrite_count(),
+        0,
+        "counter must start at zero before any archive call"
+    );
+
+    // 1. Archive body_1 -> ARCHIVE[key] = body_1. First archive of a key:
+    //    must never count as an overwrite (no prior row existed).
+    store.archive_item(key).expect("archive body_1");
+    assert_eq!(
+        store.archive_overwrite_count(),
+        0,
+        "first archive of a key must not be counted as an overwrite"
+    );
+
+    // 2. Restore to live with different content (body_2) -> ITEMS[key] =
+    //    body_2, while ARCHIVE[key] still holds body_1 untouched.
+    let item_v2 = MemoryItem {
+        key: key.to_string(),
+        content: "body_2 restored and edited content".to_string(),
+        metadata: metadata("overwrite-topic", &["t"]),
+    };
+    store.store_item(&item_v2).expect("store_item v2 (restore)");
+
+    // 3. Archive again -> this REPLACES body_1 in ARCHIVE[key] with body_2.
+    //    This is the exact C77 sequence: archive -> restore -> archive.
+    store.archive_item(key).expect("archive body_2");
+
+    assert_eq!(
+        store.archive_overwrite_count(),
+        1,
+        "second archive of the same key must be counted as exactly one overwrite (C77)"
+    );
+
+    // Prove exactly what was lost: ARCHIVE now holds body_2, and body_1 is
+    // nowhere to be found (there is no accessor that could recover it).
+    let (archived_item, _archived_at) = store
+        .get_archived(key)
+        .expect("get_archived")
+        .expect("archived row must exist after the second archive");
+    assert_eq!(
+        archived_item.content, item_v2.content,
+        "ARCHIVE must hold the SECOND body (body_2) after the overwrite"
+    );
+    assert_ne!(
+        archived_item.content, item_v1.content,
+        "the FIRST archived body (body_1) is gone — this is the data loss C77 describes"
     );
 }

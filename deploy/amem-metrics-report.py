@@ -142,7 +142,14 @@ def main() -> int:
         elif abs(delta) < max(spread * 0.5, 1e-9):
             verdict = f"flat/noisy (n={len(s)})"
         elif abs(sl) > 1e-9:
-            verdict = ("RISING" if sl > 0 else "FALLING") + f" (n={len(s)})"
+            # Each row is ONE sample per night — there is no intra-night
+            # replication to separate real drift from night-to-night
+            # measurement noise (register C80: even re-measuring the SAME
+            # unchanged store gives sd=0.0013 on the gate rate alone). A
+            # RISING/FALLING label was published and had to be retracted
+            # because it read like a validated trend rather than what it
+            # actually is: a slope fit through unreplicated points.
+            verdict = ("RISING" if sl > 0 else "FALLING") + f" (n={len(s)}, unreplicated)"
         else:
             verdict = f"flat (n={len(s)})"
         if full or abs(delta) > 0 or sl:

@@ -131,6 +131,13 @@ pub struct ConsolidationReportDto {
     /// because they are condensations (R12).
     #[serde(default)]
     pub condensations_excluded: usize,
+    /// Register C77: number of THIS run's `archive_item` calls that replaced
+    /// a body already sitting in `ARCHIVE` for the same key (archive ->
+    /// restore -> archive). A raw per-run count, not a running sum or a
+    /// rate, and never folded into `memories_archived` — it represents a
+    /// would-be data loss the run caused, not work it performed.
+    #[serde(default)]
+    pub archive_overwrites: usize,
 }
 
 impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
@@ -175,6 +182,7 @@ impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
             write_failures: report.write_failures,
             eviction: report.eviction,
             condensations_excluded: report.condensations_excluded,
+            archive_overwrites: report.archive_overwrites,
         }
     }
 }

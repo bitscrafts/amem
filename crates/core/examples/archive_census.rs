@@ -64,6 +64,11 @@ fn main() {
     println!("archive_rows\t{}", census.rows);
     println!("archive_unreadable\t{}", census.unreadable);
     println!("live_and_archived\t{}", census.live_and_archived);
+    // NOT proof of a past overwrite (C77) — see ArchiveCensus::overwrite_suspects'
+    // doc comment. A matching timestamp is a suspect signature, consistent
+    // with archive-restore-archive having happened, but equally consistent
+    // with an innocent coincidence.
+    println!("overwrite_suspects\t{}", census.overwrite_suspects);
     match census.oldest_archived_at {
         Some(t) => println!("oldest_archived_at\t{}", t.to_rfc3339()),
         None => println!("oldest_archived_at\t(none)"),

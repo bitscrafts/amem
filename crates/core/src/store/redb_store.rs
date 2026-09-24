@@ -19,7 +19,10 @@ use chrono::{DateTime, Utc};
 
 use redb::{ReadableTable, ReadableTableMetadata};
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
+// `Arc`/`AtomicUsize`/`Ordering` back both the `#[cfg(test)]`-only call
+// counters below AND `archive_overwrite_count` (register C77), which is
+// production observability and must be compiled unconditionally — so this
+// import is no longer `#[cfg(test)]`-gated.
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -56,6 +59,19 @@ pub struct ArchiveCensus {
     /// C77's overwrite, so it is a **lower bound on exposure**, not proof that a
     /// body was lost: a key can legitimately be in both mid-restore.
     pub live_and_archived: usize,
+    /// Keys present in BOTH `ITEMS` and `ARCHIVE` where the archived
+    /// envelope's `item.metadata.timestamp` equals the live item's
+    /// `metadata.timestamp`.
+    ///
+    /// This is **not proof of a past overwrite**: the original archived body,
+    /// if it was ever overwritten, is already gone, and nothing recorded that
+    /// it happened. A matching timestamp is a *suspect* signature consistent
+    /// with "archived -> restored -> archived again" (C77) having occurred,
+    /// but it is equally consistent with an innocent explanation: the restore
+    /// rewrote byte-identical (or timestamp-identical) content and just
+    /// happened to reuse the same timestamp. Read this as "worth a closer
+    /// look", never as a count of confirmed data loss.
+    pub overwrite_suspects: usize,
     /// Earliest `archived_at` seen, or `None` when the table is empty.
     pub oldest_archived_at: Option<DateTime<Utc>>,
     /// Latest `archived_at` seen, or `None` when the table is empty.
@@ -127,6 +143,16 @@ pub struct RedbStore {
     /// failure is counted, rather than asserting a counter sits at zero.
     #[cfg(test)]
     fail_next_store_item_calls: Arc<AtomicUsize>,
+
+    /// Process-lifetime count of archive-overwrite events (register C77):
+    /// how many times [`archive_item`][Self::archive_item] found an existing
+    /// row already in `ARCHIVE` for the key it was about to write, and wrote
+    /// over it anyway (the write itself is unchanged — this only observes
+    /// it). Unlike the two call counters above, this is production
+    /// observability, not a test aid: the consolidation pipeline reads it via
+    /// [`archive_overwrite_count`][Self::archive_overwrite_count] every run,
+    /// so the accessor is NOT `#[cfg(test)]`-gated.
+    archive_overwrite_count: Arc<AtomicUsize>,
 }
 
 impl RedbStore {
@@ -171,6 +197,7 @@ impl RedbStore {
             get_item_call_count: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             fail_next_store_item_calls: Arc::new(AtomicUsize::new(0)),
+            archive_overwrite_count: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -399,6 +426,22 @@ impl RedbStore {
                 &mut shared_table,
                 &mut tag_table,
             )?;
+
+            // Register C77: a plain `insert` below silently replaces any
+            // envelope already sitting in ARCHIVE for this key (the
+            // archive -> restore -> archive sequence). This read-before-write
+            // does not change that behaviour — the insert still happens
+            // unconditionally, exactly as before — it only makes the event
+            // observable: a log line naming the key, and a process-lifetime
+            // counter a caller can read back.
+            if archive_table.get(key)?.is_some() {
+                tracing::warn!(
+                    key,
+                    "C77: archive_item is replacing an already-archived body for this key \
+                     (archive -> restore -> archive) — the prior archived body is being lost"
+                );
+                self.archive_overwrite_count.fetch_add(1, Ordering::Relaxed);
+            }
 
             // Insert into ARCHIVE with current timestamp.
             let envelope = ArchiveEnvelope {
@@ -720,6 +763,18 @@ impl RedbStore {
         self.list_all_keys_call_count.load(Ordering::Relaxed)
     }
 
+    /// Production observability (register C77): process-lifetime count of
+    /// archive-overwrite events — how many times `archive_item` found (and
+    /// wrote over) a body already sitting in `ARCHIVE` for the same key.
+    ///
+    /// Unlike `list_all_keys_call_count`/`get_item_call_count` above, this
+    /// accessor is NOT `#[cfg(test)]`-gated: the consolidation pipeline reads
+    /// it every run (see `ConsolidationReport::archive_overwrites`) so the
+    /// count is visible outside of tests.
+    pub fn archive_overwrite_count(&self) -> usize {
+        self.archive_overwrite_count.load(Ordering::Relaxed)
+    }
+
     /// Census of the `ARCHIVE` table. **Read-only.**
     ///
     /// Why this exists (register C77): `archive_item` writes `ARCHIVE[key]` with
@@ -747,6 +802,7 @@ impl RedbStore {
         let mut per_date: std::collections::BTreeMap<String, usize> =
             std::collections::BTreeMap::new();
         let mut unreadable: usize = 0;
+        let mut overwrite_suspects: usize = 0;
 
         for entry in archive_table.iter()? {
             let (key_guard, val_guard) = entry?;
@@ -755,22 +811,39 @@ impl RedbStore {
 
             // An envelope that will not deserialize is counted, not skipped:
             // silently ignoring it would understate the table.
-            match bincode::deserialize::<ArchiveEnvelope>(val_guard.value()) {
-                Ok(env) => {
-                    let day = env.archived_at.format("%Y-%m-%d").to_string();
-                    *per_date.entry(day).or_insert(0) += 1;
-                    if oldest.is_none_or(|o| env.archived_at < o) {
-                        oldest = Some(env.archived_at);
+            let env: Option<ArchiveEnvelope> =
+                match bincode::deserialize::<ArchiveEnvelope>(val_guard.value()) {
+                    Ok(env) => {
+                        let day = env.archived_at.format("%Y-%m-%d").to_string();
+                        *per_date.entry(day).or_insert(0) += 1;
+                        if oldest.is_none_or(|o| env.archived_at < o) {
+                            oldest = Some(env.archived_at);
+                        }
+                        if newest.is_none_or(|n| env.archived_at > n) {
+                            newest = Some(env.archived_at);
+                        }
+                        Some(env)
                     }
-                    if newest.is_none_or(|n| env.archived_at > n) {
-                        newest = Some(env.archived_at);
+                    Err(_) => {
+                        unreadable += 1;
+                        None
                     }
-                }
-                Err(_) => unreadable += 1,
-            }
+                };
 
-            if items_table.get(key.as_str())?.is_some() {
+            if let Some(live_guard) = items_table.get(key.as_str())? {
                 live_and_archived += 1;
+
+                // Register C77 (retroactive signal): a matching timestamp
+                // between the live item and the archived envelope's item is
+                // a SUSPECT signature, not proof — see the `overwrite_suspects`
+                // field doc for both readings. Only evaluated when the
+                // envelope itself deserialized.
+                if let Some(env) = &env
+                    && let Ok(live_item) = bincode::deserialize::<MemoryItem>(live_guard.value())
+                    && live_item.metadata.timestamp == env.item.metadata.timestamp
+                {
+                    overwrite_suspects += 1;
+                }
             }
         }
 
@@ -778,6 +851,7 @@ impl RedbStore {
             rows,
             unreadable,
             live_and_archived,
+            overwrite_suspects,
             oldest_archived_at: oldest,
             newest_archived_at: newest,
             per_date,
