@@ -99,5 +99,32 @@ trigger_consolidate/delete_item/by_tag reachable=True  <- routed handlers
 unreachable public function appears, unless it is listed in the baseline. That converts
 "find dead code by accident" into "a build that fails".
 
-See `docs/04-codebase-audit.md` §Enforcement for the baseline file and the exit codes.
+## Enforcement
+
+The gate is `deploy/audit-reachability.py`:
+
+```bash
+python3 deploy/audit-reachability.py                 # gate: exit 1 on a NEW orphan
+python3 deploy/audit-reachability.py --list          # print the classification
+python3 deploy/audit-reachability.py --update-baseline
+```
+
+Exit codes: **0** no new orphan, **1** regression, **2** self-test failed (the tool is
+broken — do not trust its output). Baseline: `deploy/reachability-baseline.json`
+(16 entries — the hand-verified truly-dead list).
+
+**The gate was proven able to fail.** Appending one orphan `pub fn` to `eval.rs` made it
+report `REGRESSION — 1 new unreachable public function(s)` and exit 1; restoring the file
+byte-exact returned it to exit 0. A gate that has not been shown to fail is not a gate.
+
+### Known limitation, recorded rather than hidden
+
+The analyzer does **not** model middleware wiring (`.layer(..., bearer_auth)`) or calls
+generated inside macros, so it over-reports by roughly eight names — `bearer_auth`,
+`render_conflict_prompt`, `synthesise`, `validate_detailed` and friends appear dead when
+a hand-read shows they are reached. That is precisely why the gate is **baseline-diff**
+rather than an exact claim: it catches *new* orphans reliably, which is its job, and the
+baseline is the human-verified list. Making the analyzer exact is a larger project than
+the defect it guards, and pretending otherwise would be the same overclaim this audit
+exists to prevent.
 
