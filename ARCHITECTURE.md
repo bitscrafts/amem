@@ -256,7 +256,8 @@ stateDiagram-v2
     note right of ArchiveLowImportance
         Never hard-deletes directly.
         Archive-before-hard-delete is
-        the only deletion path.
+        the INTENDED deletion path.
+        A second one exists — see §11.
     end note
 
     note right of RebuildIfNeeded
@@ -267,7 +268,16 @@ stateDiagram-v2
 ```
 
 Returns a `ConsolidationReport { duplicates_merged, conflicts_detected,
-memories_archived, memories_hard_deleted, quantizer_recalibrated }`.
+memories_archived, memories_hard_deleted, quantizer_recalibrated, ... }` — the
+full set of counters is large and deliberately so; every one exists because its
+absence once made a silent failure indistinguishable from a quiet night.
+
+**Step 4 (grace-period eviction) has never fired in production.** The MCP/REST
+default for `archive_grace_days` is **14 days** (`consolidate.rs:150`) while the
+cron sets **365**; the store was born 2026-08-xx, so nothing has crossed either
+threshold. `memories_hard_deleted` is `0` across every logged night. This matters
+because it means the eviction path is **unexercised in production**, and the
+archive it would consume holds 925 rows (measured 2026-09-24 — see §11).
 
 **Optimization (2026-07-11)**: loads corpus once (was 3–4 full rescans),
 precomputes all concepts and embeddings upfront (O(n) not O(n²)), uses batch
@@ -361,4 +371,158 @@ Notes:
 | `VectorBackend` | Only component with a plausible future "outgrow embedded, move to a service" story (Qdrant). Everything else (redb, tantivy, petgraph) has no remote-service equivalent worth abstracting for. |
 | `Embedder` | Tests must never require a network call or ONNX model download; `MockEmbedder` makes that free. Production wants real embeddings; feature-gating `FastEmbedEmbedder` keeps the mandatory dependency surface small. |
 | `agent-memory-server` / `agent-memory-mcp` **as crates** (not processes) | Two very different consumer shapes (human/curl vs LLM tool-calling) with different concerns (REST route additions vs MCP tool descriptions). Keeping them as separate *crates* means a REST change does not have to reason about MCP tool schemas. **Updated 2026-09-20:** that separation is now a *source* boundary only — the MCP router is mounted into the server's router and served by one process over one store (Phase 2). The earlier reading of this row justified two *processes*, which produced the two-store defect; see `docs/ops/RETIRED-two-process-topology.md`. |
-| Archive-before-hard-delete | Consolidation is inherently a lossy, heuristic process (similarity thresholds, decay curves). A grace period makes bad consolidation decisions recoverable instead of catastrophic. |
+| Archive-before-hard-delete | Consolidation is inherently a lossy, heuristic process (similarity thresholds, decay curves). A grace period makes bad consolidation decisions recoverable instead of catastrophic. **Caveat:** the grace period only helps if something can actually read the archive — see §11. |
+
+## 10. Observability — the metrics series
+
+> **ADDED 2026-09-24.** Full detail: [`docs/ops/OBSERVABILITY.md`](docs/ops/OBSERVABILITY.md).
+
+Every instrument before this was a **snapshot** or a **short rotating log**: the
+health watcher's baseline is overwritten nightly (sees yesterday, never a trend)
+and `consolidation.log` keeps `KEEP=4`. Nothing could answer *"how has this
+behaved over the last N days?"* — and that question is **unanswerable
+retroactively**, because the data must be kept as it is produced.
+
+```mermaid
+graph LR
+    subgraph "sources (already existed)"
+        G["no-loss-gate-summary.log"]
+        C["consolidation.log (JSON)"]
+        S["consolidation-summary.log (k=v)"]
+        H["consolidate-health-baseline.env"]
+    end
+    subgraph "series"
+        A["amem-metrics-append.sh<br/>one JSONL row per run"]
+        M[("metrics.jsonl<br/>append-only, never rotated")]
+        B["backfill-metrics.py<br/>recover what rotation discarded"]
+    end
+    R["amem-metrics-report.py<br/>first→last · slope/day · TREND vs NOISE"]
+    T["amem-metrics-append.timer<br/>08:05 UTC"]
+
+    G --> A
+    C --> A
+    S --> A
+    H --> A
+    A --> M
+    B --> M
+    M --> R
+    T -.->|runs| A
+```
+
+Design rules that matter more than the statistics — a metrics tool that lies is
+worse than none, because it converts missing knowledge into false confidence:
+
+| rule | why |
+|---|---|
+| **Absent is not zero** — an unreadable counter is JSON `null` | otherwise a broken reader looks like a quiet night (register C37) |
+| **Backfilled rows are labelled** (`backfill: true`, `source`) | reconstructed history is weaker evidence than observed history |
+| **A slope is a trend only when it beats the series spread** | otherwise the verdict is `flat/noisy`; the tool does not invent a direction |
+| **No extrapolation below 4 samples** | time-to-threshold prints its `n` and is labelled a prompt to look, never a forecast |
+| **Unparseable rows are surfaced** | silently skipping one would understate the series |
+
+The append never fails its caller: a metrics write that could break the nightly
+job would be worse than no metrics at all.
+
+### Scheduling is part of observability (register C49b)
+
+The jobs were scheduled by cron under a `CRON_TZ=UTC` line, and **this host's
+cron (`3.0pl1-197`, Debian/Vixie) does not implement `CRON_TZ`** — it ignored it
+silently, so every job ran one hour early in local time. `0 5` local = **04:00
+UTC = the exact edge of the deepseek free-tier peak** the schedule existed to
+avoid.
+
+They are now **systemd user timers**, for one reason: **checkability**.
+`systemd-analyze calendar` prints the next elapse in both local and UTC, so a
+schedule is verified *without waiting for it*. Shifting the hour fields to local
+equivalents would only relocate the bug to each DST switch.
+
+```
+deploy/systemd/user/amem-job@.service       one template, %i = script basename
+deploy/systemd/user/amem-*.timer            OnCalendar=*-*-* HH:MM:SS UTC
+```
+
+| job | UTC | job | UTC |
+|---|---|---|---|
+| consolidation | 05:00 | health watcher | 07:00 |
+| backup | 05:30 | metrics append | 08:05 |
+| no-loss gate | 05:45 | | |
+
+Installed to `~/.local/share/systemd/user/` (**not** `.config/systemd/user`) to
+match the precedence note in `amem.service`: the `~/.local` path sits below the
+quadlet generator, so these do not shadow the container's unit.
+
+## 11. The archive, and the second deletion path
+
+> **ADDED 2026-09-24.** Registers C75, C77, C78. Spec: `specs/08-condense-before-evict.md`.
+
+The archive is **larger and less reachable than its design implies**.
+
+**Measured 2026-09-24, read-only, on a copy of the live store:**
+
+```
+archive_rows        925      (cumulative; a night's delta is ~30–250)
+live_and_archived    56      keys present in BOTH ITEMS and ARCHIVE
+oldest_archived_at   2026-09-16
+newest_archived_at   2026-09-24
+days_with_archive     9
+```
+
+The census is produced by `crates/core/examples/archive_census.rs`
+(`RedbStore::archive_census()`). Before it existed these numbers were
+**unobtainable** — `ArchiveEnvelope` is private and nothing surfaced its
+timestamp — so any statement about the archive's size was an unmeasured claim.
+
+Three consequences, in order of severity:
+
+1. **`ARCHIVE` is not readable by retrieval.** `ArchiveEnvelope` keeps the whole
+   item, but `retrieve_semantic` resolves its fused keys through
+   `get_items_batch` over the **live** `ITEMS` table, so an archived item returns
+   `None` and is dropped. Archived knowledge is present and **unusable**: "the
+   archive is a safety net" is true of the bytes and false of every code path.
+2. **A second, silent deletion path exists** (register C77). `archive_item`
+   writes `ARCHIVE[key]` with **`insert`** (`redb_store.rs:373`), so a key that is
+   archived, restored live, and archived again **replaces** its first envelope.
+   No counter, no log line, no Step 4. The 56 `live_and_archived` keys are the
+   precondition for exactly this; the count is a **lower bound on exposure**, not
+   proof that a body was lost, because a key can legitimately be in both tables
+   mid-restore.
+3. **The fulltext index is never cleaned on removal** (register C75). Nothing
+   calls `FulltextIndex::remove_item` from a production path — `archive_item` and
+   `hard_delete_item` both omit it. Measured as **latent, not live**: stale
+   entries cannot produce a wrong answer (consequence 1's `get_items_batch` drops
+   them) and no crowding was observable across six diverse queries. It becomes
+   live only if something consumes fulltext keys *without* resolving them
+   against `ITEMS` — which is exactly what an eviction sweep would do.
+
+**The no-loss gate cannot certify any of this** (register C78). Its population is
+`ITEMS`; archived items are never probed. A sweep that destroyed every archived
+body would leave the gate's rate **unchanged**. Any before/after claim about
+eviction must use a population that **includes** the swept items.
+
+**Why nothing sweeps today.** `archive_grace_days` defaults to **14** in the
+library and MCP/REST, and the cron overrides it to **365**; the store is younger
+than either, so `memories_hard_deleted` is `0` on every logged night. The
+eviction path — the only hard delete in the system — is therefore
+**unexercised in production**, and the ordering trap it carries (a tantivy commit
+and a redb transaction cannot be made atomic, so a crash between them leaves
+either a dangling index entry or, worse, a live item with no index entry) has
+never been forced.
+
+## 12. Document index
+
+| document | read it for |
+|---|---|
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | this file — components and data flow |
+| [`PLAN.md`](PLAN.md) | staged implementation spec (the "what and why") |
+| [`CLAUDE.md`](CLAUDE.md) | agent instructions and hard constraints |
+| [`docs/ops/SINGLE-PROCESS-TOPOLOGY.md`](docs/ops/SINGLE-PROCESS-TOPOLOGY.md) | one process, one port, one store |
+| [`docs/ops/RETIRED-two-process-topology.md`](docs/ops/RETIRED-two-process-topology.md) | why the two-process design failed |
+| [`docs/ops/KNOWLEDGE-PRESERVATION.md`](docs/ops/KNOWLEDGE-PRESERVATION.md) | what must survive any change; the pre/post gate |
+| [`docs/ops/MEASUREMENT-HARNESS.md`](docs/ops/MEASUREMENT-HARNESS.md) | the no-loss probe and the importance-shuffle control |
+| [`docs/ops/OBSERVABILITY.md`](docs/ops/OBSERVABILITY.md) | the metrics series, the report, and the timer schedule |
+| [`docs/ops/MEMORY-SYNTHESIS.md`](docs/ops/MEMORY-SYNTHESIS.md) | items that generalise other items (spec-07) |
+| [`docs/ops/CONCEPT-GRAPH.md`](docs/ops/CONCEPT-GRAPH.md) | the concept graph, and why it earns no retrieval lane |
+| [`docs/ops/USING-AMEM.md`](docs/ops/USING-AMEM.md) | operating the service |
+| [`docs/ops/OLLAMA-CLOUD-COST-AND-LIMITS.md`](docs/ops/OLLAMA-CLOUD-COST-AND-LIMITS.md) | measured cost behaviour of the LLM enhancer |
+| [`specs/`](specs/) | numbered specs — requirements, TDD contracts, exit criteria |
+| `HANDOFF.md` | current session state and resume commands |

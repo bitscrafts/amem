@@ -14,6 +14,8 @@ link, don't duplicate.
 | avoid the **known traps** when deploying | [`ops/single-process-deploy-caveats.md`](ops/single-process-deploy-caveats.md) |
 | understand **what was retired and why** | [`ops/RETIRED-two-process-topology.md`](ops/RETIRED-two-process-topology.md) |
 | touch the **data** safely | [`ops/KNOWLEDGE-PRESERVATION.md`](ops/KNOWLEDGE-PRESERVATION.md) |
+| see **how it behaves over time** (trends, thresholds) | [`ops/OBSERVABILITY.md`](ops/OBSERVABILITY.md) |
+| know what the **archive** holds and where it can be lost | [`../ARCHITECTURE.md`](../ARCHITECTURE.md) §11 |
 
 Top-level, one level up: [`../README.md`](../README.md) (what this is, crates,
 config), [`../ARCHITECTURE.md`](../ARCHITECTURE.md) (topology, module graph,
@@ -32,6 +34,10 @@ write/read/consolidation flows, redb schema), [`../HANDOFF.md`](../HANDOFF.md)
 | [`ops/lnx-native-migration-caveats.md`](ops/lnx-native-migration-caveats.md) | Caveats **C1–C14** for container → native: glibc, unit search precedence, store layout |
 | [`ops/LNX-NATIVE-CUTOVER.md`](ops/LNX-NATIVE-CUTOVER.md) | The container→native cutover sequence (historical; superseded by `USING-AMEM.md` for day-to-day) |
 | [`ops/KNOWLEDGE-PRESERVATION.md`](ops/KNOWLEDGE-PRESERVATION.md) | The pre/post gate for any operation that touches stored knowledge |
+| [`ops/OBSERVABILITY.md`](ops/OBSERVABILITY.md) | The metrics series (append/backfill/report), its honesty rules, and the systemd-timer schedule that replaced a cron which silently ignored `CRON_TZ` |
+| [`ops/MEASUREMENT-HARNESS.md`](ops/MEASUREMENT-HARNESS.md) | The no-loss probe, the importance-shuffle control, and their honest limits |
+| [`ops/MEMORY-SYNTHESIS.md`](ops/MEMORY-SYNTHESIS.md) | Items that generalise other items: why a synthesis is an ordinary tagged item, the one permitted write path, and the division of labour between code and the model |
+| [`ops/CONCEPT-GRAPH.md`](ops/CONCEPT-GRAPH.md) | The concept graph and the measured verdict that it earns no retrieval lane |
 | [`ops/OLLAMA-CLOUD-COST-AND-LIMITS.md`](ops/OLLAMA-CLOUD-COST-AND-LIMITS.md) | **Cost vs quota vs per-model metering** — how to tell whether a model counts against the allowance (`limits.*.models`), why the `-cloud` suffix is not the criterion, and how `think` can silently return empty verdicts |
 
 ## 04-development/ — analysis and developer notes
