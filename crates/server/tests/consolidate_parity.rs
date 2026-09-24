@@ -50,6 +50,7 @@ fn mcp_and_rest_option_sets_match() {
             think: Some(false),
         }),
         disable_llm: Some(true),
+        evict_archived: Some(true),
     };
 
     // Enumerate the wire field set (what `tools/list` advertises to MCP
@@ -73,6 +74,7 @@ fn mcp_and_rest_option_sets_match() {
         "synthesise",
         "llm_config",
         "disable_llm",
+        "evict_archived",
     ];
     for field in expected {
         assert!(
@@ -110,6 +112,7 @@ fn mcp_and_rest_option_sets_match() {
     // agent-memory-server enables agent-memory-mcp/llm (R11), so the gated
     // fields always exist here.
     assert!(opts.disable_llm);
+    assert!(opts.evict_archived);
     let llm = opts.llm_config.expect("llm_config must be carried");
     assert_eq!(llm.base_url, "http://ollama.test:11434");
     assert_eq!(llm.model, "test-model");

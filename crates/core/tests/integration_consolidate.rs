@@ -140,8 +140,10 @@ async fn test_consolidate_hard_deletes_archived_items_past_grace_period() {
     );
 
     // Second pass with grace_days = 0 so the already-archived item is immediately eligible.
+    // spec-08: hard delete now happens only through condense-before-evict.
     let evict_opts = ConsolidateOptions {
         archive_grace_days: 0.0,
+        evict_archived: true,
         ..Default::default()
     };
     let second_report = memory.consolidate(evict_opts).await.unwrap();
@@ -784,6 +786,7 @@ async fn archive_grace_days_is_honoured() {
         .consolidate(ConsolidateOptions {
             disable_llm: true,
             archive_grace_days: 365.0,
+            evict_archived: true,
             ..Default::default()
         })
         .await
@@ -798,6 +801,7 @@ async fn archive_grace_days_is_honoured() {
         .consolidate(ConsolidateOptions {
             disable_llm: true,
             archive_grace_days: 0.0,
+            evict_archived: true,
             ..Default::default()
         })
         .await

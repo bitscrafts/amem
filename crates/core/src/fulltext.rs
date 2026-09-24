@@ -271,6 +271,65 @@ impl FulltextIndex {
         Ok(())
     }
 
+    /// spec-08 R7: `true` iff a **committed** document whose `key_field`
+    /// equals `key` exactly is visible to the current (manually-reloaded)
+    /// reader. An exact term query on `key_field`, never the lenient query
+    /// parser [`search`][Self::search] uses — this is an identity check, not
+    /// a relevance search.
+    pub fn contains_key(&self, key: &str) -> Result<bool> {
+        use tantivy::Term;
+        use tantivy::collector::Count;
+        use tantivy::query::TermQuery;
+        use tantivy::schema::IndexRecordOption;
+
+        let searcher = self.reader.searcher();
+        let term = Term::from_field_text(self.key_field, key);
+        let query = TermQuery::new(term, IndexRecordOption::Basic);
+        let count = searcher.search(&query, &Count)?;
+        Ok(count > 0)
+    }
+
+    /// spec-08 R7: remove `key`'s document **only if** `gate` (called WHILE
+    /// holding the writer lock) returns `Ok(true)`. Returns the gate's bool;
+    /// a gate `Err` is propagated and nothing is deleted.
+    ///
+    /// # Lock order: fulltext writer -> redb write txn — and why the reverse
+    /// can never occur
+    ///
+    /// The caller's `gate` closure is expected to run a conditional redb
+    /// delete (`RedbStore::hard_delete_archived_unless_live`) — i.e. this
+    /// call acquires the fulltext writer mutex FIRST, then opens a redb write
+    /// transaction INSIDE it. That is deadlock-free because the only other
+    /// path that touches both locks, `AgentMemory::store_insight`, does the
+    /// two in the OPPOSITE order but never nested: it commits its redb write
+    /// transaction to completion FIRST (`store.store_item_with_vector`),
+    /// and only THEN calls `fulltext.index_item`, which briefly takes this
+    /// same writer mutex. So at any instant at most one of the two
+    /// (redb write txn, fulltext writer lock) is held while waiting on the
+    /// other — a redb write transaction is never left open while blocked on
+    /// the fulltext lock, so there is no cycle for a deadlock to form.
+    ///
+    /// This ordering is also why the gate runs UNDER the lock rather than
+    /// before it: `store_insight` commits redb (making `key` live again)
+    /// and only afterwards contends for this same writer mutex to index it.
+    /// So while this call holds the writer lock, any concurrent
+    /// `store_insight(key, ..)` either already committed its redb write
+    /// before this call started (the gate's `ITEMS` check sees it live ->
+    /// refuses the delete) or is still waiting on this writer lock and can
+    /// only index `key` AFTER this call releases it (its `add_document` wins
+    /// over our `delete_term`, since both are buffered in commit order). No
+    /// interleaving can delete a live item's document.
+    pub fn remove_item_if<F: FnOnce() -> Result<bool>>(&self, key: &str, gate: F) -> Result<bool> {
+        use tantivy::Term;
+        let mut writer = self.writer.lock().unwrap();
+        let proceed = gate()?;
+        if proceed {
+            let term = Term::from_field_text(self.key_field, key);
+            writer.delete_term(term);
+        }
+        Ok(proceed)
+    }
+
     /// Token text for an item's IDENTITY terms — its key segments and its tags —
     /// stored in the `key_terms` field.
     ///

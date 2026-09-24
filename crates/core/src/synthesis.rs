@@ -177,6 +177,14 @@ pub fn select_clusters(corpus: &[MemoryItem], depth: u8) -> ClusterSelection {
         if item.metadata.tags.iter().any(|t| t == CONFLICT_HOLD_TAG) {
             continue;
         }
+        // spec-08 R12: a condensation is the terminal form of an evicted
+        // body — never a cluster member. Without this guard the lane would
+        // happily cluster condensations sharing a leftover concept, since
+        // `run_synthesis` reads the corpus directly (it does not go through
+        // `consolidate.rs`'s snapshot exclusion).
+        if crate::condense::is_condensation(item) {
+            continue;
+        }
         if synthesis_depth(item) != Some(prev_depth) {
             continue;
         }
@@ -858,5 +866,32 @@ mod tests {
 
         let unrelated = fact("f/b", "t", "beta");
         assert!(!is_citation_pair(&source, &unrelated));
+    }
+
+    // -- spec-08 R12: condensations never form clusters ---------------------
+
+    #[test]
+    fn condensations_never_form_synthesis_clusters() {
+        use crate::condense::{CONDENSED_FROM_TAG_PREFIX, CONDENSED_TYPE_TAG, condensed_key};
+
+        // 4 condensations in one topic sharing a bigram — enough members
+        // (MIN_CLUSTER_SIZE=3, within MAX_CLUSTER_SIZE=16) that WITHOUT the
+        // R12 guard this would form a cluster.
+        let corpus: Vec<MemoryItem> = (0..4)
+            .map(|i| {
+                let original_key = format!("f/{i}");
+                item(
+                    &condensed_key(&original_key),
+                    "t",
+                    "sharedbigram_token filler content here",
+                    &[
+                        CONDENSED_TYPE_TAG,
+                        &format!("{CONDENSED_FROM_TAG_PREFIX}{original_key}"),
+                    ],
+                )
+            })
+            .collect();
+        let sel = select_clusters(&corpus, 1);
+        assert!(sel.clusters.is_empty(), "clusters: {:?}", sel.clusters);
     }
 }

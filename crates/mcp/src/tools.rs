@@ -233,6 +233,12 @@ pub struct ConsolidateMemoryInput {
     /// advertised so the field cannot silently vanish if `llm` is disabled.
     #[serde(default)]
     pub synthesise: Option<bool>,
+    /// spec-08: run the condense-then-evict sweep after consolidation
+    /// (default `false`). The only switch that permits permanent deletion —
+    /// omitting this field can never hard-delete anything, regardless of
+    /// `archive_grace_days`.
+    #[serde(default)]
+    pub evict_archived: Option<bool>,
 }
 
 /// Wire-format input for a per-request LLM configuration override,
@@ -339,6 +345,7 @@ impl ConsolidateMemoryInput {
             llm_config: llm_config_override,
             #[cfg(feature = "llm")]
             disable_llm: self.disable_llm.unwrap_or(false),
+            evict_archived: self.evict_archived.unwrap_or(d.evict_archived),
         }
     }
 }

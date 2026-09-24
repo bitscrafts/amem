@@ -87,3 +87,20 @@ The rules:
   tantivy add, graph index) is bridged with `tokio::task::block_in_place`;
   background commits use `spawn_blocking`. `Drop` uses plain synchronous
   calls because it may run outside a runtime.
+
+## Condensations (spec-08)
+
+`crate::condense` defines a **condensation**: an ordinary `MemoryItem`, keyed
+`condensed/<original key>` and tagged `type:condensed` +
+`condensed-from:<original key>`, that stands in for an evicted archived body.
+It is written through `AgentMemory::store_insight` like any other item — the
+same G6 shape as spec-07's synthesis — so it is fully retrievable, never a
+new table or a new field on a bincode-stored type. `AgentMemory::run_eviction`
+is the **only** path in this crate that permanently deletes anything, and it
+only does so after a condensation has been written AND proven durable in
+**both** redb and the fulltext index (`crate::condense::condensation_proven`).
+Condensations are excluded from every consolidation input (lint, merge,
+conflict scan, re-scoring, type backfill, decay archival, and synthesis
+clustering) — see `crate::condense`'s module doc and `AgentMemory::
+run_eviction`'s doc comment for the full ordering and its failure-mode
+rationale.

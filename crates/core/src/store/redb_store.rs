@@ -64,6 +64,21 @@ pub struct ArchiveCensus {
     pub per_date: std::collections::BTreeMap<String, usize>,
 }
 
+/// spec-08 R6: outcome of
+/// [`RedbStore::hard_delete_archived_unless_live`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConditionalDelete {
+    /// The key was archived and not live; its `ARCHIVE` (+ `VECTORS` /
+    /// `PENDING_VECTORS`) rows were removed.
+    Deleted,
+    /// `key` is present in `ITEMS` — refused, nothing was written. This is
+    /// the corrected-#5 race guard: a body must never be deleted while its
+    /// original key is live again.
+    LiveKeyPresent,
+    /// `key` is not in `ARCHIVE` (already gone, or never archived).
+    NotArchived,
+}
+
 /// Thin wrapper around a single `redb::Database` handle, exposing the
 /// CRUD + archive-lifecycle operations every table in `store::schema`
 /// participates in.
@@ -627,6 +642,62 @@ impl RedbStore {
         }
         wtxn.commit()?;
         Ok(())
+    }
+
+    /// spec-08 R6: read one archived body, with its `archived_at` timestamp,
+    /// in one read transaction. `ArchiveEnvelope` stays private — this is the
+    /// only accessor to its `item` field (archive_census already exposed its
+    /// timestamp; this is the first accessor for the body itself).
+    pub fn get_archived(&self, key: &str) -> Result<Option<(MemoryItem, DateTime<Utc>)>> {
+        let rtxn = self.db.begin_read()?;
+        let table = rtxn.open_table(ARCHIVE)?;
+        match table.get(key)? {
+            Some(guard) => {
+                let envelope: ArchiveEnvelope = bincode::deserialize(guard.value())?;
+                Ok(Some((envelope.item, envelope.archived_at)))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// spec-08 R6: conditionally hard-delete an archived body, in **one**
+    /// write transaction that both checks liveness and (if safe) deletes.
+    ///
+    /// This is the whole point, not an optimisation: `redb` is single-writer,
+    /// so doing the `ITEMS` liveness check and the `ARCHIVE`/`VECTORS`/
+    /// `PENDING_VECTORS` removal inside the SAME transaction serialises this
+    /// call against `store_insight`'s write transaction — there is no window
+    /// in which `key` could become live between the check and the delete
+    /// (corrected #5). If `ITEMS` contains `key`, this returns
+    /// `LiveKeyPresent` and writes nothing at all.
+    ///
+    /// `hard_delete_item` (unconditional) is left as-is for any caller that
+    /// still names it directly, but after this spec has no production caller
+    /// — see `AgentMemory::run_eviction`, the only path permitted to
+    /// permanently delete.
+    pub fn hard_delete_archived_unless_live(&self, key: &str) -> Result<ConditionalDelete> {
+        let wtxn = self.db.begin_write()?;
+        let outcome;
+        {
+            let items_table = wtxn.open_table(ITEMS)?;
+            if items_table.get(key)?.is_some() {
+                outcome = ConditionalDelete::LiveKeyPresent;
+            } else {
+                let mut archive_table = wtxn.open_table(ARCHIVE)?;
+                if archive_table.get(key)?.is_none() {
+                    outcome = ConditionalDelete::NotArchived;
+                } else {
+                    archive_table.remove(key)?;
+                    let mut vectors_table = wtxn.open_table(VECTORS)?;
+                    vectors_table.remove(key)?;
+                    let mut pending_table = wtxn.open_table(PENDING_VECTORS)?;
+                    pending_table.remove(key)?;
+                    outcome = ConditionalDelete::Deleted;
+                }
+            }
+        }
+        wtxn.commit()?;
+        Ok(outcome)
     }
 
     pub fn list_archived_older_than(&self, cutoff: DateTime<Utc>) -> Result<Vec<String>> {

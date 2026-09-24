@@ -85,6 +85,21 @@ every table they touch. This means:
   Persistence Contract" above) so the embedded index can be rebuilt at
   startup. It never performs similarity math itself.
 
+## Conditional delete (spec-08)
+
+`RedbStore::hard_delete_archived_unless_live` is the conditional counterpart
+to the unconditional `hard_delete_item` above — and, after spec-08, the only
+one with a production caller (`AgentMemory::run_eviction`). It checks `ITEMS`
+for the key and, only if absent, removes the `ARCHIVE`/`VECTORS`/
+`PENDING_VECTORS` rows, **inside one write transaction**: because `redb` is
+single-writer, that single transaction serializes the check against any
+concurrent `store_item`/`store_item_with_vector` transaction, so there is no
+window in which the key could become live between the check and the delete.
+The caller (`FulltextIndex::remove_item_if`) runs this conditional delete
+*while holding the fulltext writer lock* — see that method's doc comment in
+`fulltext.rs` for the full lock-order argument (fulltext writer -> redb write
+txn) and why the reverse ordering can never occur.
+
 ## Staged Implementation
 
 | Stage | What is added |

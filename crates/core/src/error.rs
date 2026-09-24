@@ -172,4 +172,22 @@ pub enum Error {
         /// Every `SynthesisReport` counter as `name=value` pairs.
         detail: String,
     },
+
+    /// A [`crate::memory::AgentMemory::run_eviction`] pass attempted at
+    /// least one condensation and evicted zero bodies (spec-08 R11). Not
+    /// feature-gated: eviction's mechanism ([`crate::condense`]) is always
+    /// compiled.
+    ///
+    /// Mirrors the C22 / [`Error::SynthesisFailed`] rationale: a non-empty
+    /// attempt set that evicted nothing is a signal a human should see, not
+    /// a quiet zero — every archived body the run tried to condense is
+    /// still archived and un-evicted when this fires.
+    #[error("eviction attempted {attempted} candidate(s) and evicted none ({detail})")]
+    EvictionFailed {
+        /// Number of archived candidates a condensation write was actually
+        /// attempted for.
+        attempted: usize,
+        /// Every `EvictionReport` counter as `name=value` pairs.
+        detail: String,
+    },
 }

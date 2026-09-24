@@ -925,6 +925,234 @@ impl AgentMemory {
         tokio::task::block_in_place(|| self.store.archive_census())
     }
 
+    /// spec-08 R8: read-only fetch of one archived body (without its
+    /// `archived_at` timestamp — see [`crate::store::RedbStore::get_archived`]
+    /// for the full envelope). Lets an operator read any body eviction has
+    /// not yet reached, since spec-08 deliberately does not build a
+    /// retrieval mode over `ARCHIVE` (see the spec's "Reach the archive —
+    /// not built" note).
+    pub async fn get_archived(&self, key: &str) -> Result<Option<MemoryItem>> {
+        let key = key.to_string();
+        tokio::task::block_in_place(|| Ok(self.store.get_archived(&key)?.map(|(item, _)| item)))
+    }
+
+    /// spec-08 R8: condense-then-evict. The **only** path in this crate that
+    /// permanently (hard-)deletes anything — see `crate::condense`'s module
+    /// doc and the spec's "the failure direction" note for why every
+    /// ordering choice below is load-bearing, not incidental.
+    ///
+    /// Phases, exactly, each phase completing (and — where noted — flushing)
+    /// before the next begins:
+    ///
+    /// 1. List archived keys older than `grace_days`, sorted ascending;
+    ///    the first [`crate::condense::MAX_EVICTIONS_PER_RUN`] proceed, the
+    ///    rest are `deferred`.
+    /// 2. Per candidate: classify ([`crate::condense::classify_candidate`]);
+    ///    a `Skip*` outcome only increments its counter. A `Condense` outcome
+    ///    writes [`crate::condense::build_condensation`]'s output through
+    ///    [`Self::store_insight`] — **never** `RedbStore::store_item` (G6: the
+    ///    raw path is unreachable from `retrieve_semantic`).
+    /// 3. [`Self::flush`] once — commits every condensation's BM25 doc.
+    /// 4. Per written condensation: [`crate::condense::condensation_proven`]
+    ///    against the freshly re-read redb row and
+    ///    [`crate::fulltext::FulltextIndex::contains_key`]. Unproven ->
+    ///    `unproven`, and the body stays archived.
+    /// 5. Per proven candidate: [`crate::fulltext::FulltextIndex::remove_item_if`]
+    ///    with a gate that runs
+    ///    [`crate::store::RedbStore::hard_delete_archived_unless_live`] —
+    ///    the conditional redb delete happens INSIDE the fulltext writer
+    ///    lock, so the body is never removed from `ARCHIVE` while a
+    ///    concurrent write could be racing to make its key live again
+    ///    (corrected #5).
+    /// 6. [`Self::flush`] once more — commits the ghost-doc deletions.
+    /// 7. [`crate::error::Error::EvictionFailed`] iff `attempted > 0 &&
+    ///    evicted == 0` (same C22/spec-07-R11 shape: a non-empty attempt that
+    ///    evicted nothing is a signal, not a quiet zero).
+    pub async fn run_eviction(&self, grace_days: f64) -> Result<crate::condense::EvictionReport> {
+        use crate::condense::{
+            CandidateAction, EvictionReport, MAX_EVICTIONS_PER_RUN, build_condensation,
+            classify_candidate, condensation_proven, condensed_key,
+        };
+        use crate::store::ConditionalDelete;
+
+        let mut report = EvictionReport::default();
+
+        // Phase 1.
+        let cutoff = Utc::now() - chrono::Duration::seconds((grace_days * 86400.0) as i64);
+        let mut candidates =
+            tokio::task::block_in_place(|| self.store.list_archived_older_than(cutoff))?;
+        candidates.sort();
+        report.candidates = candidates.len();
+        let take_n = candidates.len().min(MAX_EVICTIONS_PER_RUN);
+        report.deferred = candidates.len() - take_n;
+        candidates.truncate(take_n);
+
+        // Phase 2: classify + condense. `attempted_keys` pairs the original
+        // archived key with the condensation MemoryItem just written, so
+        // phase 4 can re-read and prove it without recomputing anything.
+        let mut attempted_keys: Vec<(String, MemoryItem)> = Vec::new();
+        for key in &candidates {
+            let archived_opt = tokio::task::block_in_place(|| self.store.get_archived(key))?;
+            let Some((archived, _archived_at)) = archived_opt else {
+                report.vanished += 1;
+                continue;
+            };
+            let live_same_key = tokio::task::block_in_place(|| self.store.get_item(key))?.is_some();
+            let ck = condensed_key(key);
+            let live_condensation = tokio::task::block_in_place(|| self.store.get_item(&ck))?;
+            let condensation_archived =
+                tokio::task::block_in_place(|| self.store.get_archived(&ck))?.is_some();
+
+            let action = classify_candidate(
+                &archived,
+                live_same_key,
+                live_condensation.as_ref(),
+                condensation_archived,
+            );
+
+            match action {
+                CandidateAction::SkipArchivedCondensation => {
+                    report.skipped_archived_condensation += 1;
+                }
+                CandidateAction::SkipLiveKey => {
+                    report.skipped_live_key += 1;
+                }
+                CandidateAction::SkipCondensationArchived => {
+                    report.skipped_condensation_archived += 1;
+                }
+                CandidateAction::SkipKeySquatted => {
+                    report.skipped_key_squatted += 1;
+                }
+                CandidateAction::Condense => {
+                    report.attempted += 1;
+                    let already_live = live_condensation.is_some();
+                    let c = build_condensation(&archived);
+                    match self
+                        .store_insight(&c.key, &c.content, c.metadata.clone())
+                        .await
+                    {
+                        Ok(()) => {
+                            if already_live {
+                                report.condensations_rewritten += 1;
+                            } else {
+                                report.condensations_written += 1;
+                            }
+                            attempted_keys.push((key.clone(), c));
+                        }
+                        Err(e) => {
+                            report.condense_failures += 1;
+                            tracing::warn!(
+                                key = %key, reason = %e,
+                                "eviction: condensation write failed; body stays archived"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Phase 3.
+        self.flush().await?;
+
+        // Phase 4: proof.
+        let mut proven_keys: Vec<String> = Vec::new();
+        for (original_key, c) in &attempted_keys {
+            let stored = tokio::task::block_in_place(|| self.store.get_item(&c.key))?;
+            let has_doc = self.fulltext.contains_key(&c.key)?;
+            if condensation_proven(c, stored.as_ref(), has_doc) {
+                proven_keys.push(original_key.clone());
+            } else {
+                report.unproven += 1;
+                tracing::warn!(
+                    key = %original_key,
+                    "eviction: condensation unproven; body stays archived, condensation stays live"
+                );
+            }
+        }
+
+        // Phase 5: guarded evict. `outcome_cell` is the side channel the gate
+        // uses to report WHICH `ConditionalDelete` outcome it hit — the gate
+        // itself, per `remove_item_if`'s contract, only returns a bool.
+        for key in &proven_keys {
+            let outcome_cell: std::cell::Cell<Option<ConditionalDelete>> =
+                std::cell::Cell::new(None);
+            let store = self.store.clone();
+            let key_owned = key.clone();
+            let gate_result = tokio::task::block_in_place(|| {
+                self.fulltext.remove_item_if(key, || {
+                    let outcome = store.hard_delete_archived_unless_live(&key_owned)?;
+                    let deleted = matches!(outcome, ConditionalDelete::Deleted);
+                    outcome_cell.set(Some(outcome));
+                    Ok(deleted)
+                })
+            });
+            match gate_result {
+                Ok(_) => match outcome_cell.take() {
+                    Some(ConditionalDelete::Deleted) => {
+                        report.evicted += 1;
+                        report.evicted_keys.push(key.clone());
+                    }
+                    Some(ConditionalDelete::LiveKeyPresent) => {
+                        report.evict_live_raced += 1;
+                    }
+                    Some(ConditionalDelete::NotArchived) => {
+                        report.evict_not_archived += 1;
+                    }
+                    None => {
+                        // The gate always sets this on `Ok`; unreachable in
+                        // practice, but never silently drop an outcome.
+                        report.evict_failures += 1;
+                        tracing::warn!(
+                            key = %key,
+                            "eviction: guarded delete returned Ok with no recorded outcome"
+                        );
+                    }
+                },
+                Err(e) => {
+                    report.evict_failures += 1;
+                    tracing::warn!(key = %key, reason = %e, "eviction: guarded delete failed");
+                }
+            }
+        }
+
+        // Phase 6.
+        self.flush().await?;
+
+        // Phase 7 (R11).
+        if report.attempted > 0 && report.evicted == 0 {
+            let detail = format!(
+                "candidates={} deferred={} vanished={} skipped_archived_condensation={} \
+                 skipped_live_key={} skipped_condensation_archived={} skipped_key_squatted={} \
+                 attempted={} condensations_written={} condensations_rewritten={} \
+                 condense_failures={} unproven={} evicted={} evict_live_raced={} \
+                 evict_not_archived={} evict_failures={}",
+                report.candidates,
+                report.deferred,
+                report.vanished,
+                report.skipped_archived_condensation,
+                report.skipped_live_key,
+                report.skipped_condensation_archived,
+                report.skipped_key_squatted,
+                report.attempted,
+                report.condensations_written,
+                report.condensations_rewritten,
+                report.condense_failures,
+                report.unproven,
+                report.evicted,
+                report.evict_live_raced,
+                report.evict_not_archived,
+                report.evict_failures,
+            );
+            tracing::warn!(report = ?report, "eviction attempted candidates and evicted none");
+            return Err(crate::error::Error::EvictionFailed {
+                attempted: report.attempted,
+                detail,
+            });
+        }
+
+        Ok(report)
+    }
+
     /// Run one consolidation pass — see `crate::consolidate::consolidate`
     /// for the full algorithm. This method is the integration point
     /// between that free function (generic over `&dyn VectorBackend`) and
@@ -1313,6 +1541,30 @@ impl AgentMemory {
                         key = %key, reason = %e,
                         "consolidation: tag re-index failed"
                     );
+                }
+            }
+        }
+
+        // spec-08 R10: the only path that permanently deletes. Runs after
+        // the C68/C71 re-index passes above (so eviction's liveness checks
+        // see post-merge state) and before synthesis (R12 excludes
+        // condensations from synthesis clusters regardless of ordering, but
+        // running eviction first means a freshly-written condensation is
+        // never itself a synthesis candidate this same pass). Off by
+        // default (`opts.evict_archived == false`): `eviction` stays
+        // `EvictionReport::default()` and `memories_hard_deleted` stays 0.
+        if opts.evict_archived {
+            match self.run_eviction(opts.archive_grace_days).await {
+                Ok(eviction) => {
+                    report.memories_hard_deleted = eviction.evicted;
+                    report.eviction = eviction;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        report = ?report, error = %e,
+                        "consolidation: eviction pass failed (Steps 1-5 already committed)"
+                    );
+                    return Err(e);
                 }
             }
         }

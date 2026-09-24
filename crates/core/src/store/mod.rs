@@ -6,4 +6,4 @@
 pub mod redb_store;
 pub mod schema;
 
-pub use redb_store::{ArchiveCensus, RedbStore};
+pub use redb_store::{ArchiveCensus, ConditionalDelete, RedbStore};

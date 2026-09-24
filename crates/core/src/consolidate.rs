@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{Duration, Utc};
+use chrono::Utc;
 
 use crate::conflict::ConflictDetector;
 use crate::error::Result;
@@ -72,8 +72,9 @@ pub struct ConsolidateOptions {
     pub decay_floor: f64,
 
     /// Number of days an item remains in `ARCHIVE` (soft-deleted) before
-    /// becoming eligible for hard deletion via
-    /// `RedbStore::hard_delete_item`. Default `14.0`.
+    /// becoming eligible for hard deletion via `AgentMemory::run_eviction`.
+    /// Default `14.0`. Consulted only when `evict_archived` is `true` — see
+    /// that field's doc comment.
     pub archive_grace_days: f64,
 
     /// Cosine-similarity threshold above which two items are considered
@@ -140,6 +141,15 @@ pub struct ConsolidateOptions {
     /// incurring LLM call latency.  Default `false`.
     #[cfg(feature = "llm")]
     pub disable_llm: bool,
+
+    /// spec-08: the only switch that permits permanent deletion. When
+    /// `true`, `AgentMemory::consolidate` calls `AgentMemory::run_eviction`
+    /// (condense each archived body past `archive_grace_days`, prove the
+    /// condensation durable in both redb and the fulltext index, only then
+    /// hard-delete). Default `false` — no caller that omits this field (or
+    /// this whole struct) can ever trigger a hard delete, regardless of how
+    /// short `archive_grace_days` is.
+    pub evict_archived: bool,
 }
 
 impl Default for ConsolidateOptions {
@@ -159,6 +169,7 @@ impl Default for ConsolidateOptions {
             llm_config: None,
             #[cfg(feature = "llm")]
             disable_llm: false,
+            evict_archived: false,
         }
     }
 }
@@ -376,6 +387,20 @@ pub struct ConsolidationReport {
     /// swallowed — each failure also logs a `tracing::warn!`.
     #[serde(default)]
     pub stale_tag_reindex_failed: usize,
+
+    // ------------------------------------------------------------------
+    // spec-08: condense-before-evict.
+    // ------------------------------------------------------------------
+    /// Full counters from the eviction pass (`AgentMemory::run_eviction`),
+    /// zero-valued when `ConsolidateOptions::evict_archived` is `false`
+    /// (N3) — the only switch that permits permanent deletion.
+    #[serde(default)]
+    pub eviction: crate::condense::EvictionReport,
+    /// Live items excluded from this run's corpus snapshot because they are
+    /// condensations (`crate::condense::is_condensation`) — never linted,
+    /// merged, conflict-scanned, re-scored, typed, or decay-archived (R12).
+    #[serde(default)]
+    pub condensations_excluded: usize,
 }
 
 /// Determine the more permissive of two [`MemoryScope`] values.
@@ -1207,6 +1232,16 @@ pub async fn consolidate(
             if item.metadata.topic == HOLD_TOPIC {
                 continue;
             }
+            // spec-08 R12: a condensation is the terminal form of an evicted
+            // body — never a consolidation input. Excluded at this same
+            // choke point as HOLD_TOPIC so every downstream lane (lint,
+            // merge lanes, conflict scan, re-scoring, type backfill, decay
+            // archival) sees it skipped, not just the ones this spec
+            // happened to touch directly.
+            if crate::condense::is_condensation(item) {
+                report.condensations_excluded += 1;
+                continue;
+            }
             corpus.insert(key.clone(), item.clone());
         }
     }
@@ -1861,16 +1896,16 @@ pub async fn consolidate(
     }
 
     // -------------------------------------------------------------------------
-    // Step 4: Grace-period eviction — hard-delete archived items past cutoff.
+    // Step 4: Grace-period eviction.
+    //
+    // spec-08 R10: this free function no longer sweeps. It has no embedder,
+    // so it cannot build or write a condensation (`store_insight` requires
+    // one) — hard deletion is only reachable through
+    // `AgentMemory::run_eviction`, which condenses each body, proves the
+    // condensation durable in both redb and the fulltext index, and only
+    // then deletes. `AgentMemory::consolidate` calls it right after this
+    // function returns, only when `opts.evict_archived` is set.
     // -------------------------------------------------------------------------
-    {
-        let cutoff = Utc::now() - Duration::seconds((opts.archive_grace_days * 86400.0) as i64);
-        let expired_keys = tokio::task::block_in_place(|| store.list_archived_older_than(cutoff))?;
-        for key in &expired_keys {
-            tokio::task::block_in_place(|| store.hard_delete_item(key))?;
-            report.memories_hard_deleted += 1;
-        }
-    }
 
     // Step 5: Tombstone-triggered index rebuild.
     // If soft-deleted entries exceed 20% of live set, rebuild the index.

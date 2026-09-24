@@ -173,6 +173,23 @@ async fn consolidate_tool_accepts_synthesise() {
     );
 }
 
+/// spec-08 R10: `consolidate_memory` accepts `evict_archived: true` and the
+/// option reaches `ConsolidateOptions` as `true` — same option-parity
+/// contract as `synthesise` above, extended to the field that is the only
+/// switch permitting permanent deletion.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consolidate_tool_accepts_evict_archived() {
+    let opts = captured_options(ConsolidateMemoryInput {
+        evict_archived: Some(true),
+        ..Default::default()
+    })
+    .await;
+    assert!(
+        opts.evict_archived,
+        "evict_archived must reach ConsolidateOptions as true (spec-08 R10), got: {opts:?}"
+    );
+}
+
 /// R11 (defaults): omitted options fall back to `ConsolidateOptions`
 /// defaults — existing behaviour is unchanged by the parity work.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

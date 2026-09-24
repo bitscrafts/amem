@@ -59,6 +59,7 @@
 //! See this crate's `../CLAUDE.md` for the full statement of this
 //! constraint.
 
+pub mod condense;
 pub mod config;
 pub mod conflict;
 pub mod consolidate;
