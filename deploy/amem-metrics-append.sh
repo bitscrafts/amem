@@ -97,6 +97,29 @@ if txt:
         except json.JSONDecodeError:
             row["cons_parse_error"] = True
 
+# --- consolidation-summary.log: the compact per-night line ----------------
+# This is a SEPARATE, smaller file the cron writes as `k=v` pairs. It exists
+# alongside consolidation.log (which holds the full JSON) and it is the one a
+# human reads. Missed on the first pass of this script; both are read so the
+# series does not depend on which one survives rotation.
+txt = rd("consolidation-summary.log")
+if txt:
+    last = [l for l in txt.splitlines() if l.strip()]
+    if last:
+        l = last[-1]
+        row["summary_ts"] = l.split()[0]
+        for key, pat in (("sum_archived", r"archived=(\d+)"),
+                         ("sum_hard_deleted", r"hard_deleted=(\d+)"),
+                         ("sum_merged", r"merged=(\d+)"),
+                         ("sum_sem_merged", r"sem_merged=(\d+)"),
+                         ("sum_rescored", r"rescored=(\d+)"),
+                         ("sum_typed", r"typed=(\d+)"),
+                         ("sum_validated", r"validated=(\d+)"),
+                         ("sum_false_pos", r"false_pos=(\d+)"),
+                         ("sum_lint_issues", r"lint_issues=(\d+)")):
+            m = re.search(pat, l)
+            row[key] = int(m.group(1)) if m else None
+
 # --- health watcher: the baseline env ------------------------------------
 txt = rd("consolidate-health-baseline.env")
 if txt:

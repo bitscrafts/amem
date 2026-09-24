@@ -96,20 +96,68 @@ def consolidation_rows(state: str) -> list[dict]:
     return rows
 
 
+def summary_rows(state: str) -> list[dict]:
+    """consolidation-summary.log[.N.gz]: the compact per-night `k=v` line."""
+    rows = []
+    names = ["consolidation-summary.log"] + [f"consolidation-summary.log.{i}.gz" for i in range(1, 10)]
+    for name in names:
+        path = os.path.join(state, name)
+        if not os.path.exists(path):
+            continue
+        try:
+            if name.endswith(".gz"):
+                with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:
+                    txt = fh.read()
+            else:
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    txt = fh.read()
+        except OSError:
+            continue
+        for ln in [l for l in txt.splitlines() if l.strip()]:
+            r = {"backfill": True, "source": name}
+            if ln[:1].isdigit() and "T" in ln.split()[0]:
+                r["ts"] = ln.split()[0]
+            for key, pat in (("sum_archived", r"archived=(\d+)"),
+                             ("sum_hard_deleted", r"hard_deleted=(\d+)"),
+                             ("sum_merged", r"merged=(\d+)"),
+                             ("sum_sem_merged", r"sem_merged=(\d+)"),
+                             ("sum_validated", r"validated=(\d+)"),
+                             ("sum_false_pos", r"false_pos=(\d+)"),
+                             ("sum_lint_issues", r"lint_issues=(\d+)")):
+                m = re.search(pat, ln)
+                if m:
+                    r[key] = int(m.group(1))
+            if len(r) > 2:
+                rows.append(r)
+    return rows
+
+
 def main() -> int:
     state, out = sys.argv[1], sys.argv[2]
-    rows = gate_rows(state) + consolidation_rows(state)
+    rows = gate_rows(state) + summary_rows(state) + consolidation_rows(state)
     if not rows:
         print("nothing to backfill — no readable history in " + state, file=sys.stderr)
         return 1
+    # dedupe: the same night can appear in both consolidation.log and
+    # consolidation-summary.log. Prefer the summary row (it has better counters)
+    # and keep the full-JSON row only when no summary exists for that timestamp.
+    seen: dict[str, dict] = {}
+    for r in rows:
+        key = (r.get("ts") or "")[:16]
+        if key in seen and r.get("source", "").startswith("consolidation.log"):
+            if "sum_" in "".join(seen[key].keys()):
+                continue
+        seen[key] = {**seen.get(key, {}), **r}
+    rows = list(seen.values())
     rows.sort(key=lambda r: r.get("ts") or "")
     with open(out, "w", encoding="utf-8") as fh:
         for r in rows:
             fh.write(json.dumps(r, sort_keys=True) + "\n")
     gates = sum(1 for r in rows if "gate_rate" in r)
-    cons = sum(1 for r in rows if r.get("source", "").startswith("consolidation"))
+    summs = sum(1 for r in rows if any(k.startswith("sum_") for k in r))
+    cons = sum(1 for r in rows if r.get("source", "").startswith("consolidation.log"))
     print(f"backfilled {len(rows)} rows into {out}")
-    print(f"  gate rows: {gates}   consolidation rows: {cons}")
+    print(f"  gate rows: {gates}   summary rows: {summs}   full-JSON rows: {cons}")
     if rows:
         print(f"  oldest ts: {rows[0].get('ts')}")
         print(f"  newest ts: {rows[-1].get('ts')}")
