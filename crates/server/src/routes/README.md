@@ -213,13 +213,21 @@ Response: `ConsolidationReport` as JSON:
   "quantizer_recalibrated":    false,
   "plans_merged":              0,
   "plans_archived":            1,
-  "plans_tagged":              0
+  "plans_tagged":              0,
+  "eviction":                  {"candidates": 0, "evicted": 0, "...": "..."},
+  "condensations_excluded":    0
 }
 ```
 
 New fields (`plans_*`) count the results of automatically applying
 `auto_resolvable: true` conflict plans. `plans_archived` includes items
 archived by both archive/deprecate actions and by merge (absorbed key).
+
+`eviction` (spec-08 Part B) mirrors `agent_memory_core::condense::EvictionReport`
+field-for-field — all-zero unless the request set `evict_archived: true` (the
+default is `false`; no caller that omits it can trigger a hard delete).
+`condensations_excluded` counts items skipped in the snapshot/synthesis passes
+because they are condensations (R12) — zero in any store with no condensations.
 
 ## Error handling (`error.rs`)
 

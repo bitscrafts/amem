@@ -21,15 +21,9 @@ use agent_memory_server::routes::consolidate::ConsolidationReportDto;
 /// Keep this list empty unless there is a documented reason. Every entry is a
 /// counter a REST consumer cannot see.
 ///
-/// spec-08 Part A landed `eviction` and `condensations_excluded` on
-/// `ConsolidationReport`, but the spec's own "Split" explicitly defers the
-/// REST DTO surface to Part B (R13) — Part A is "no deploy, no evidence"
-/// mechanism/protection/wiring only. Both fields are `#[serde(default)]` on
-/// the core struct and `evict_archived` stays off by default, so nothing is
-/// silently lost today: a REST consumer just cannot see them yet. Remove
-/// these two entries when R13 lands `ConsolidationReportDto`'s `eviction` /
-/// `condensations_excluded` fields.
-const INTENTIONALLY_DROPPED: &[&str] = &["eviction", "condensations_excluded"];
+/// spec-08 Part B (R13) landed `eviction` and `condensations_excluded` on
+/// `ConsolidationReportDto`, so this list is empty again.
+const INTENTIONALLY_DROPPED: &[&str] = &[];
 
 fn keys_of(v: &serde_json::Value) -> Vec<String> {
     let mut k: Vec<String> = v

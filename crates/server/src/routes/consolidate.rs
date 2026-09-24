@@ -122,6 +122,15 @@ pub struct ConsolidationReportDto {
     /// Register C67: consolidation writes that were attempted and LOST.
     /// Non-zero means the run did not do everything it reported attempting.
     pub write_failures: usize,
+    /// spec-08 Part B (R13): full counters from the eviction pass
+    /// (`AgentMemory::run_eviction`), all-zero unless `evict_archived` was
+    /// requested (default `false` — the sweep stays off in production).
+    #[serde(default)]
+    pub eviction: agent_memory_core::condense::EvictionReport,
+    /// spec-08 Part B (R13): items skipped in the snapshot/synthesis passes
+    /// because they are condensations (R12).
+    #[serde(default)]
+    pub condensations_excluded: usize,
 }
 
 impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
@@ -164,6 +173,8 @@ impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
             stale_tag_reindexed: report.stale_tag_reindexed,
             stale_tag_reindex_failed: report.stale_tag_reindex_failed,
             write_failures: report.write_failures,
+            eviction: report.eviction,
+            condensations_excluded: report.condensations_excluded,
         }
     }
 }

@@ -188,6 +188,21 @@ fields += [
     ("synth_deferred", synth.get("clusters_deferred")),
     ("synth_existing", synth.get("skipped_existing")),
 ]
+
+# spec-08 Part B (R14): raw eviction counters — no sums (G13). All-zero
+# unless AMEM_CONSOLIDATE_OPTS explicitly enables the sweep, which this
+# script's default OPTS never does (the sweep stays off, G9).
+eviction = report.get("eviction") or {}
+fields += [
+    ("evict_candidates", eviction.get("candidates")),
+    ("evicted", eviction.get("evicted")),
+    ("evict_attempted", eviction.get("attempted")),
+    ("evict_unproven", eviction.get("unproven")),
+    ("evict_condense_failures", eviction.get("condense_failures")),
+    ("evict_skipped_live_key", eviction.get("skipped_live_key")),
+    ("evict_deferred", eviction.get("deferred")),
+    ("condensations_excluded", report.get("condensations_excluded")),
+]
 line = " ".join("%s=%s" % (k, v) for k, v in fields if v is not None)
 ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 with open(out, "a", encoding="utf-8") as fh:

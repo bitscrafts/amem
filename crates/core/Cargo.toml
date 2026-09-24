@@ -76,3 +76,10 @@ harness = false
 # built when `--features fastembed-onnx` is passed explicitly.
 name = "no_loss_gate"
 required-features = ["fastembed-onnx"]
+
+[[example]]
+# spec-08 Part B (R15): the E0-E3 eviction evidence instrument. Same reason
+# as `no_loss_gate` above — needs the real embedder for query vectors to land
+# in the same space as the persisted item vectors.
+name = "evict_probe"
+required-features = ["fastembed-onnx"]
