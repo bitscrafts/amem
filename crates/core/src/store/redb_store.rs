@@ -43,6 +43,27 @@ struct ArchiveEnvelope {
     archived_at: DateTime<Utc>,
 }
 
+/// Read-only census of the `ARCHIVE` table (register C77). See
+/// [`RedbStore::archive_census`] for why the numbers are reported as they are.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ArchiveCensus {
+    /// Total rows in `ARCHIVE`.
+    pub rows: usize,
+    /// Rows whose envelope did not deserialize. Counted, never skipped — an
+    /// unreadable envelope would otherwise silently understate the table.
+    pub unreadable: usize,
+    /// Keys present in BOTH `ITEMS` and `ARCHIVE`. This is the precondition for
+    /// C77's overwrite, so it is a **lower bound on exposure**, not proof that a
+    /// body was lost: a key can legitimately be in both mid-restore.
+    pub live_and_archived: usize,
+    /// Earliest `archived_at` seen, or `None` when the table is empty.
+    pub oldest_archived_at: Option<DateTime<Utc>>,
+    /// Latest `archived_at` seen, or `None` when the table is empty.
+    pub newest_archived_at: Option<DateTime<Utc>>,
+    /// Archived rows per UTC calendar day (`YYYY-MM-DD` -> count), ascending.
+    pub per_date: std::collections::BTreeMap<String, usize>,
+}
+
 /// Thin wrapper around a single `redb::Database` handle, exposing the
 /// CRUD + archive-lifecycle operations every table in `store::schema`
 /// participates in.
@@ -626,6 +647,70 @@ impl RedbStore {
     #[cfg(test)]
     pub fn list_all_keys_call_count(&self) -> usize {
         self.list_all_keys_call_count.load(Ordering::Relaxed)
+    }
+
+    /// Census of the `ARCHIVE` table. **Read-only.**
+    ///
+    /// Why this exists (register C77): `archive_item` writes `ARCHIVE[key]` with
+    /// `insert`, so a key that is archived, restored live, and archived again
+    /// **replaces** its first envelope — the earlier archived body is gone with
+    /// no counter, no log line, and no `Step 4`. Whether that has ever happened
+    /// was **unmeasurable** before this method: `ArchiveEnvelope` is private and
+    /// there was no accessor for its timestamp, so nothing could report how many
+    /// rows the table holds, how old they are, or how many keys sit in BOTH
+    /// `ITEMS` and `ARCHIVE` (the precondition for an overwrite).
+    ///
+    /// Counts `live_and_archived` rather than claiming to detect data loss: a key
+    /// in both tables today is consistent with an overwrite, but also with a
+    /// restore-in-progress, so it is a **lower bound on the exposure**, which is
+    /// exactly what spec-08's E0 asks for and no more than the evidence supports.
+    pub fn archive_census(&self) -> Result<ArchiveCensus> {
+        let rtxn = self.db.begin_read()?;
+        let archive_table = rtxn.open_table(ARCHIVE)?;
+        let items_table = rtxn.open_table(ITEMS)?;
+
+        let mut rows: usize = 0;
+        let mut live_and_archived: usize = 0;
+        let mut oldest: Option<DateTime<Utc>> = None;
+        let mut newest: Option<DateTime<Utc>> = None;
+        let mut per_date: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        let mut unreadable: usize = 0;
+
+        for entry in archive_table.iter()? {
+            let (key_guard, val_guard) = entry?;
+            let key = key_guard.value().to_string();
+            rows += 1;
+
+            // An envelope that will not deserialize is counted, not skipped:
+            // silently ignoring it would understate the table.
+            match bincode::deserialize::<ArchiveEnvelope>(val_guard.value()) {
+                Ok(env) => {
+                    let day = env.archived_at.format("%Y-%m-%d").to_string();
+                    *per_date.entry(day).or_insert(0) += 1;
+                    if oldest.is_none_or(|o| env.archived_at < o) {
+                        oldest = Some(env.archived_at);
+                    }
+                    if newest.is_none_or(|n| env.archived_at > n) {
+                        newest = Some(env.archived_at);
+                    }
+                }
+                Err(_) => unreadable += 1,
+            }
+
+            if items_table.get(key.as_str())?.is_some() {
+                live_and_archived += 1;
+            }
+        }
+
+        Ok(ArchiveCensus {
+            rows,
+            unreadable,
+            live_and_archived,
+            oldest_archived_at: oldest,
+            newest_archived_at: newest,
+            per_date,
+        })
     }
 
     /// Test-only instrumentation: get the count of `get_item()` calls.

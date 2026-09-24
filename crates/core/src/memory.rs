@@ -910,6 +910,21 @@ impl AgentMemory {
         tokio::task::block_in_place(|| self.store.stats())
     }
 
+    /// Read-only census of the `ARCHIVE` table (register C77).
+    ///
+    /// Exposed because the numbers it reports were previously **unobtainable**:
+    /// `ArchiveEnvelope` is private and no method surfaced its timestamp, so
+    /// nothing could say how many archived rows exist, how old they are, or how
+    /// many keys sit in BOTH `ITEMS` and `ARCHIVE` — the precondition for C77's
+    /// silent overwrite. spec-08's E0 requires exactly this census before any
+    /// eviction work is considered safe, and an eviction decision made without it
+    /// would be a claim about a population nobody has counted.
+    ///
+    /// Read-only by construction: it opens a read transaction and never writes.
+    pub async fn archive_census(&self) -> Result<crate::store::ArchiveCensus> {
+        tokio::task::block_in_place(|| self.store.archive_census())
+    }
+
     /// Run one consolidation pass — see `crate::consolidate::consolidate`
     /// for the full algorithm. This method is the integration point
     /// between that free function (generic over `&dyn VectorBackend`) and
