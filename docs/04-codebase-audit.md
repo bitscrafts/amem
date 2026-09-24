@@ -7,8 +7,10 @@
 
 The graph's "no production reader" was found **by accident**, while chasing something
 else (C48). That is not a method. This audit replaces the accident with a measurement,
-and it was written because the user's objection was correct: *"foi detectado só agora
-(nunca foi identificado posteriormente) que havia código que não era utilizado"*.
+and it was written because the user's objection was correct: *"it was detected only now
+(never identified afterwards) that there was code that was not being used"* (translated
+from the original Portuguese objection, kept in meaning rather than in language — this
+repository is English-only).
 
 ## The result, in one table
 
