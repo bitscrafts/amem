@@ -508,6 +508,55 @@ and a redb transaction cannot be made atomic, so a crash between them leaves
 either a dangling index entry or, worse, a live item with no index entry) has
 never been forced.
 
+## 11b. The second deletion path, and how it is counted
+
+§11 named the overwrite: `archive_item` writes `ARCHIVE[key]` with an **insert**,
+so `archive -> restore -> archive` for one key replaces the earlier archived body.
+Nothing moved a counter and nothing was logged. That is now instrumented — the loss
+is **counted, not stopped** (`028bc2a`):
+
+```
+archive_item         reads ARCHIVE before it writes. On collision: tracing::warn!
+                     naming the key + archive_overwrite_count.fetch_add(1)
+                     (Arc<AtomicUsize> on RedbStore, production not cfg(test))
+counter surfaces     RedbStore -> ConsolidationReport::archive_overwrites (delta
+                     per run) -> ConsolidationReportDto -> the cron summary line
+retroactive          ArchiveCensus::overwrite_suspects — keys in BOTH ITEMS and
+                     ARCHIVE whose archived timestamp EQUALS the live item's
+```
+
+**Why the write was not changed.** Whether `archive_item` should refuse the
+overwrite, or `ARCHIVE` should become append-only keyed by `(key, archived_at)`,
+changes the on-disk schema and the recovery story. That is a human decision, and
+it is the point of this commit that it can now be made on a number.
+
+**The honesty boundary on `overwrite_suspects`.** It is named a SUSPECT because
+the signature it detects — archived body identical to the live body — is consistent
+with the overwrite having happened AND with a restore having re-written identical
+content. It is a lower bound on suspicion, never a loss count, and the doc comment
+carries both readings. An instrument that overstates is worse than one that says less.
+
+**Measured on a size-verified copy** (`17,379,328` B, `fulltext/` included):
+
+| metric | value | meaning |
+|---|---|---|
+| `archive_rows` | 956 | total rows in ARCHIVE |
+| `live_and_archived` | 56 | in BOTH tables — the precondition, a lower bound |
+| `overwrite_suspects` | 42 | archived body IS the live body — the overwrite signature |
+
+**A counter that is always zero proves nothing.** The detection was falsified by
+neutralising it (`if archive_table.get(key)?.is_some()` → `if false`), which made
+`test_archive_overwrite_is_counted_and_replaces_prior_body` fail `left: 0, right: 1`;
+the mutation compiled, the file was restored byte-exact, the test passed again. The
+same defect class is recorded twice in this project (C67, C76): a `== 0` assertion
+passes whether the counter works or is unreachable.
+
+**Still open.** The write itself is unchanged, so the loss can still happen — it is
+now visible. `C78` remains: the no-loss gate cannot certify any of this, because its
+population is `ITEMS` and archived items are never probed.
+
+---
+
 ## 12. Document index
 
 | document | read it for |

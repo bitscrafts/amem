@@ -15,7 +15,7 @@ link, don't duplicate.
 | understand **what was retired and why** | [`ops/RETIRED-two-process-topology.md`](ops/RETIRED-two-process-topology.md) |
 | touch the **data** safely | [`ops/KNOWLEDGE-PRESERVATION.md`](ops/KNOWLEDGE-PRESERVATION.md) |
 | see **how it behaves over time** (trends, thresholds) | [`ops/OBSERVABILITY.md`](ops/OBSERVABILITY.md) |
-| know what the **archive** holds and where it can be lost | [`../ARCHITECTURE.md`](../ARCHITECTURE.md) §11 |
+| know what the **archive** holds and where it can be lost | [`../ARCHITECTURE.md`](../ARCHITECTURE.md) §11 / §11b |
 
 Top-level, one level up: [`../README.md`](../README.md) (what this is, crates,
 config), [`../ARCHITECTURE.md`](../ARCHITECTURE.md) (topology, module graph,
