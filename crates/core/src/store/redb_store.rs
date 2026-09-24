@@ -78,6 +78,19 @@ pub struct RedbStore {
     /// Used by tests to verify batching optimization.
     #[cfg(test)]
     get_item_call_count: Arc<AtomicUsize>,
+
+    /// Test-only fault injection: when non-zero, the next `store_item_impl`
+    /// call decrements it and returns an error instead of writing.
+    ///
+    /// Register C67: the consolidation counters that count a write
+    /// (`plans_held_inbox`, `archived`, `tagged_conflict`) used to be
+    /// incremented only `if store.store_item(..).is_ok()`, so a failed write
+    /// moved NO counter at all — a memory that was never written and never
+    /// counted is indistinguishable from a plan that was never proposed. This
+    /// hook exists so a test can make a write fail on purpose and prove the
+    /// failure is counted, rather than asserting a counter sits at zero.
+    #[cfg(test)]
+    fail_next_store_item_calls: Arc<AtomicUsize>,
 }
 
 impl RedbStore {
@@ -120,6 +133,8 @@ impl RedbStore {
             list_all_keys_call_count: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             get_item_call_count: Arc::new(AtomicUsize::new(0)),
+            #[cfg(test)]
+            fail_next_store_item_calls: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -177,6 +192,23 @@ impl RedbStore {
     }
 
     fn store_item_impl(&self, item: &MemoryItem, embedding: Option<&[f32]>) -> Result<()> {
+        // Register C67 — test-only fault injection, see the field doc. Must be
+        // the FIRST thing this function does so a failing write cannot leave a
+        // half-applied transaction behind.
+        #[cfg(test)]
+        if self
+            .fail_next_store_item_calls
+            .load(Ordering::Relaxed)
+            > 0
+        {
+            self.fail_next_store_item_calls
+                .fetch_sub(1, Ordering::Relaxed);
+            return Err(crate::error::Error::Io {
+                path: self.db_path.clone(),
+                source: std::io::Error::other("injected store_item failure (test-only)"),
+            });
+        }
+
         let wtxn = self.db.begin_write()?;
         {
             if let Some(embedding) = embedding {
@@ -600,6 +632,19 @@ impl RedbStore {
     #[cfg(test)]
     pub fn get_item_call_count(&self) -> usize {
         self.get_item_call_count.load(Ordering::Relaxed)
+    }
+
+    /// Test-only fault injection (register C67): make the next `n` calls to
+    /// `store_item` / `store_item_with_vector` fail with an `Io` error.
+    ///
+    /// This is what lets a test prove that a consolidation counter *reacts* to
+    /// a failed write. Asserting `counter == 0` proves nothing — the counter
+    /// could be unreachable. Arming the failure, then asserting the counter
+    /// moved, is the difference between a control and a decoration.
+    #[cfg(test)]
+    pub fn fail_next_store_item_calls(&self, n: usize) {
+        self.fail_next_store_item_calls
+            .store(n, Ordering::Relaxed);
     }
 
     /// Test-only instrumentation: reset all call counters.

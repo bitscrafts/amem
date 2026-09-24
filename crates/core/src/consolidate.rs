@@ -279,6 +279,22 @@ pub struct ConsolidationReport {
     /// `merged_content`. Previously this path incremented nothing at all, so
     /// `plans_merged = 0` was indistinguishable from "nothing to merge" (C23).
     pub plans_merge_synthesis_failed: usize,
+    /// Register C67: writes the consolidation attempted and LOST.
+    ///
+    /// Every other counter in this struct is incremented only when its write
+    /// succeeded, so a failed write used to move nothing at all: work that was
+    /// attempted and lost was indistinguishable from work that was never
+    /// proposed. Non-zero means the run did NOT do everything it reported
+    /// attempting.
+    ///
+    /// Reachable via the `tag_conflict` path and the withheld-plan inbox
+    /// (`plans_held_inbox`). The `archive_*` arms also count now, but note they
+    /// are UNREACHABLE by construction: [`AUTO_APPLICABLE_ACTIONS`] does not
+    /// contain them (a deliberate safety decision, asserted by
+    /// `destructive_actions_are_never_auto_applied`), so `plans_archived` is
+    /// always zero. The counting there is defensive, not a live path — do not
+    /// cite `plans_archived` as a production risk.
+    pub write_failures: usize,
 
     // ------------------------------------------------------------------
     // lint pass results (populated by run_lint_pass)
@@ -454,6 +470,14 @@ struct ApplyPlansResult {
     /// Keys that gained the `#conflict` tag via `tag_conflict_pair` this run
     /// (register C71) — see `ConsolidationReport::stale_tag_keys`.
     stale_tag_keys: Vec<String>,
+    /// Register C67: plans whose write to the store FAILED.
+    ///
+    /// Every counter above is incremented only when its write succeeded, so
+    /// before this field a failed write moved no counter at all: a plan that
+    /// was applied and lost was indistinguishable from a plan that was never
+    /// proposed. `archived` in particular is the dangerous one — a failed
+    /// `archive_a` leaves the memory live and un-counted.
+    write_failures: usize,
 }
 
 /// The action tokens [`apply_plans`] understands.
@@ -597,9 +621,10 @@ async fn tag_conflict_pair(
     store: &RedbStore,
     plan: &ConflictResolutionPlan,
     items_by_key: &HashMap<String, MemoryItem>,
-) -> (usize, Vec<String>) {
+) -> (usize, Vec<String>, usize) {
     let mut count = 0usize;
     let mut newly_tagged_keys = Vec::new();
+    let mut failures = 0usize;
     for key in [&plan.key_a, &plan.key_b] {
         if let Some(item) = items_by_key.get(key.as_str()) {
             let mut updated = item.clone();
@@ -608,15 +633,35 @@ async fn tag_conflict_pair(
                 updated.metadata.tags.push("conflict".to_string());
                 updated.metadata.tags.sort();
             }
-            if tokio::task::block_in_place(|| store.store_item(&updated)).is_ok() {
-                count += 1;
-                if newly_tagged {
-                    newly_tagged_keys.push(updated.key.clone());
+            // Register C67: a FAILED write used to move no counter at all.
+            // `count` is "items that carry the tag now", so it must not be
+            // incremented on failure — but the failure itself is counted.
+            // The error is reduced to a `String` here because `crate::Error` is
+            // large and clippy's `result_large_err` (at baseline) would
+            // otherwise flag this closure.
+            let res = tokio::task::block_in_place(|| {
+                store.store_item(&updated).map_err(|e| e.to_string())
+            });
+            match res {
+                Ok(()) => {
+                    count += 1;
+                    if newly_tagged {
+                        newly_tagged_keys.push(updated.key.clone());
+                    }
+                }
+                Err(e) => {
+                    failures += 1;
+                    tracing::warn!(
+                        key = %updated.key,
+                        reason = %e,
+                        "conflict tag write failed — the item does NOT carry \
+                         `conflict` and its index entry is unchanged"
+                    );
                 }
             }
         }
     }
-    (count, newly_tagged_keys)
+    (count, newly_tagged_keys, failures)
 }
 
 /// Apply all `auto_resolvable` plans from an LLM validation pass.
@@ -671,19 +716,44 @@ async fn apply_plans(
                 // application: the plan's instruction was honoured.
             }
             "archive_a" | "deprecate_a" => {
-                if tokio::task::block_in_place(|| store.archive_item(&plan.key_a)).is_ok() {
-                    result.archived += 1;
+                // Register C67: the failure branch used to be silent, so a plan
+                // that was applied and LOST looked identical to a plan that was
+                // never proposed — and the memory stayed live either way.
+                // NOTE: unreachable by construction — `archive_a` is not in
+                // `AUTO_APPLICABLE_ACTIONS` — so this is defensive, not a live
+                // path. `map_err` keeps `result_large_err` at baseline.
+                match tokio::task::block_in_place(|| {
+                    store.archive_item(&plan.key_a).map_err(|e| e.to_string())
+                }) {
+                    Ok(()) => result.archived += 1,
+                    Err(e) => {
+                        result.write_failures += 1;
+                        tracing::warn!(
+                            key = %plan.key_a, action = %action, reason = %e,
+                            "archive plan failed — the item is still live"
+                        );
+                    }
                 }
             }
             "archive_b" | "deprecate_b" => {
-                if tokio::task::block_in_place(|| store.archive_item(&plan.key_b)).is_ok() {
-                    result.archived += 1;
+                match tokio::task::block_in_place(|| {
+                    store.archive_item(&plan.key_b).map_err(|e| e.to_string())
+                }) {
+                    Ok(()) => result.archived += 1,
+                    Err(e) => {
+                        result.write_failures += 1;
+                        tracing::warn!(
+                            key = %plan.key_b, action = %action, reason = %e,
+                            "archive plan failed — the item is still live"
+                        );
+                    }
                 }
             }
             "tag_conflict" => {
-                let (tagged, newly_tagged_keys) =
+                let (tagged, newly_tagged_keys, failures) =
                     tag_conflict_pair(store, plan, items_by_key).await;
                 result.tagged_conflict += tagged;
+                result.write_failures += failures;
                 result.stale_tag_keys.extend(newly_tagged_keys);
             }
             "merge" => {
@@ -1598,6 +1668,7 @@ pub async fn consolidate(
                 report.plans_unrecognized = apply_result.unrecognized;
                 report.plans_not_auto_applicable = apply_result.not_auto_applicable;
                 report.plans_merge_synthesis_failed = apply_result.merge_synthesis_failed;
+                report.write_failures += apply_result.write_failures;
                 report.synthesis_merge_guarded += apply_result.synthesis_merge_guarded;
                 // `.extend`, not `=`: Layer 1/2 duplicate merges (register
                 // C71) already pushed their own winner keys into
@@ -1671,8 +1742,25 @@ pub async fn consolidate(
                             importance: 0.7,
                         },
                     };
-                    if tokio::task::block_in_place(|| store.store_item(&item)).is_ok() {
-                        report.plans_held_inbox += 1;
+                    // Register C67: this used to be
+                    // `if store.store_item(&item).is_ok() { plans_held_inbox += 1 }`
+                    // — a failed write moved NO counter, which is the exact
+                    // defect opus found while writing spec-07 and which this
+                    // very counter was cited as a model of "nothing silently
+                    // dropped". It is now counted like everything else.
+                    // `map_err` keeps `result_large_err` at baseline.
+                    match tokio::task::block_in_place(|| {
+                        store.store_item(&item).map_err(|e| e.to_string())
+                    }) {
+                        Ok(()) => report.plans_held_inbox += 1,
+                        Err(e) => {
+                            report.write_failures += 1;
+                            tracing::warn!(
+                                key = %item.key, reason = %e,
+                                "withheld-plan inbox write failed — the plan is \
+                                 neither applied nor reviewable"
+                            );
+                        }
                     }
                 }
 
@@ -2001,5 +2089,96 @@ mod infer_type_tests {
         // The real plurals still singularise.
         assert_eq!(t("specs/01-thing", &[]), Some("spec".into()));
         assert_eq!(t("rules/some-rule", &[]), Some("rule".into()));
+    }
+
+    // -----------------------------------------------------------------------
+    // Register C67 — a failed write must move a counter.
+    //
+    // These are the tests that separate a control from a decoration. Asserting
+    // `write_failures == 0` after a healthy run proves NOTHING: the counter
+    // could be unreachable and the assertion would still pass. So each test
+    // here ARMS a failure through the store's test-only hook and asserts the
+    // failure is counted. Delete the counter and these fail; that is the point.
+    // -----------------------------------------------------------------------
+
+    use crate::consolidate::{tag_conflict_pair, HashMap};
+    use crate::types::MemoryItem;
+
+    /// Build a `MemoryItem` with throwaway metadata.
+    fn item(key: &str, content: &str) -> MemoryItem {
+        use crate::types::{MemoryScope, Metadata};
+        MemoryItem {
+            key: key.to_string(),
+            content: content.to_string(),
+            metadata: Metadata {
+                topic: "test".to_string(),
+                related_topics: vec![],
+                tags: vec![],
+                scope: MemoryScope::Global,
+                timestamp: chrono::Utc::now(),
+                importance: 0.5,
+            },
+        }
+    }
+
+    /// A `ConflictResolutionPlan` that the apply loop will actually act on.
+    fn plan(action: &str, key_a: &str, key_b: &str) -> crate::types::ConflictResolutionPlan {
+        crate::types::ConflictResolutionPlan {
+            key_a: key_a.to_string(),
+            key_b: key_b.to_string(),
+            is_real_conflict: true,
+            conflict_type: "contextual".to_string(),
+            confidence: 0.9,
+            explanation: "test".to_string(),
+            resolution_options: vec![],
+            recommended_action: action.to_string(),
+            auto_resolvable: true,
+        }
+    }
+
+    /// Register C67, the `tag_conflict` arm: when the tag write FAILS, the
+    /// failure must land in `write_failures` AND the item must NOT be counted
+    /// as tagged — the counter for "carries the tag now" cannot include an
+    /// item whose write was lost.
+    #[cfg(feature = "llm")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_conflict_tag_write_is_counted_not_swallowed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::store::RedbStore::open(dir.path()).expect("open store");
+
+        let a = item("t/a", "alpha content");
+        let b = item("t/b", "beta content");
+        tokio::task::block_in_place(|| store.store_item(&a)).expect("seed a");
+        tokio::task::block_in_place(|| store.store_item(&b)).expect("seed b");
+
+        let mut items = HashMap::new();
+        items.insert(a.key.clone(), a.clone());
+        items.insert(b.key.clone(), b.clone());
+
+        let p = plan("tag_conflict", &a.key, &b.key);
+
+        // Sanity: with a healthy store the write succeeds and nothing is lost.
+        let (tagged, keys, failures) = tag_conflict_pair(&store, &p, &items).await;
+        assert_eq!(failures, 0, "healthy store must not report failures");
+        assert_eq!(tagged, 2, "both items should carry `conflict`");
+        assert_eq!(keys.len(), 2, "both new tags need a re-index");
+
+        // Now arm the failure: both writes must fail, and BOTH must be counted.
+        store.fail_next_store_item_calls(2);
+        let (tagged, keys, failures) = tag_conflict_pair(&store, &p, &items).await;
+        assert_eq!(
+            failures, 2,
+            "a lost tag write must be counted — before C67 it moved no counter"
+        );
+        assert_eq!(
+            tagged, 0,
+            "an item whose write failed does NOT carry the tag, so it must not \
+             be counted as tagged"
+        );
+        assert!(
+            keys.is_empty(),
+            "a failed write must not schedule a re-index — there is nothing \
+             new to index"
+        );
     }
 }

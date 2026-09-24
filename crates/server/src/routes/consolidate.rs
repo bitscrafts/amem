@@ -119,6 +119,9 @@ pub struct ConsolidationReportDto {
     /// Number of `stale_tag_keys` whose re-index attempt failed (never
     /// swallowed — also logged via `tracing::warn!`).
     pub stale_tag_reindex_failed: usize,
+    /// Register C67: consolidation writes that were attempted and LOST.
+    /// Non-zero means the run did not do everything it reported attempting.
+    pub write_failures: usize,
 }
 
 impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
@@ -160,6 +163,7 @@ impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
             stale_tag_keys: report.stale_tag_keys,
             stale_tag_reindexed: report.stale_tag_reindexed,
             stale_tag_reindex_failed: report.stale_tag_reindex_failed,
+            write_failures: report.write_failures,
         }
     }
 }
