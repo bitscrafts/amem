@@ -47,7 +47,7 @@ set -uo pipefail
 
 STATE_DIR="${AMEM_STATE_DIR:-$HOME/.local/state/amem}"
 URL="${AMEM_URL:-http://127.0.0.1:7420}"
-OPTS="${AMEM_CONSOLIDATE_OPTS:-{\"rescore_importance\":true,\"infer_types\":true,\"archive_grace_days\":365}}"
+OPTS="${AMEM_CONSOLIDATE_OPTS:-{\"rescore_importance\":true,\"infer_types\":true,\"archive_grace_days\":365,\"synthesise\":true}}"
 KEEP="${AMEM_CONSOLIDATE_KEEP:-4}"
 
 LOG="$STATE_DIR/consolidation.log"
@@ -157,6 +157,36 @@ fields = [
     ("capped", report.get("conflict_candidates_capped")),
     ("lane_overflow", report.get("conflict_candidates_overflow")),
     ("lint_issues", len(report.get("lint_issues") or [])),
+]
+
+# spec-07 (register C39 stage 6): memory-synthesis summary fields.
+# `synthesis` is always an object in the report body (`#[serde(default)]`
+# only affects deserialization; the field itself is never Optional), so
+# `.get("synthesis")` is never None even when `synthesise` was false — the
+# counters are simply all zero in that case.
+synth = report.get("synthesis") or {}
+synth_rejected = None
+if any(
+    synth.get(k) is not None
+    for k in ("rejected_citations", "rejected_depth", "rejected_content")
+):
+    # G13: the ONE permitted sum — a display convenience; the three parts
+    # stay separately available in the JSONL record above.
+    synth_rejected = (
+        (synth.get("rejected_citations") or 0)
+        + (synth.get("rejected_depth") or 0)
+        + (synth.get("rejected_content") or 0)
+    )
+fields += [
+    ("synth_written", synth.get("written")),
+    ("synth_attempted", synth.get("attempted")),
+    ("synth_declined", synth.get("declined")),
+    ("synth_call_failures", synth.get("call_failures")),
+    ("synth_unparseable", synth.get("unparseable")),
+    ("synth_rejected", synth_rejected),
+    ("synth_write_failures", synth.get("write_failures")),
+    ("synth_deferred", synth.get("clusters_deferred")),
+    ("synth_existing", synth.get("skipped_existing")),
 ]
 line = " ".join("%s=%s" % (k, v) for k, v in fields if v is not None)
 ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

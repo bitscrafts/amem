@@ -87,3 +87,46 @@ pub fn render_merge_prompt(
         .replace("{content_b}", content_b)
         .replace("{explanation}", explanation)
 }
+
+// ---------------------------------------------------------------------------
+// spec-07 (register C39 stage 6): synthesis prompts (R13)
+// ---------------------------------------------------------------------------
+
+/// System prompt for [`super::validator::MergeSynthesiser::synthesise_cluster`].
+///
+/// Instructs the model to look for a single generalisation ("pattern") that
+/// none of the cited items states alone, cite only the keys it was shown,
+/// invent no fact, and decline explicitly when there is no such pattern —
+/// code (`crate::synthesis::validate_draft`) never trusts the citations or
+/// content this produces; it only decides whether to keep asking.
+pub const SYNTHESIS_SYSTEM: &str = "\
+You are a memory synthesis analyst. Given several related memory items, decide whether \
+they jointly support ONE generalisation that none of them states alone. Cite only the \
+item keys listed below — never invent a key. Add no fact that is absent from the items. \
+If there is no such generalisation, decline. Output valid JSON only, no prose.";
+
+/// Render the user prompt for one cluster: every member as `key` + content
+/// truncated to [`crate::synthesis::MAX_MEMBER_CHARS`] chars (char-boundary
+/// safe — UTF-8 content is never byte-sliced), followed by the reply schema.
+pub fn render_synthesis_prompt(cluster: &crate::synthesis::Cluster) -> String {
+    let mut body = String::new();
+    for member in &cluster.members {
+        let truncated = truncate_chars(&member.content, crate::synthesis::MAX_MEMBER_CHARS);
+        body.push_str(&format!("Item (key: {}):\n{}\n\n", member.key, truncated));
+    }
+    body.push_str(
+        "Output JSON: {\"pattern\": bool, \"synthesis\": \"<the one generalisation>\", \
+         \"cites\": [\"<item key>\", ...]}. If there is no shared pattern, output exactly \
+         {\"pattern\": false}.",
+    );
+    body
+}
+
+/// Truncate `s` to at most `max_chars` chars, never splitting a multi-byte
+/// UTF-8 character.
+fn truncate_chars(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => &s[..byte_idx],
+        None => s,
+    }
+}

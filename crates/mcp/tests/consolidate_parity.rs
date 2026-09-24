@@ -154,6 +154,25 @@ async fn consolidate_tool_accepts_disable_llm() {
     );
 }
 
+/// spec-07 R15: `consolidate_memory` accepts `synthesise: true` and the
+/// option reaches `ConsolidateOptions` as `true` — the same option-parity
+/// contract R11 established for `rescore_importance`/`disable_llm`, extended
+/// to the new field so it cannot silently vanish on either surface (REST and
+/// MCP share this same input type; see `ConsolidateMemoryInput`'s doc
+/// comment).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consolidate_tool_accepts_synthesise() {
+    let opts = captured_options(ConsolidateMemoryInput {
+        synthesise: Some(true),
+        ..Default::default()
+    })
+    .await;
+    assert!(
+        opts.synthesise,
+        "synthesise must reach ConsolidateOptions as true (spec-07 R15), got: {opts:?}"
+    );
+}
+
 /// R11 (defaults): omitted options fall back to `ConsolidateOptions`
 /// defaults — existing behaviour is unchanged by the parity work.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

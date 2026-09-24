@@ -1181,6 +1181,30 @@ impl AgentMemory {
             }
         };
 
+        // spec-07 R15: `opts.synthesise` without a usable LLM enhancer is a
+        // config error, returned BEFORE any step runs (no flush, no free-fn
+        // call) — so a caller that hits this sees the store completely
+        // unchanged, not a partial consolidation plus a rejected synthesis
+        // pass. "Usable" covers all three ways there can be no enhancer:
+        // none configured, init failed, or `disable_llm` — `enhancer_opt`
+        // above already collapses those three into `None`.
+        if opts.synthesise {
+            #[cfg(feature = "llm")]
+            if enhancer_opt.is_none() {
+                return Err(crate::error::Error::InvalidConfig(
+                    "synthesise: true requires a usable LLM enhancer (none configured, \
+                     init failed, or disable_llm was set)"
+                        .to_string(),
+                ));
+            }
+            #[cfg(not(feature = "llm"))]
+            return Err(crate::error::Error::InvalidConfig(
+                "synthesise: true requires the llm feature, which is not compiled into this \
+                 build"
+                    .to_string(),
+            ));
+        }
+
         // spec-06 R11: flush pending usage deltas BEFORE delegating. Without
         // this, a read recorded earlier in the current commit window (not
         // yet written to the USAGE table) would be invisible to Step 3's
@@ -1274,6 +1298,32 @@ impl AgentMemory {
                         key = %key, reason = %e,
                         "consolidation: tag re-index failed"
                     );
+                }
+            }
+        }
+
+        // spec-07 R15: the memory-synthesis pass, after Steps 1-4 (and their
+        // re-index follow-ups above) and before Step 5 recalibration — see
+        // this method's own R15 guard above, which already guarantees
+        // `enhancer_opt.is_some()` whenever `opts.synthesise` is `true`.
+        #[cfg(feature = "llm")]
+        if opts.synthesise {
+            let enhancer = enhancer_opt
+                .as_ref()
+                .expect("opts.synthesise implies a usable enhancer (checked before Step 1)");
+            let synth_result = self
+                .run_synthesis(enhancer as &dyn crate::synthesis::ClusterSynthesiser)
+                .await;
+            report.llm_calls_made =
+                crate::llm::validator::ConsolidationEnhancer::calls_made(enhancer);
+            match synth_result {
+                Ok(synth_report) => report.synthesis = synth_report,
+                Err(e) => {
+                    tracing::warn!(
+                        report = ?report, error = %e,
+                        "consolidation: synthesis pass failed (Steps 1-5 already committed)"
+                    );
+                    return Err(e);
                 }
             }
         }

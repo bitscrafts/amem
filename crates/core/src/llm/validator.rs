@@ -20,8 +20,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio::sync::Semaphore;
 
-use crate::llm::prompts::{render_conflict_prompt, render_merge_prompt, CONFLICT_SYSTEM, MERGE_SYSTEM};
+use crate::llm::prompts::{
+    CONFLICT_SYSTEM, MERGE_SYSTEM, SYNTHESIS_SYSTEM, render_conflict_prompt, render_merge_prompt,
+    render_synthesis_prompt,
+};
 use crate::llm::{LlmConfig, OllamaClient};
+use crate::synthesis::{Cluster, ClusterSynthesiser, SynthesisAttempt, SynthesisDraft};
 use crate::types::{ConflictResolutionPlan, MemoryItem, MergedContent};
 
 // ---------------------------------------------------------------------------
@@ -198,6 +202,61 @@ impl MergeSynthesiser {
         let json = self.client.complete_json(MERGE_SYSTEM, &user).await.ok()??;
         MergedContent::from_json(&a.key, &b.key, &json)
     }
+
+    /// spec-07 R13: one [`super::OllamaClient::complete_json`] call for
+    /// `cluster`, mapped to a [`SynthesisAttempt`]. Unlike [`Self::synthesise`]
+    /// (which erases the call-failed/unparseable distinction with `.ok()??`
+    /// — see `synthesis_attempt_from_json`'s doc comment for why this path
+    /// does not copy that), every outcome here is distinguishable: the
+    /// caller (`crate::synthesis::run_synthesis` via [`LlmEnhancer`]) counts
+    /// each one separately (R9).
+    pub async fn synthesise_cluster(&self, cluster: &Cluster) -> SynthesisAttempt {
+        let user = render_synthesis_prompt(cluster);
+        match self.client.complete_json(SYNTHESIS_SYSTEM, &user).await {
+            Err(e) => SynthesisAttempt::CallFailed(e.to_string()),
+            Ok(None) => SynthesisAttempt::Unparseable,
+            Ok(Some(json)) => synthesis_attempt_from_json(&json),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// spec-07 (register C39 stage 6): synthesis reply mapping (R13)
+// ---------------------------------------------------------------------------
+
+/// Map one `complete_json` reply to a [`SynthesisAttempt`], per the R13
+/// mapping table: `{"pattern": false}` -> `Declined`; `{"pattern": true,
+/// "synthesis": <string>, "cites": [<string>, ...]}` -> `Draft`; any other
+/// shape (missing `pattern`, `pattern` not a bool, missing/non-string
+/// `synthesis`, missing `cites`, `cites` not an array of strings) ->
+/// `Unparseable`. Never trusts citations or content beyond extracting them —
+/// `crate::synthesis::validate_draft` owns that (G7).
+fn synthesis_attempt_from_json(json: &serde_json::Value) -> SynthesisAttempt {
+    let Some(obj) = json.as_object() else {
+        return SynthesisAttempt::Unparseable;
+    };
+    match obj.get("pattern").and_then(|v| v.as_bool()) {
+        Some(false) => return SynthesisAttempt::Declined,
+        Some(true) => {}
+        _ => return SynthesisAttempt::Unparseable,
+    }
+    let Some(content) = obj.get("synthesis").and_then(|v| v.as_str()) else {
+        return SynthesisAttempt::Unparseable;
+    };
+    let Some(cites_arr) = obj.get("cites").and_then(|v| v.as_array()) else {
+        return SynthesisAttempt::Unparseable;
+    };
+    let mut cites = Vec::with_capacity(cites_arr.len());
+    for c in cites_arr {
+        match c.as_str() {
+            Some(s) => cites.push(s.to_string()),
+            None => return SynthesisAttempt::Unparseable,
+        }
+    }
+    SynthesisAttempt::Draft(SynthesisDraft {
+        content: content.to_string(),
+        cites,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -338,5 +397,66 @@ impl ConsolidationEnhancer for LlmEnhancer {
 
     fn calls_made(&self) -> usize {
         self.calls.load(Ordering::Relaxed)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// spec-07 (register C39 stage 6): ClusterSynthesiser for LlmEnhancer (R13)
+// ---------------------------------------------------------------------------
+
+#[async_trait]
+impl ClusterSynthesiser for LlmEnhancer {
+    async fn synthesise_cluster(&self, cluster: &Cluster) -> SynthesisAttempt {
+        // Sequential by construction (`AgentMemory::run_synthesis` awaits one
+        // call at a time), so — like `synthesise_merge` above — no semaphore
+        // permit is taken here.
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.synthesiser.synthesise_cluster(cluster).await
+    }
+}
+
+#[cfg(test)]
+mod synthesis_reply_tests {
+    use super::synthesis_attempt_from_json;
+    use crate::synthesis::SynthesisAttempt;
+    use serde_json::json;
+
+    /// R13: the four reply shapes named in the spec's TDD table map to the
+    /// four distinct outcomes.
+    #[test]
+    fn the_llm_reply_maps_to_an_attempt() {
+        assert!(matches!(
+            synthesis_attempt_from_json(&json!({"pattern": false})),
+            SynthesisAttempt::Declined
+        ));
+
+        match synthesis_attempt_from_json(&json!({
+            "pattern": true,
+            "synthesis": "the shared generalisation",
+            "cites": ["a", "b", "c"],
+        })) {
+            SynthesisAttempt::Draft(draft) => {
+                assert_eq!(draft.content, "the shared generalisation");
+                assert_eq!(draft.cites, vec!["a", "b", "c"]);
+            }
+            other => panic!("expected Draft, got {other:?}"),
+        }
+
+        assert!(matches!(
+            synthesis_attempt_from_json(&json!({
+                "pattern": true,
+                "synthesis": "missing cites entirely",
+            })),
+            SynthesisAttempt::Unparseable
+        ));
+
+        assert!(matches!(
+            synthesis_attempt_from_json(&json!({
+                "pattern": true,
+                "synthesis": "cites is not an array",
+                "cites": "a,b,c",
+            })),
+            SynthesisAttempt::Unparseable
+        ));
     }
 }
