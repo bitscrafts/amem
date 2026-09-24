@@ -34,6 +34,7 @@ write/read/consolidation flows, redb schema), [`../HANDOFF.md`](../HANDOFF.md)
 | [`ops/lnx-native-migration-caveats.md`](ops/lnx-native-migration-caveats.md) | Caveats **C1–C14** for container → native: glibc, unit search precedence, store layout |
 | [`ops/LNX-NATIVE-CUTOVER.md`](ops/LNX-NATIVE-CUTOVER.md) | The container→native cutover sequence (historical; superseded by `USING-AMEM.md` for day-to-day) |
 | [`ops/KNOWLEDGE-PRESERVATION.md`](ops/KNOWLEDGE-PRESERVATION.md) | The pre/post gate for any operation that touches stored knowledge |
+| [`ops/DISASTER-RECOVERY.md`](ops/DISASTER-RECOVERY.md) | The VERIFIED restore procedure — how to bring a backup back |
 | [`ops/OBSERVABILITY.md`](ops/OBSERVABILITY.md) | The metrics series (append/backfill/report), its honesty rules, and the systemd-timer schedule that replaced a cron which silently ignored `CRON_TZ` |
 | [`ops/MEASUREMENT-HARNESS.md`](ops/MEASUREMENT-HARNESS.md) | The no-loss probe, the importance-shuffle control, and their honest limits |
 | [`ops/MEMORY-SYNTHESIS.md`](ops/MEMORY-SYNTHESIS.md) | Items that generalise other items: why a synthesis is an ordinary tagged item, the one permitted write path, and the division of labour between code and the model |
