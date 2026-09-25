@@ -95,11 +95,25 @@ for u in agent-memory-rest.service agent-memory-mcp.service; do
 done
 
 say "3/5 install the binary"
-install -m 0755 "$BINARY" "$BIN_DIR/amem"
+# `--binary` may legitimately point AT the install destination when the caller has
+# already deployed (e.g. deploy-amem.sh put it in ~/.local/bin/amem, then install.sh
+# runs to place the units). `install` refuses to copy a file onto itself — "are the
+# same file" — and under `set -e` that aborted the run BEFORE the units were
+# installed, leaving the timers unarmed. Measured during the 2026-09-25 deploy.
+# Compare realpaths and treat a self-install as already-done.
+if [ "$(readlink -f "$BINARY")" = "$(readlink -f "$BIN_DIR/amem" 2>/dev/null || echo '')" ]; then
+  echo "    $BIN_DIR/amem  (already the given binary — nothing to copy)"
+else
+  install -m 0755 "$BINARY" "$BIN_DIR/amem"
+fi
 echo "    $BIN_DIR/amem  ($(stat -c %s "$BIN_DIR/amem") bytes, sha256 $(sha256sum "$BIN_DIR/amem" | cut -c1-16)…)"
 
 say "4/5 install the unit"
-install -m 0644 "$SCRIPT_DIR/amem.service" "$UNIT_DIR/$UNIT_NAME"
+# Path must be `systemd/amem.service` (where the file lives), not `$SCRIPT_DIR/amem.service`.
+# Measured 2026-09-25: the old path made step 4 abort with "cannot stat" — and because
+# step 4 precedes 4b, the SCHEDULED JOB UNITS were never installed either, so the
+# install silently did less than it claimed while looking like it had run.
+install -m 0644 "$SCRIPT_DIR/systemd/amem.service" "$UNIT_DIR/$UNIT_NAME"
 echo "    $UNIT_DIR/$UNIT_NAME"
 
 # The SCHEDULED job units (timers + their services) have no other install path:
