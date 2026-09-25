@@ -28,21 +28,25 @@ fn main() {
         }
     }
 
-    // ---- F2: does the graph's own df disagree with item_df? -------------------
-    // `graph.debug_shape()` gives edges; df is private, so reconstruct the
-    // occurrence-counted df the way index_item does (walking concept_sequence
-    // WITHOUT dedup) and compare to item_df for the same concepts.
-    let mut occ_df: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
-    for it in &items {
-        for c in agent_memory_core::graph::concept_sequence(&it.content, &it.metadata.tags) {
-            *occ_df.entry(c).or_insert(0) += 1;
-        }
-    }
+    // ---- build the REAL graph, so this measurement reflects whatever
+    // ---- `ConceptGraph::index_item` actually does today, not a hand
+    // ---- reconstruction of the pre-fix bug. Before spec-09's fix,
+    // ---- `graph_df` below is inflated exactly like the old hand-rolled
+    // ---- `occ_df` was; after the fix it must equal `item_df` exactly.
+    let graph = ConceptGraph::new();
+    let indexed = graph.rebuild_from_items(
+        items
+            .iter()
+            .map(|i| (i.content.as_str(), i.metadata.tags.as_slice())),
+    );
+    assert_eq!(indexed, n, "every item must be indexed");
+    let graph_df = graph.debug_df();
 
+    // ---- F2: does the graph's own df disagree with item_df? -------------------
     let mut inflated = 0usize;
     let mut compared = 0usize;
     let mut worst: Vec<(String, u32, u32)> = Vec::new();
-    for (c, &occ) in &occ_df {
+    for (c, &occ) in &graph_df {
         if let Some(&real) = item_df.get(c) {
             compared += 1;
             if occ > real {
@@ -55,20 +59,20 @@ fn main() {
     println!("\n=== F2. df COUNTS OCCURRENCES, NOT ITEMS ===");
     println!("  concepts compared      : {compared}");
     println!(
-        "  inflated (occ > items) : {inflated}  ({:.1}%)",
+        "  inflated (graph_df > items) : {inflated}  ({:.1}%)",
         100.0 * inflated as f64 / compared.max(1) as f64
     );
-    println!("  worst offenders (concept, item-df, occurrence-df):");
+    println!("  worst offenders (concept, item-df, graph df):");
     for (c, real, occ) in worst.iter().take(10) {
-        println!("    {c:<28} items={real:<6} occurrences={occ}");
+        println!("    {c:<28} items={real:<6} graph_df={occ}");
     }
     // How many concepts cross the hub cap ONLY because of inflation?
     let cap = (n as f64 * 0.20).floor().max(8.0) as u32;
     let cross_by_item = item_df.values().filter(|&&d| d > cap).count();
-    let cross_by_occ = occ_df.values().filter(|&&d| d > cap).count();
+    let cross_by_graph = graph_df.values().filter(|&&d| d > cap).count();
     println!("  hub cap (0.20*N)       : {cap}");
-    println!("  concepts over cap by ITEM-df       : {cross_by_item}");
-    println!("  concepts over cap by OCCURRENCE-df : {cross_by_occ}");
+    println!("  concepts over cap by ITEM-df  : {cross_by_item}");
+    println!("  concepts over cap by GRAPH-df : {cross_by_graph}");
 
     // ---- F1: the seed histogram the harness actually produces ----------------
     // Reproduce ContentConcepts seed selection exactly: ascending content df.
@@ -141,6 +145,9 @@ fn main() {
         100.0 * eligible as f64 / n as f64
     );
     let _ = SeedMode::ContentConcepts;
-    let g = ConceptGraph::new();
-    println!("\ngraph nodes={} edges={}", g.node_count(), g.edge_count());
+    println!(
+        "\ngraph nodes={} edges={}",
+        graph.node_count(),
+        graph.edge_count()
+    );
 }

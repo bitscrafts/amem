@@ -225,7 +225,7 @@ irreproducible. Neither test alone protects the arm.
 
 ## Exit Criteria
 
-- [ ] `cargo test --quiet -p agent-memory-core --lib graph::tests 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the graph unit tests run and pass (R1)
+- [ ] `cargo test --quiet -p agent-memory-core --test integration_graph_lane 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the lane suite runs and passes. **Note: the acceptance test lives in the INTEGRATION target, not `--lib`.** An earlier draft of this criterion said `--lib graph::tests`, which selects no binary containing the test, matches zero tests and prints nothing — the "filter scoped to the wrong package/target" trap. Always name the target the test actually lives in: `crates/core/tests/<x>.rs` → `--test <x>`.
 - [ ] `cargo test --quiet -p agent-memory-core --test integration_graph_derived 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the derived-invariant suite passes, unmodified (N4)
 - [ ] `cargo test --quiet -p agent-memory-core --test integration_graph_lane 2>&1 | grep -qE "^test result: ok\. [1-9]"` — the lane suite runs and passes (R3, R4, R5, R6)
 - [ ] `uv run specs/checks/09-df-counts-items.py` — asserts the acceptance test

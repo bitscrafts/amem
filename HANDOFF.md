@@ -3,6 +3,51 @@
 **Intervention CLOSED 2026-09-24.** Status: **PRODUCTION READY** (two recorded non-blockers).
 Repo `/projects/amem`. Production **`0.1.0+9e4dc05`**, `dirty=false`.
 
+**THE CONCEPT GRAPH IS BEING REBUILT, NOT ABANDONED.** The graph is OFF in production
+(`AGENT_MEMORY_CONCEPT_GRAPH=false`) because it has no reader — but that is a
+*deployment* state, not a verdict on the idea. The user's directive (2026-09-25,
+verbatim) is: *"the initial idea is our solution act as a graph rag helping in our
+queries! our initial idea persists! and must be implemented!"* Three defects were
+found that made the graph **unmeasurable**, and the fix is in flight as **spec-09**.
+
+**What was actually wrong (all measured, not inferred):**
+
+- **C93** — `c48_sweep` ranked `ContentConcepts` seeds **backwards**: it sorted by a
+  `df` map built from tags and **key segments only** (`eval.rs:268` → `candidate_terms`,
+  which never reads `item.content`), so content concepts got `u32::MAX` and sorted
+  **last** under an ascending sort — the opposite of the adjacent comment. FIXED.
+- **C95** — on the real graph, **PPMI strips 97% of hub edges** (hubs keep 3.2% of
+  neighbours, 689/21568; technical concepts keep 15.4%, 313/2029), and the raw vs
+  PPMI top-20 overlap only **9.0/20** — so scoring changes *which* neighbours
+  survive, refuting `CONCEPT-GRAPH.md:226`'s argument that re-weighting only
+  reorders. Surviving hub neighbours are the specific bigrams
+  (`loop → agent_loop, loop_engineer`). **This is the enabling measurement: the
+  lane has never been tested in its intended configuration.**
+- **C96 / F1** — the leave-one-out harness **measures its own LOO step**:
+  `ContentConcepts` seeds rarest-first, so seeds are `df = 1`; subtracting the item
+  drops those edges and `prune_orphans` deletes the node, so `related()` returns
+  `[]` and expansion is empty whatever the scoring. Measured: **98.1% of items get
+  ZERO expansion**. So 5.7% divided by a population that could not be recovered.
+- **C96 / F2** — `df` counts **occurrences, not items** (`index_item` walks a
+  non-deduplicated `concept_sequence`, contradicting its own comment at `:308`).
+  This drives `is_retired_hub`, so **63 concepts are wrongly retired** from pairing.
+- **C96 / F3 (opus)** — the pairing skip is checked against a cap that *grows*
+  during a rebuild; `retire_hubs` has **no production caller**; `remove_item`
+  decrements without the hub check.
+
+**The re-plan** (`docs/04-development/2026-09-25-opus-concept-graph-replan.txt`,
+opus, $1.84, session `0488068b-e03a-49e8-b21a-261be32f7a36` — resumable) gives a
+7-stage route to a working reader, with a number: **G1 = `PPMI@10 − NULL@10 ≥ 10
+points`**, against a null control the current harness lacks. External evidence is
+in `docs/04-development/2026-09-25-external-research-graph-retrieval.md`.
+
+**In flight: spec-09** (`specs/09-graph-lane-…-and-a-df-that-counts-items.md`,
+committed `e65d27b`) — stage 0–1: rebuild the harness so it can *see* the lane
+(masked-seed protocol + Raw/Null/harm arms), and fix `df`. Both are prerequisites
+for measuring stages 2–3 (the PPMI scoring that was specified on 2026-09-22 and
+**never built**). Its criterion script is three-way verified (FAIL on the pre-fix
+tree, PASS on a simulated fix, FAIL on the wrong shape).
+
 **2026-09-25: the script-sprawl refactor + clippy/fmt zeroing were DEPLOYED and verified.**
 Commits `9e4dc05` (the change) and `460059d` (two installer defects found by running it).
 

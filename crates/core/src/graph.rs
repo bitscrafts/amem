@@ -305,10 +305,15 @@ impl ConceptGraph {
         let mut inner = self.inner.write().unwrap();
         inner.live_items = inner.live_items.saturating_add(1);
 
-        // Document frequency first: each distinct concept in this item counts
-        // once, so `df` is a true item count, not a token count.
-        for concept in &sequence {
-            *inner.df.entry(concept.clone()).or_insert(0) += 1;
+        // Document frequency first: `dedup_concepts` collapses `sequence` to
+        // its distinct concepts before we touch `df`, so each distinct
+        // concept in this item counts once — `df` is a true item count, not
+        // a token count. `window_pairs` below still consumes the full
+        // position-ordered `sequence`, unchanged: deduplicating the pairing
+        // input would drop the adjacency a bigram needs to sit next to its
+        // constituents, silently changing every edge weight.
+        for concept in dedup_concepts(&sequence) {
+            *inner.df.entry(concept).or_insert(0) += 1;
         }
 
         for (a, b) in window_pairs(&sequence) {
@@ -345,12 +350,17 @@ impl ConceptGraph {
         let mut inner = self.inner.write().unwrap();
         inner.live_items = inner.live_items.saturating_sub(1);
 
-        // Decrement document frequency; drop entries that reach 0.
-        for concept in &sequence {
-            if let Some(count) = inner.df.get_mut(concept) {
+        // Decrement document frequency over the SAME deduped view `index_item`
+        // used (via `dedup_concepts`), so the two paths cannot disagree about
+        // what an item contributed. Iterating the raw `sequence` here would
+        // decrement a repeated word once per occurrence instead of once per
+        // item, saturating past 0 or (via the `saturating_sub` below) simply
+        // masking the double-decrement rather than preventing it.
+        for concept in dedup_concepts(&sequence) {
+            if let Some(count) = inner.df.get_mut(&concept) {
                 *count = count.saturating_sub(1);
                 if *count == 0 {
-                    inner.df.remove(concept);
+                    inner.df.remove(&concept);
                 }
             }
         }
@@ -579,6 +589,15 @@ impl ConceptGraph {
         edges.sort();
         edges.dedup();
         (nodes, edges)
+    }
+
+    /// A snapshot of the document-frequency map, keyed by concept. Mirrors
+    /// [`Self::debug_shape`]'s role: bookkeeping detail exposed for tests and
+    /// diagnostics (spec-09 R2's `graph_df_equals_the_harness_df`, and the
+    /// `graph_stage0` example's F2 measurement), not a stable public API
+    /// surface any retrieval path depends on.
+    pub fn debug_df(&self) -> HashMap<String, u32> {
+        self.inner.read().unwrap().df.clone()
     }
 
     /// spec-05 R5: drop the adjacency of every concept now above the
@@ -1053,28 +1072,49 @@ pub fn concept_sequence(content: &str, tags: &[String]) -> Vec<String> {
     sequence
 }
 
+/// Deduplicate an already-computed [`concept_sequence`] into the distinct
+/// concepts it contains, in first-appearance order.
+///
+/// This exists as its own function — rather than being inlined at each call
+/// site — so that [`ConceptGraph::index_item`] and
+/// [`ConceptGraph::remove_item`] share exactly one definition of "what a
+/// single item contributes to document frequency". Two independent
+/// dedup implementations could silently drift (one counting a repeated
+/// bigram, the other not); a shared helper cannot.
+///
+/// Used ONLY for document-frequency accounting. [`window_pairs`] must keep
+/// consuming the full, position-ordered `sequence` — a bigram has to sit
+/// adjacent to its constituent unigrams for the sliding window to pair it
+/// correctly, so deduplicating the pairing input would silently change every
+/// edge weight. The dedup happens on this separate view, never on `sequence`
+/// itself.
+fn dedup_concepts(sequence: &[String]) -> Vec<String> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut out: Vec<String> = Vec::with_capacity(sequence.len());
+    for concept in sequence {
+        if seen.insert(concept.as_str()) {
+            out.push(concept.clone());
+        }
+    }
+    out
+}
+
 /// Extract a deduplicated set of concepts (unigrams union bigrams) from
 /// `content` and `tags`, per the algorithm documented on the module-level
 /// doc comment.
 ///
-/// This is the **set view**: derived from [`concept_sequence`] and deduplicated
-/// in first-appearance order, so the result is deterministic (previously it was
-/// `HashSet` iteration order). Callers that only test membership — the Jaccard
-/// duplicate proxy in `consolidate.rs` and the conflict detector in
-/// `conflict.rs` — are unaffected by the ordering change.
+/// This is the **set view**: derived from [`concept_sequence`] via
+/// [`dedup_concepts`], in first-appearance order, so the result is
+/// deterministic (previously it was `HashSet` iteration order). Callers that
+/// only test membership — the Jaccard duplicate proxy in `consolidate.rs`
+/// and the conflict detector in `conflict.rs` — are unaffected by the
+/// ordering change.
 ///
 /// Tokenization, the shape filter, stopword filtering (embedded closed-class
 /// list), the length->=4 filter, and bigram construction all live in
 /// [`concept_sequence`]; see the module doc comment's "Prior art" note.
 pub fn extract_concepts(content: &str, tags: &[String]) -> Vec<String> {
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut out: Vec<String> = Vec::new();
-    for concept in concept_sequence(content, tags) {
-        if seen.insert(concept.clone()) {
-            out.push(concept);
-        }
-    }
-    out
+    dedup_concepts(&concept_sequence(content, tags))
 }
 
 #[cfg(test)]
@@ -1653,5 +1693,47 @@ mod tests {
         graph.remove_item("process pooling agent scheduling", &[]);
         // After removing the only item, all nodes should be pruned.
         assert_eq!(graph.node_count(), 0, "orphan nodes were not pruned");
+    }
+
+    /// spec-09 R1 control: two DISTINCT items each containing `alpha` once
+    /// must still give df == 2. Pins the fix does not collapse distinct items
+    /// while it collapses repeated occurrences within one item.
+    #[test]
+    fn df_is_unchanged_by_repetition() {
+        let graph = ConceptGraph::new();
+        graph.index_item("alpha filler", &[]).unwrap();
+        graph.index_item("alpha filler", &[]).unwrap();
+        let df = graph.debug_df();
+        assert_eq!(
+            df.get("alpha").copied(),
+            Some(2),
+            "two distinct items each containing 'alpha' once must give df == 2"
+        );
+    }
+
+    /// spec-09 R1: `remove_item` must decrement `df` the same way `index_item`
+    /// incremented it — once per item, not once per occurrence. Indexing an
+    /// item with `beta` five times then removing it must leave NO trace: df
+    /// absent/0, and no edge survives.
+    #[test]
+    fn df_decrements_once_per_item() {
+        let graph = ConceptGraph::new();
+        let content = "beta gamma ".repeat(5);
+        graph.index_item(content.trim(), &[]).unwrap();
+        assert_eq!(graph.debug_df().get("beta").copied(), Some(1));
+
+        graph.remove_item(content.trim(), &[]);
+        let df = graph.debug_df();
+        assert!(
+            df.get("beta").copied().unwrap_or(0) == 0,
+            "df(beta) must be absent/0 after removing the only item that \
+             contained it; got {:?}",
+            df.get("beta")
+        );
+        assert_eq!(
+            graph.node_count(),
+            0,
+            "no edge/node should survive removing the item's only occurrence"
+        );
     }
 }
