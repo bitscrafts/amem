@@ -1,0 +1,222 @@
+Checking whether a local corpus copy exists so I can test one hypothesis about the harness (seeds with df=1 vanish from the graph after leave-one-out) instead of just asserting it.
+Diagnosis is taking shape. Two quick checks left: how `MemoryConfig` is built (for the new flag), and whether real queries are logged anywhere (for the replay stage).
+# Re-plan: the concept graph as a graph-RAG reader for amem
+
+Everything I read is in the files named in the brief. Two things I could not do: the live corpus copy (`/tmp/amem-c48-src`) is no longer on this host, and I could not write files. So the numbers below are either quoted from the brief or docs (source given), derived from code (file:line given), or marked **UNVERIFIED** with the measurement that settles them.
+
+## Three findings from the code that change the plan
+
+**F1. The leave-one-out harness mostly measures the leave-one-out step itself, not the graph.**
+- `ContentConcepts` sorts seeds by ascending content df, and breaks ties by picking the longer term first (`graph_lane.rs:229-248`). The first seeds it takes are therefore concepts with **df = 1**, and most of them are bigrams.
+- For a df = 1 concept, every edge came from the target item. `remove_item` sets those edges to 0, drops them, and `prune_orphans` then removes the node (`graph.rs:339-389`). `related()` then returns `[]` for it (`graph.rs:397-399`).
+- So every df = 1 seed produces **zero expansion**, whatever the scoring rule. Only items whose chosen seeds have df ≥ 2 can be recovered at all. That caps the 5.7% before the graph is even consulted.
+- The raw-BM25 "misses" are also not vocabulary mismatch: the query consists of the item's own words. The likely cause is that tantivy splits `foo_bar` into two common words (`fulltext.rs:336`, "splits on non-alphanumeric characters"). This mechanism is **UNVERIFIED**.
+- Measurement that settles it: the share of chosen seeds with df = 1 (Stage 0).
+
+**F2. `GraphInner::df` counts occurrences, not items.**
+- `index_item` loops over `sequence`, which is **not deduplicated** (`graph.rs:310-312`). Its own comment at :308 says "each distinct concept in this item counts once". `remove_item` has the same loop (:349).
+- So a word used 10 times in one item gets df += 10. This df drives the hub cap today and would be the PMI marginal tomorrow. It is wrong for both.
+
+**F3. Edge weights are not exact co-occurrence counts, and the hub rule is leaky.**
+- The pairing-time skip checks `is_retired_hub` against a cap that grows during a rebuild. The cap is `max(8, 0.2·live)` with `live` counting up from 0 (`graph.rs:121-129`, `:305-316`). While fewer than 40 items are indexed, the cap is 8. Items arrive in key order, so a key family's local words can be skipped exactly where they carry meaning.
+- `retire_hubs` has **no production caller** (grep: only `graph.rs`). That explains why `false` (item-df 324, above the cap of 237) still has edges.
+- `remove_item` decrements pairs without the hub check. It can therefore decrement an edge the item never added.
+
+## (a) The missing stage: PPMI scoring
+
+### Resolving the contradiction in CONCEPT-GRAPH.md
+
+- **Line 226 is false as written.** `related()` sorts by raw weight and truncates to `limit` (`graph.rs:431-432`), and `expand_query` asks for 20 (`:458`). The candidate set is therefore a function of the scoring rule. Your measurement of 45% overlap and 6.4 of 20 new candidates confirms it.
+- **What is true in it:** PPMI cannot create edges. The full adjacency list, which bounds what is reachable, is fixed by co-occurrence. PPMI changes which part of it survives the cut.
+- **Q2 of the 09-22 review is correct:** rank by PPMI, then cut.
+- Proposed replacement sentence for the doc: "Scoring cannot make reachable an item that shares no co-occurring term with the seed; it decides which of the reachable terms survive truncation."
+
+### Inputs, and where each comes from
+
+| symbol | meaning | source |
+|---|---|---|
+| `N` | live items with at least one concept | `GraphInner::live_items` (same population as `df`) |
+| `df(a)` | number of **items** containing `a` | `GraphInner::df`, after the F2 fix. This must equal `content_document_frequencies` (`graph_lane.rs:321`); add a test asserting that |
+| `c(a,b)` | number of items in which `a` and `b` co-occur within `WINDOW = 6` | the edge weight (`window_pairs` already makes it once per item) |
+
+The joint count is window-level and the marginals are item-level. This matches the 09-22 design. It inflates PMI roughly uniformly for a fixed seed, which does not change the ranking of that seed's neighbours. Keep it.
+
+### Formula (natural log)
+
+```
+if c(a,b) < 2                    -> 0            (min support)
+pmi   = ln( N·c(a,b) / (df(a)·df(b)) )
+δ     = c/(c+1) · m/(m+1),  m = min(df(a), df(b))    (Pantel & Lin)
+ppmi  = max(0, pmi) · δ
+```
+
+### Does PPMI alone zero the hubs? No. Check against the formula.
+
+- `PMI(h,x) > 0` exactly when `c/df(x) > df(h)/N`, i.e. when `P(h|x) > P(h)`. A word in 10% of items is positive against any partner it appears with in more than 10% of that partner's items. That is most of its partners.
+- PPMI does **bound** a hub. Because `c ≤ min(df)`, `PMI(h,·) ≤ ln(N/df(h))`. With N = 1243 the bound is 3.0 at df 62, 2.3 at df 124, 1.66 at df 237, and 1.34 for `false` (df 324).
+- Example of a hub surviving the floor: seed df 5, hub df 124, c = 5 gives PMI 2.3, δ 0.69, **ppmi 1.6**. That clears a 1.0 floor.
+- A specific neighbour beats it clearly: seed df 3, neighbour df 3, c = 2 gives PMI 5.6, δ 0.5, ppmi 2.8.
+- So PPMI ranks hubs down but does not exclude them. The **neighbour df rule** in (b) excludes them deterministically.
+- Degree is not df. The item-df of `loop` and `files` is **UNVERIFIED**. `graph_inspect` (Stage 2) prints it.
+
+### PPMI's own artefact: containment edges
+
+- A bigram `s_x` is always within the window of its unigram `s`, so `c(s, s_x) = df(s_x)`. That gives `PMI = ln(N/df(s))`, the **maximum achievable** for `s`.
+- Every seed's own bigrams therefore tie at the top of its list. This is the `false → false_json, response_true` result you measured.
+- Rendered as BM25 terms, these re-issue the seed's own token.
+- **Rule:** drop any neighbour that shares a unigram token with any seed.
+
+### Code changes
+
+- **`GraphInner`:** no new fields.
+- **`index_item` / `remove_item`:** increment and decrement `df` over a per-item **deduplicated** set, through one shared helper so the two paths cannot drift. Add a test that fails on the current code: one item containing `word` 10 times gives `df == 1`.
+- **Keep `related()` and `expand_query()` unchanged.** Tests and `graph_health` use them, and they become the RAW control arm.
+- **Add `related_ppmi(&self, seed: &str, k: usize, p: &LaneParams) -> Vec<(String, f64)>`:**
+  - score every neighbour using both edge directions, as `related` does at :407-423;
+  - apply the rules in (b);
+  - sort by ppmi descending, then alphabetically;
+  - truncate **after** scoring.
+- **Add `expand_ppmi(&self, query_concepts: &[String], p: &LaneParams) -> Vec<(String, f64)>`:** implements (b). Use one read lock for the whole call, not one per edge as `expand_query` does at :469.
+- **`LaneParams`** (plain struct with defaults): `max_seed_df_frac 0.05`, `max_seeds 4`, `min_support 2`, `floor 1.0`, `per_seed_k 5`, `max_terms 10`.
+- **Hub rule and `retire_hubs`: leave them as they are.** Tests pin them (`graph.rs:1375-1572`). The neighbour df rule makes their leaks irrelevant to retrieval.
+- **Add an exactness audit example, `graph_exactness`:** recount `window_pairs` directly from the items, with no skip, and compare against edge weights for pairs whose endpoints both have df ≤ 5%·N. If the mismatch rate is above 1%, add stage **1b**: a two-pass rebuild (compute df and N first, then pair). That stage must keep `a_rebuilt_graph_equals_an_incrementally_built_one` passing unmodified. If it cannot, stop and bring it back as a design question; do not change the test.
+
+### Storage: redb tables are no longer required
+
+- The 09-22 Q5 case rested on 1.5 GB RSS, a snapshot, and 9–12 minute consolidations. All of that is gone: about 64 MB (your C92 figure), rebuilt from `ITEMS` at startup.
+- In-memory storage also keeps the leave-one-out subtract/restore cheap.
+- Move to redb only if a later stage measures startup or RSS as a problem. Never add a snapshot file.
+
+## (b) Seed selection and traversal rules
+
+1. **Query concepts:** `extract_concepts(query, &[])`.
+2. **Seeds:** concepts with `2 ≤ df ≤ max(2, ⌊0.05·N⌋)` (62 at N = 1243).
+   - df = 1 is excluded because min support makes its PPMI 0 for every partner.
+   - Sort by ascending df, then longer first, then alphabetically. Keep at most **4**.
+3. **Neighbour filters, all applied before ranking:**
+   - `c ≥ 2`;
+   - neighbour `df ≤ 5%·N` (same rule as seeds, and the one that removes generic-English hubs);
+   - the neighbour shares no unigram token with any seed;
+   - the neighbour is not itself a query concept;
+   - `ppmi ≥ floor` (1.0 to start; tune at Stage 3).
+4. **Per seed:** keep the top **5** by PPMI.
+5. **Aggregate:** a term's score is the **sum** of its PPMI over the seeds that kept it. Ties go to more supporting seeds, then alphabetical. Output the top **10**.
+6. **Hops: 1.** Stated as a rule, not a parameter.
+7. **Empty seed set or empty output:** the lane returns `[]` and retrieval is **byte-identical** to today (tested).
+
+## (c) The reader
+
+The 09-22 third-lane design is **confirmed**, with four corrections.
+
+### Wiring
+
+- **Fusion point:** `retrieve_semantic`, `memory.rs:726`, becomes `reciprocal_rank_fusion(&[vector, fulltext, graph_lane], 60.0)`.
+- Build the lane query from `expand_ppmi` output, run `self.fulltext.search(lane_q, over_fetch)`, and spawn it as a third thread in the existing `thread::scope` (:703).
+- `search_with_type` and MCP inherit the lane through `retrieve_semantic`.
+
+### Corrections to the 09-22 design
+
+1. **Render bigram terms as quoted phrases.** `json_response` becomes `"json response"`; `TEXT` fields index positions. Otherwise tantivy splits it into two generic words. Concepts are alphanumeric plus `_`, so quoting is safe.
+2. **Seed-token stripping** (the containment rule) is required. Without it the lane repeats the BM25 lane and RRF counts the same evidence twice.
+3. **Equal RRF weight is not free.** A lane-only #1 scores 1/61, which beats a vector-only #5 at 1/65. If the harm arm (Stage 3, G2) fails, add a new `weighted_reciprocal_rank_fusion` with the lane at 0.5 and leave the existing function untouched.
+4. **Leave `retrieve_related` unrouted.** Add a doc note pointing to the lane. Do not delete it.
+
+### Flag
+
+- `MemoryConfig::graph_lane_enabled` (default **false**), exposed as `--graph-lane` / `AGENT_MEMORY_GRAPH_LANE`.
+- If the lane is on while `concept_graph_enabled = false`, **startup error**. Failing loudly avoids a silent no-op.
+- The field must be added to every `MemoryConfig` literal in the tests. That is mechanical.
+
+### The lane must not touch
+
+- the embedder input (:688);
+- the primary BM25 string (:712);
+- the topic filter, decay and usage logic (:751-783): lane items pass through them unchanged;
+- `note_surfaced` semantics;
+- `consolidate` and `conflict`: they use `extract_concepts`, which is unchanged; only `df` is fixed.
+
+## (d) Stage order
+
+| # | Build | Measure | Exit criterion |
+|---|---|---|---|
+| **0** | **Fix the harness first** (`graph_lane.rs`). (i) Report the df histogram of chosen seeds and a count of seeds absent after LOO. (ii) New protocol **`masked_seed_recovery`**, described below. (iii) Arms: `PPMI`, `RAW` (same filters as PPMI, ranked by raw weight: this isolates PPMI), `LEGACY` (current `expand_query`, for continuity with 5.7%), `NULL` (described below). (iv) Compute circularity over `concept_sequence` tokens, not `split_whitespace` (:277). (v) Harm arm, described below. | Run on a checksummed copy of the live store. | Synthetic tests: a planted association is recovered by PPMI and not by NULL; a corpus without the association yields ≈ NULL. The F1 share of df = 1 seeds is reported. |
+| **1** | Correct the index: F2 df fix plus the `graph_exactness` audit (1b only if needed). | Audit mismatch rate; all existing tests. | df fix test passes (and fails on the old code); mismatch ≤ 1%; parity and LOO round-trip tests unchanged and green. |
+| **2** | Scoring: `related_ppmi`, `expand_ppmi`, `LaneParams`, and a `graph_inspect <copy> <concept>…` example printing top-5 with ppmi, c and df. | `inspect` on the 30 rarest concepts with df ≥ 3 and the top 30 hubs by degree. | Unit tests: a concept in 100% of items has no PPMI neighbours; c = 1 scores 0; containment neighbours are excluded; a 10–20% hub is excluded by the df rule. Hard check: none of the top-50-degree hubs appears in any rare seed's output. |
+| **3** | **Offline gate:** the full arm matrix. | See (e). | (e) G1–G3. |
+| **4** | Reader behind the flag (default off). **Deploy with `AGENT_MEMORY_CONCEPT_GRAPH=true`, lane off**, and measure production startup time and RSS. | `oneshot` route tests with the lane on and off; a recording `MockEmbedder` proves the embedder input is unchanged; empty expansion gives identical output; p50 latency delta. | Tests green; latency delta < 2 ms p50; RSS delta ≤ 100 MB. |
+| **5** | Ablation replay: `retrieve_semantic` with the lane on vs off. Queries: the `eval.rs` key-segment queries as a proxy set, plus real queries if a source exists (there is no query logging today; see open questions). | Hand-judge 30 divergent top-5s. | Improvements ≥ 2:1 over regressions. |
+| **6** | `AGENT_MEMORY_GRAPH_LANE=true` in `deploy/systemd/amem.service`. | Seven days of spec-04 surfacing counters: share of returned items contributed by the lane. | No regression reports; lane share recorded. |
+| **7** | Thematic mode: see (f). Runs after Stage 3 whatever the outcome. | Sibling recall. | See (f). |
+
+### Harness definitions
+
+- **`masked_seed_recovery`:**
+  - For each item `i`, pick a query concept `q` from `i`'s concepts with `2 ≤ df ≤ 5%·N`, rarest first, whose tokens are not in `i`'s key or tags.
+  - Remove `i` from the graph and expand `q`. Strip `q`'s tokens from the lane query.
+  - Score hit@10 of `i` in BM25 over the lane query alone.
+  - This simulates the case the lane exists for: the user's word is **not in the item**, but its associates are. The lane query never contains `q`, so the fulltext index needs no mutation.
+- **NULL arm:**
+  - For each term the PPMI arm emits, draw one graph concept of the same kind (unigram or bigram) from the same df bucket: {2, 3, 4–5, 6–8, 9–16, 17–32, 33–62}.
+  - Apply the same token-stripping.
+  - Choose deterministically by FNV hash of (target key, slot), so no new dependency is needed.
+- **Harm arm:**
+  - Unmasked seeds with df ≥ 2.
+  - Compare the fused list `[BM25(seed), lane]` against `BM25(seed)` alone at top-10.
+  - Count hits gained and hits lost.
+
+## (e) The threshold, as numbers
+
+**Population.** P = items with an eligible masked seed. I expect P ≈ 900–1100 of 1243 (**UNVERIFIED**: most items have a concept with df between 2 and 62). Stage 0 reports the real P, and every rate below is expressed over it.
+
+**What NULL should score.** For M = 10 terms with mean df about 10:
+- P(the target matches at least one term) ≈ 1 − (1 − 10/1243)^10 ≈ 8%.
+- Given a match, P(top-10 among about 100 matching items) ≈ 10–20%.
+- So **NULL ≈ 1–2% (about 10–20 items)**. The measured value replaces this estimate.
+
+This is why 5.7% currently says nothing: it could be three times chance or no better than chance.
+
+**Gates:**
+- **G1 (effect):** `PPMI@10 − NULL@10 ≥ 10 points`, about **100 items at P ≈ 1000**, with a paired McNemar test against NULL at p < 0.01. At this P, the test alone would pass a gain of about 3 points, so the bar is an effect-size choice. It is anchored to the only external lexical-PPMI number available (arXiv:2608.05724, +11.3 points from raw to PPMI). It is also about 1.75× the best rate measured so far (5.7%), which came from a protocol that could only succeed on df ≥ 2 seeds.
+- **G1b (PPMI matters):** `PPMI ≥ RAW + 5 points`. This settles the candidate-set dispute by outcome, not by argument.
+- **G2 (harm):** gained / lost ≥ 2 **and** lost ≤ 2% of raw hits (about 20 items).
+- **G3 (the bookkeeping guard, the failure seen in the 1.6% run):** the share of `workspace/activity/` rows among recoveries ≤ their share of P + 5 points.
+
+**Outcomes:**
+- All gates pass: the lane goes to Stages 4–6, default on.
+- A gain of 5 to 10 points over NULL, with G2 passing: the lane ships **behind the flag, default off**, and Stage 7 decides its role.
+- Less than 5 points: the local fused lane stops. Stage 7 still runs.
+
+## (f) Where the external evidence applies
+
+**arXiv:2608.28978 (entity graph 0.417 vs flat 0.468; specific-turn recall 0.911 → 0.607):**
+- **Does not apply** to the mechanism. In that system the graph is the carrier of meaning. Here the lane is added to BM25 and vector search over the original text, and RRF only adds candidates.
+- **Applies in two ways:**
+  - Specific-turn lookup is exactly the query class where the lane can hurt. That is why G2 is a hard gate.
+  - Our extraction also discards surface form. The ≥ 4-character filter (`graph.rs:1040`) drops `lnx` and `C39`, which are the very examples CONCEPT-GRAPH.md gives as the graph's purpose. The shape filter drops IDs. Those queries stay with BM25; the lane cannot serve them. Record this in the doc. Do not change the extractor in this plan, because it also drives consolidation's Jaccard similarity.
+
+**GraphRAG-Bench (arXiv:2506.05690):**
+- The "underperforms vanilla RAG" risk applies; G2 covers it.
+- The 2.3× latency does not apply: the lane is one extra tantivy query.
+- The finding that graphs pay on hierarchical or global questions applies directly to query class.
+
+**Query class.** The current harness measures the wrong thing twice: self-retrieval with no vocabulary mismatch, and seeds that leave-one-out deletes. The masked-seed protocol fixes local mismatch, which is the query class a PPMI expansion lane mechanically serves. That remains the **primary gate**.
+
+**Stage 7, the global/thematic mode** ("focus research"):
+- **Sibling recall@20:** with the same masked `q`, the relevant set is the other items in `eval::key_family(i)` (`eval.rs:280`). Families need 3 or more items, and activity families are excluded.
+- Metric: Δ recall@20 of `[BM25(q), lane]` vs `BM25(q)`, with a NULL arm. Gate: +10 points over NULL.
+- **If the local gate fails but this one passes,** the lane ships as an explicit graph reader rather than a fused lane: an `explore` MCP tool and REST route that returns the lane's items plus the expansion terms, so the result is explainable. That still puts the graph in front of user queries, so the goal is unchanged.
+
+## (g) What would prove me wrong
+
+1. **Stage 0 seed histogram.** If under half of the current `ContentConcepts` seeds have df = 1, F1 does not explain the 5.7%, and the harness was not the main problem.
+2. **Masked-seed PPMI ≤ NULL + 3 points.** Then the lexical graph carries no mismatch signal on this corpus. CONCEPT-GRAPH.md's "lossy copy of BM25's signal" argument would be right in substance, even though its PPMI sentence is wrong. Stage 7 would then decide alone.
+3. **PPMI within 2 points of RAW.** Then the 45% candidate-set change is real but has no effect on retrieval.
+4. **G2 fails at lane weight 0.5.** Then the lane helps misses but costs hits, which is the 2608.28978 pattern holding for lexical graphs too.
+
+## What I could not determine from here
+
+- The live corpus is not on this host, so F1's df = 1 share, P, the item-df of the hubs and the F3 mismatch rate are all **UNVERIFIED** until Stages 0–1 run on a copy.
+- Whether the tokenizer splitting bigrams causes the current raw misses. The mechanism is inferred from the `fulltext.rs:336` comment and not measured.
+- There is **no query log.** Nothing in `memory.rs`, `server` or `mcp` records query strings, so Stage 5 relies on proxy queries unless you approve an opt-in capture flag. That is your decision: it creates a new data file.
+- Whether the parity test's corpus contains a concept that crosses the hub cap. This matters only if stage 1b is needed.
+- Startup rebuild time: the brief says about 2 s, CONCEPT-GRAPH.md says about 30 s. Stage 4 measures it on lnx.
