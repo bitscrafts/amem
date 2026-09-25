@@ -90,6 +90,9 @@ pub struct PairedOutcome {
     /// adjacent to — among the RAW expansion terms? High values mean a "recovery"
     /// is mostly the selection rule rather than a vocabulary bridge.
     pub anchor_in_expansion: bool,
+    /// THE DECISIVE ARM: did the anchor-EXCLUDED expansion find the item, when
+    /// raw BM25 on the seed would not have?
+    pub anchor_excluded_hit: bool,
     pub raw_expansion: Vec<String>,
     pub null_expansion: Vec<String>,
 }
@@ -111,6 +114,12 @@ pub struct PairedReport {
     pub anchor_in_expansion: usize,
     /// fix 3: how many raw-arm hits there were (denominator for the share).
     pub raw_arm_hits: usize,
+    /// THE DECISIVE ARM: the raw expansion with the anchor (the item's OWN
+    /// concept) REMOVED. If this collapses to the null level, the lane was
+    /// re-issuing the item's own vocabulary and there is no bridge at all.
+    pub anchor_excluded_recovered: usize,
+    /// Outcomes where the anchor-excluded arm had terms left to query with.
+    pub anchor_excluded_population: usize,
     pub outcomes: Vec<PairedOutcome>,
 }
 
@@ -135,6 +144,15 @@ impl PairedReport {
 
     /// fix 3: the share of raw-arm hits explained by the anchor being in the
     /// expansion. Near 1.0 means the rate measures seed selection, not bridging.
+    /// The decisive rate: recovery with the item's own planted concept REMOVED.
+    pub fn anchor_excluded_rate(&self) -> Option<f64> {
+        if self.raw_bm25_miss == 0 {
+            None
+        } else {
+            Some(self.anchor_excluded_recovered as f64 / self.raw_bm25_miss as f64)
+        }
+    }
+
     pub fn anchor_in_expansion_share(&self) -> Option<f64> {
         if self.raw_arm_hits == 0 {
             None
@@ -354,6 +372,22 @@ pub fn masked_seed_recovery_paired(
         // "recovery" is the selection rule, not a vocabulary bridge.
         let anchor_in_expansion = raw_expansion.iter().any(|t| t == &anchor);
 
+        // THE DECISIVE ARM: drop the anchor (the item's own concept) and query
+        // again. Only here must the lane bridge vocabulary the item does not use.
+        let anchor_excluded: Vec<String> = raw_expansion
+            .iter()
+            .filter(|t| *t != &anchor)
+            .cloned()
+            .collect();
+        let anchor_excluded_hit = !anchor_excluded.is_empty()
+            && crate::graph_lane::contains(index, &anchor_excluded.join(" "), &item.key, lane_k);
+        if !anchor_excluded.is_empty() {
+            rep.anchor_excluded_population += 1;
+        }
+        if !raw_hit && anchor_excluded_hit {
+            rep.anchor_excluded_recovered += 1;
+        }
+
         rep.outcomes.push(PairedOutcome {
             key: item.key.clone(),
             seed,
@@ -361,6 +395,7 @@ pub fn masked_seed_recovery_paired(
             raw_arm_hit,
             null_arm_hit,
             anchor_in_expansion,
+            anchor_excluded_hit,
             raw_expansion,
             null_expansion,
         });

@@ -14,7 +14,7 @@
 
 use agent_memory_core::graph_lane::{index_corpus, load_corpus};
 use agent_memory_core::graph_lane_paired::{
-    SweepMode, fused_harm_arm, masked_seed_recovery_paired, sibling_seed,
+    HarmReport, SweepMode, fused_harm_arm, masked_seed_recovery_paired, sibling_seed,
 };
 
 fn main() {
@@ -23,6 +23,7 @@ fn main() {
         .next()
         .expect("usage: graph_paired <data_dir> [--exact]");
     let exact = args.any(|a| a == "--exact");
+    let want_harm = args.any(|a| a == "--harm");
 
     let items = load_corpus(&std::path::PathBuf::from(&dir));
     let n = items.len();
@@ -103,6 +104,25 @@ fn main() {
         "    of those, anchor was in the expansion   : {}",
         rep.anchor_in_expansion
     );
+    println!();
+    println!("  THE DECISIVE ARM -- anchor (the item's OWN concept) REMOVED:");
+    println!(
+        "    population                               : {}",
+        rep.anchor_excluded_population
+    );
+    println!(
+        "    recovered                                : {}",
+        rep.anchor_excluded_recovered
+    );
+    match rep.anchor_excluded_rate() {
+        Some(r) => println!(
+            "    rate                                     : {:.2}%   <- compare with NULL {:.2}%; if no better, there is NO bridge",
+            100.0 * r,
+            rep.null_rate().map(|n| 100.0 * n).unwrap_or(0.0)
+        ),
+        None => println!("    rate: UNDEFINED"),
+    }
+    println!();
     match rep.anchor_in_expansion_share() {
         Some(s) => println!(
             "    share                                   : {:.1}%   <- near 100% means the rate measures SEED SELECTION, not bridging",
@@ -135,8 +155,15 @@ fn main() {
     );
     println!("  (seed band: 2 <= df <= {hi}; activity families excluded; NO adjacency required)");
 
-    // ---- fix 5: the fused harm arm -------------------------------------------
-    let harm = fused_harm_arm(&items, &index, 1, 10, 10, hi);
+    // ---- fix 5: the fused harm arm (OPT-IN: O(n^2), ~40 min on 1187 items) ---
+    let harm = if want_harm {
+        fused_harm_arm(&items, &index, 1, 10, 10, hi)
+    } else {
+        println!(
+            "\n=== fix 5. FUSED harm arm: SKIPPED (pass --harm; O(n^2) full rebuild per item) ==="
+        );
+        HarmReport::default()
+    };
     println!("\n=== fix 5. FUSED harm arm (what G2 needs) ===");
     println!("  population (unmasked seeds, df >= 2) : {}", harm.total);
     println!("  raw hits                             : {}", harm.raw_hits);

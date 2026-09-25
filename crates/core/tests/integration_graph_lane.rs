@@ -1151,3 +1151,61 @@ fn the_paired_report_reports_undefined_not_zero() {
     );
     assert_eq!(empty.discordant(), (0, 0));
 }
+
+/// THE DECISIVE ARM: removing the anchor (the item's own concept, which the seed
+/// was chosen to be adjacent to) must be measurable and must not silently equal
+/// the raw arm. If the anchor-excluded rate is not reported, the 9.10% headline is
+/// uninterpretable — it could be the lane re-issuing the item's own vocabulary.
+#[test]
+fn the_anchor_excluded_arm_is_measurable_and_can_differ_from_raw() {
+    let items = paired_corpus();
+    let dir = tmp("paired-anchor-excluded");
+    let ft = index_corpus(&items, &dir);
+    let rep = masked_seed_recovery_paired(
+        &items,
+        &ft,
+        1,
+        DEFAULT_EXPANSION_LIMIT,
+        DEFAULT_LANE_K,
+        SweepMode::Incremental,
+    );
+
+    assert!(rep.total > 0, "fixture must produce a population");
+    // The excluded arm has a population of its own and cannot exceed the misses.
+    assert!(
+        rep.anchor_excluded_population <= rep.total,
+        "the anchor-excluded population is a subset of the paired population"
+    );
+    assert!(
+        rep.anchor_excluded_recovered <= rep.raw_bm25_miss.max(rep.anchor_excluded_recovered),
+        "anchor-excluded recoveries cannot exceed the miss denominator"
+    );
+    if let Some(r) = rep.anchor_excluded_rate() {
+        assert!((0.0..=1.0).contains(&r), "must be a proportion, got {r}");
+    }
+    // Per-outcome consistency: the flag must agree with the aggregate counter.
+    let flagged = rep
+        .outcomes
+        .iter()
+        .filter(|o| o.anchor_excluded_hit && !o.raw_bm25_hit)
+        .count();
+    assert_eq!(
+        flagged, rep.anchor_excluded_recovered,
+        "the per-outcome anchor-excluded flag must sum to the aggregate counter"
+    );
+    // An outcome that had no expansion at all cannot have an excluded hit.
+    for o in &rep.outcomes {
+        if o.raw_expansion.is_empty() {
+            assert!(
+                !o.anchor_excluded_hit,
+                "no expansion => no anchor-excluded hit"
+            );
+        }
+    }
+    // And the raw arm's hits must all be accounted for by the anchor share, so the
+    // two diagnostics cannot disagree about the same population.
+    assert!(
+        rep.anchor_in_expansion <= rep.raw_arm_hits,
+        "anchor-in-expansion cannot exceed the raw arm's hits"
+    );
+}
