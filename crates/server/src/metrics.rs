@@ -538,13 +538,27 @@ pub fn default_log_path() -> PathBuf {
 mod tests {
     use super::*;
 
+    /// Write `jsonl` to a scratch file and load it.
+    ///
+    /// The path must be unique PER CALL, not per process: `std::process::id()`
+    /// is shared by every test running in the same test binary, so parallel
+    /// `cargo test` had all of these tests writing the same `metrics.jsonl` and
+    /// reading each other's fixture. That produced 4–7 spurious failures under
+    /// the default parallel runner while passing 10/10 with `--test-threads=1`
+    /// (measured 2026-09-25). The atomic counter restores isolation, so the
+    /// tests are correct under both runners.
     fn series_from(jsonl: &str) -> Series {
-        let dir = std::env::temp_dir().join(format!("amem-metrics-test-{}", std::process::id()));
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("amem-metrics-test-{}-{}", std::process::id(), n));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("metrics.jsonl");
         std::fs::write(&p, jsonl).unwrap();
         let s = load(&p).unwrap();
         let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_dir(&dir);
         s
     }
 

@@ -85,16 +85,28 @@ pub struct MemoryConfig {
     /// `ConceptGraph::expand_query`, and nothing routes to `retrieve_related` —
     /// the REST surface has no related endpoint, the MCP search tool calls
     /// `retrieve_semantic`/`search_with_type`, and consolidation makes no graph
-    /// calls at all. Yet it costs a 1.3 GB JSON snapshot rewritten on every
-    /// commit, ~1.5 GB of resident memory (the graph is held in full and
-    /// reserialised whole), and most of the 9-12 minute consolidation pass.
+    /// calls at all. So switching it off cannot change any retrieval result.
     ///
-    /// So switching it off cannot change any retrieval result, and it removes
-    /// the cost outright. It also makes the graph cheaply rebuildable: because
-    /// it is derived from `ITEMS`, retiring the snapshot loses no knowledge.
+    /// **Cost, re-measured 2026-09-25 on a copy of the live 1241-item store**
+    /// (see register C92 — the numbers that used to be written here were an
+    /// order of magnitude stale): the graph costs **~64 MB RSS and ~2 s of
+    /// startup** (263 MB vs 199 MB and 4 s vs 2 s, graph on vs off), plus one
+    /// `index_item` call inside every write transaction and a `remove_item` on
+    /// archive/merge/evict. The old text here claimed "a 1.3 GB JSON snapshot
+    /// rewritten on every commit, ~1.5 GB resident, most of the 9-12 minute
+    /// consolidation pass" — spec-05 (**#5**) removed the JSON snapshot
+    /// entirely and cut edges 86x, so none of that is true any more, and the
+    /// consolidation figure was never re-measured. Do not cite it.
     ///
-    /// Default `true` preserves today's behaviour; set
-    /// `AGENT_MEMORY_CONCEPT_GRAPH=0` (or `--no-concept-graph`) to disable.
+    /// And turning it off loses no *capability* either: the graph is rebuilt
+    /// from `ITEMS` at startup, so it is cheaply rebuildable and retiring the
+    /// snapshot (already gone) loses no knowledge.
+    ///
+    /// Default `true` preserves today's behaviour for library consumers; set
+    /// `AGENT_MEMORY_CONCEPT_GRAPH=false` (or `--concept-graph false`) to
+    /// disable. NOT `=0` — this is a clap `bool` and it rejects `0` with
+    /// `invalid value '0'` (measured 2026-09-25); only `true`/`false` parse.
+    /// The deployed host unit sets it off explicitly.
     pub concept_graph_enabled: bool,
 }
 

@@ -50,7 +50,7 @@
 //! vector toward the corpus centroid — register C48). Measuring the proposed lane
 //! needs only tantivy + the graph, both local.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::fulltext::FulltextIndex;
 use crate::graph::ConceptGraph;
@@ -201,6 +201,12 @@ pub fn leave_one_out_recovery_seeded(
     use crate::eval::{document_frequencies, rarest_terms};
 
     let df = document_frequencies(items);
+    // KEY/TAG vocabulary (above) cannot rank CONTENT concepts: a content concept
+    // that never happens to also be a key segment or tag is simply absent from
+    // `df`, which is a fact about `df`'s source, not about the concept's rarity.
+    // `ContentConcepts` needs frequency over the SAME vocabulary the graph is
+    // built from — content — so it gets its own map.
+    let content_df = content_document_frequencies(items);
     let mut rep = LooReport::default();
 
     // ONE graph for the whole sweep; each item is subtracted and restored.
@@ -221,11 +227,20 @@ pub fn leave_one_out_recovery_seeded(
             SeedMode::ContentConcepts => {
                 let mut c = crate::graph::extract_concepts(&item.content, &item.metadata.tags);
                 c.sort_by(|a, b| {
-                    let da = df.get(a).copied().unwrap_or(u32::MAX);
-                    let db = df.get(b).copied().unwrap_or(u32::MAX);
-                    // Corpus-rarity: rarer first. Concepts absent from the df map
-                    // are absent from every KEY, so df cannot rank them — treat
-                    // them as rarest (u32::MAX) and let length break the tie.
+                    // Rarer first: a LOWER content-document-frequency sorts
+                    // earlier, so `truncate` below keeps the rarest. A concept
+                    // absent from `content_df` cannot occur — every concept this
+                    // loop considers came from `extract_concepts` over this same
+                    // corpus, so it was necessarily counted at least once — but
+                    // `unwrap_or(0)` still makes the absent case sort FIRST
+                    // (0 is lower than every real, >=1 count), i.e. rarest, not
+                    // last. This is the direction the previous `u32::MAX`
+                    // sentinel got backwards: MAX sorts LAST under `da.cmp(&db)`
+                    // ascending, which pushed exactly the concepts that most
+                    // needed to be treated as rare to the end of the list, where
+                    // `truncate` below drops them.
+                    let da = content_df.get(a).copied().unwrap_or(0);
+                    let db = content_df.get(b).copied().unwrap_or(0);
                     da.cmp(&db)
                         .then_with(|| b.len().cmp(&a.len()))
                         .then_with(|| a.cmp(b))
@@ -290,6 +305,27 @@ pub fn leave_one_out_recovery_seeded(
     }
 
     rep
+}
+
+/// Document frequency of graph CONCEPTS (not key/tag terms) across `items`:
+/// how many items' `extract_concepts` output contains each concept.
+///
+/// This is the correct rarity source for [`SeedMode::ContentConcepts`], as
+/// opposed to `eval::document_frequencies` (built from key segments and tags —
+/// the right vocabulary for [`SeedMode::KeySegments`], but not for content
+/// concepts, most of which never happen to also be a key segment or tag).
+/// `extract_concepts` already returns the per-item SET of concepts (deduplicated
+/// by construction — see its own doc comment), so each concept is counted at
+/// most once per item here, matching `document_frequencies`' "true item count,
+/// not a token count" contract.
+fn content_document_frequencies(items: &[MemoryItem]) -> HashMap<String, u32> {
+    let mut df: HashMap<String, u32> = HashMap::new();
+    for item in items {
+        for concept in crate::graph::extract_concepts(&item.content, &item.metadata.tags) {
+            *df.entry(concept).or_insert(0) += 1;
+        }
+    }
+    df
 }
 
 fn contains(index: &FulltextIndex, query: &str, key: &str, k: usize) -> bool {

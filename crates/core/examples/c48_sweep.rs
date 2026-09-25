@@ -37,7 +37,7 @@ fn main() {
             "{:>6} {:>4} {:>5} {:>8} {:>10} {:>8} {:>10}",
             "seeds", "hop", "limit", "misses", "recovered", "rate", "circular%"
         );
-        let mut best: Option<(f64, String)> = None;
+        let mut best: Option<(f64, usize, usize, String)> = None;
 
         for seeds in [2usize, 3, 4] {
             for hop in [1usize, 2] {
@@ -56,14 +56,20 @@ fn main() {
                         100.0 * rep.circular_expansion_rate()
                     );
                     let label = format!("{mode:?} seeds={seeds} hop={hop} limit={limit}");
-                    if best.as_ref().map(|(b, _)| rate > *b).unwrap_or(true) {
-                        best = Some((rate, label));
+                    if best.as_ref().map(|(b, ..)| rate > *b).unwrap_or(true) {
+                        best = Some((rate, rep.recovered, rep.raw_bm25_miss, label));
                     }
                 }
             }
         }
-        if let Some((rate, label)) = best {
-            println!("  best for {mode:?}: {:.1}%  ({label})\n", 100.0 * rate);
+        if let Some((rate, recovered, misses, label)) = best {
+            // Absolute counts alongside the percentage: a rate on its own hides
+            // whether the miss population was 10 items or 1000, and "6.9%" reads
+            // very differently as "3 of 43" than as "70 of 1000".
+            println!(
+                "  best for {mode:?}: {:.1}%  ({recovered} of {misses} misses recovered)  ({label})\n",
+                100.0 * rate
+            );
         }
     }
 

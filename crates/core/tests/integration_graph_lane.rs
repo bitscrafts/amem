@@ -256,6 +256,78 @@ fn the_sweep_is_deterministic() {
 }
 
 #[test]
+fn content_concepts_seed_picks_the_truly_rare_concept_not_the_key_tagged_one() {
+    // FOUND BY REVIEW: `SeedMode::ContentConcepts` ranked concepts by
+    // `eval::document_frequencies`, which is built from KEY SEGMENTS AND TAGS —
+    // never content. A content concept that never happens to also be a key
+    // segment or tag is simply absent from that map, and the old code sentineled
+    // an absent lookup as `u32::MAX` while sorting ASCENDING, which puts MAX
+    // *last*, not first — the opposite of "treat it as rarest". So the seed
+    // selection kept concepts that merely happened to double as a tag, not the
+    // item's genuinely rare concepts.
+    //
+    // Corpus below: "alpha" is a TAG on every item (making it common — content
+    // df 5 — but giving it a real, low number in the OLD key/tag df map, since
+    // it appears in 5 tags). "raretermzzz" appears ONLY in `t/target`'s content,
+    // never as a key segment or tag anywhere — so under the OLD code it fell
+    // through to the `u32::MAX` sentinel and, sorted ascending, landed LAST.
+    //
+    // With `seed_terms == 1`, the OLD (broken) code picked "alpha" — a concept
+    // that occurs in every item's content, i.e. the LEAST rare one available.
+    // The FIXED code must pick a concept built from "raretermzzz" — the word
+    // that occurs in exactly one item's content, i.e. actually rare. (The exact
+    // winner among the tied-rarest concepts is a bigram containing
+    // "raretermzzz", not the bare unigram — bigrams sharing the same single
+    // occurrence tie at the same content df and the existing, unchanged
+    // tie-break prefers the longer, more specific one. That tie-break is not
+    // what this test is about, so the assertion below checks the property the
+    // fix is FOR — "rare, not the common tagged concept" — rather than pinning
+    // the exact string a tie-break unrelated to this fix happens to prefer.)
+    let items = vec![
+        item("t/target", "alpha raretermzzz filler", &["alpha"]),
+        item("t/o1", "alpha something filler", &["alpha"]),
+        item("t/o2", "alpha something filler", &["alpha"]),
+        item("t/o3", "alpha something filler", &["alpha"]),
+        item("t/o4", "alpha something filler", &["alpha"]),
+    ];
+    let dir = tmp("rare-seed");
+    let ft = index_corpus(&items, &dir);
+
+    let rep = leave_one_out_recovery_seeded(
+        &items,
+        &ft,
+        1,
+        1,
+        DEFAULT_EXPANSION_LIMIT,
+        DEFAULT_LANE_K,
+        SeedMode::ContentConcepts,
+    );
+
+    let target = rep
+        .results
+        .iter()
+        .find(|r| r.key == "t/target")
+        .expect("the target item must be probed");
+
+    assert_eq!(target.seed_terms.len(), 1, "seed_terms=1 was requested");
+    let seed = &target.seed_terms[0];
+    assert_ne!(
+        seed, "alpha",
+        "the seed must not be \"alpha\": it occurs in every item's content \
+         (content df 5) and is the LEAST rare concept available — picking it \
+         means the old key/tag-df bug (or a regression of it) is still active"
+    );
+    assert!(
+        seed.contains("raretermzzz"),
+        "the seed must be built from \"raretermzzz\", the word that occurs in \
+         exactly one item's content (content df 1) — the item's actual rarest \
+         concept; got {seed:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_sweep_actually_applies_leave_one_out() {
     // FOUND BY FALSIFICATION: mutation M1 disabled leave-one-out (the item stayed
     // in the graph) and NO test failed — the round-trip tests exercise the graph
