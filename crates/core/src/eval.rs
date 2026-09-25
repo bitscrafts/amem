@@ -277,7 +277,7 @@ pub fn document_frequencies(items: &[MemoryItem]) -> HashMap<String, u32> {
 
 /// Key family: everything up to the last two segments, with any trailing date
 /// or session id stripped. Two activity rows from the same day are siblings.
-fn key_family(key: &str) -> String {
+pub(crate) fn key_family(key: &str) -> String {
     let parts: Vec<&str> = key.split('/').collect();
     // Drop a trailing date-ish or hash-ish segment, then the leaf.
     let mut keep = parts.len().saturating_sub(1);

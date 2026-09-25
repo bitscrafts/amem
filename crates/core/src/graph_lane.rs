@@ -382,7 +382,7 @@ pub fn leave_one_out_recovery_seeded(
 /// concept through whose constituent words the item plainly contains (the
 /// item's key/tags/content never literally contain an underscore-joined
 /// bigram, so a whole-string check would be vacuous for bigrams).
-fn masked_eligible(concept: &str, item: &MemoryItem) -> bool {
+pub(crate) fn masked_eligible(concept: &str, item: &MemoryItem) -> bool {
     let key_lc = item.key.to_lowercase();
     let content_lc = item.content.to_lowercase();
     let tags_lc: Vec<String> = item
@@ -599,7 +599,7 @@ pub fn masked_seed_recovery(
 /// by construction — see its own doc comment), so each concept is counted at
 /// most once per item here, matching `document_frequencies`' "true item count,
 /// not a token count" contract.
-fn content_document_frequencies(items: &[MemoryItem]) -> HashMap<String, u32> {
+pub(crate) fn content_document_frequencies(items: &[MemoryItem]) -> HashMap<String, u32> {
     let mut df: HashMap<String, u32> = HashMap::new();
     for item in items {
         for concept in crate::graph::extract_concepts(&item.content, &item.metadata.tags) {
@@ -609,7 +609,7 @@ fn content_document_frequencies(items: &[MemoryItem]) -> HashMap<String, u32> {
     df
 }
 
-fn contains(index: &FulltextIndex, query: &str, key: &str, k: usize) -> bool {
+pub(crate) fn contains(index: &FulltextIndex, query: &str, key: &str, k: usize) -> bool {
     index
         .search(query, k)
         .map(|hits| hits.iter().any(|(hit, _)| hit == key))

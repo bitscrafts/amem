@@ -69,6 +69,7 @@ pub mod eval;
 pub mod fulltext;
 pub mod graph;
 pub mod graph_lane;
+pub mod graph_lane_paired;
 pub mod memory;
 pub mod quantize;
 pub mod search;

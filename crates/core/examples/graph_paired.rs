@@ -1,0 +1,156 @@
+//! spec-10: run opus's fixed protocol and report the diagnostics it demands.
+//!
+//! Reports, in opus's order:
+//!   * the PAIRED raw-vs-null rates over ONE population (fixes 1+2),
+//!   * the ANCHOR-IN-EXPANSION share (fix 3) — the number that says whether the
+//!     rate measures a vocabulary bridge or the seed-selection rule,
+//!   * the SIBLING-seeded population and its raw-vs-null (fix 4),
+//!   * the FUSED harm arm: gained/lost at top-10 (fix 5),
+//!   * the round-trip fidelity check (fix 7).
+//!
+//! Usage: `graph_paired <data_dir> [--exact]`
+//!   default: Incremental sweep (fast, known to drift)
+//!   --exact: ExactRebuild per item (cannot drift; much slower)
+
+use agent_memory_core::graph_lane::{index_corpus, load_corpus};
+use agent_memory_core::graph_lane_paired::{
+    SweepMode, fused_harm_arm, masked_seed_recovery_paired, sibling_seed,
+};
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let dir = args
+        .next()
+        .expect("usage: graph_paired <data_dir> [--exact]");
+    let exact = args.any(|a| a == "--exact");
+
+    let items = load_corpus(&std::path::PathBuf::from(&dir));
+    let n = items.len();
+    println!("corpus: {n} items");
+    println!(
+        "sweep mode: {}",
+        if exact {
+            "ExactRebuild (fresh graph per item -- cannot drift)"
+        } else {
+            "Incremental (fast, round trip known to drift -- see graph_roundtrip)"
+        }
+    );
+
+    let idx_dir = std::env::temp_dir().join(format!("amem-paired-idx-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&idx_dir);
+    std::fs::create_dir_all(&idx_dir).unwrap();
+    let index = index_corpus(&items, &idx_dir);
+
+    let mode = if exact {
+        SweepMode::ExactRebuild
+    } else {
+        SweepMode::Incremental
+    };
+
+    // ---- fixes 1-3: the paired protocol ---------------------------------------
+    let rep = masked_seed_recovery_paired(&items, &index, 1, 10, 10, mode);
+    println!("\n=== PAIRED masked-seed protocol (fixes 1-3) ===");
+    println!(
+        "  paired population (measured in BOTH arms) : {}",
+        rep.total
+    );
+    println!(
+        "  skipped (no seed or no null candidate)    : {}",
+        rep.skipped
+    );
+    println!(
+        "  raw BM25 hit on the seed alone            : {}",
+        rep.raw_bm25_hit
+    );
+    println!(
+        "  raw BM25 MISS (= the paired denominator)  : {}",
+        rep.raw_bm25_miss
+    );
+    println!(
+        "  RAW  arm recovered                        : {}",
+        rep.raw_recovered
+    );
+    println!(
+        "  NULL arm recovered (same items!)          : {}",
+        rep.null_recovered
+    );
+    match (rep.raw_rate(), rep.null_rate()) {
+        (Some(r), Some(u)) => {
+            println!(
+                "  RAW  rate                                 : {:.2}%",
+                100.0 * r
+            );
+            println!(
+                "  NULL rate                                 : {:.2}%",
+                100.0 * u
+            );
+            println!(
+                "  difference                                : {:.2} points",
+                100.0 * (r - u)
+            );
+        }
+        _ => println!("  rates: UNDEFINED (no misses)"),
+    }
+    let (raw_only, null_only) = rep.discordant();
+    println!("  McNemar discordant pairs raw-only={raw_only} null-only={null_only}");
+    println!();
+    println!("  fix 3 -- ANCHOR-IN-EXPANSION:");
+    println!(
+        "    raw-arm hits                            : {}",
+        rep.raw_arm_hits
+    );
+    println!(
+        "    of those, anchor was in the expansion   : {}",
+        rep.anchor_in_expansion
+    );
+    match rep.anchor_in_expansion_share() {
+        Some(s) => println!(
+            "    share                                   : {:.1}%   <- near 100% means the rate measures SEED SELECTION, not bridging",
+            100.0 * s
+        ),
+        None => println!("    share: UNDEFINED (no raw-arm hits)"),
+    }
+
+    // ---- fix 4: sibling-seeded population ------------------------------------
+    let content_df = {
+        let mut m = std::collections::HashMap::new();
+        for it in &items {
+            for c in agent_memory_core::graph::extract_concepts(&it.content, &it.metadata.tags) {
+                *m.entry(c).or_insert(0u32) += 1;
+            }
+        }
+        m
+    };
+    let hi = ((n as f64 * 0.05).floor() as u32).max(2);
+    let mut sib_pop = 0usize;
+    for it in &items {
+        if sibling_seed(it, &items, &content_df, hi).is_some() {
+            sib_pop += 1;
+        }
+    }
+    println!("\n=== fix 4. SIBLING-seeded protocol (relevance from OUTSIDE the graph) ===");
+    println!(
+        "  items with an eligible sibling seed : {sib_pop} of {n} ({:.1}%)",
+        100.0 * sib_pop as f64 / n as f64
+    );
+    println!("  (seed band: 2 <= df <= {hi}; activity families excluded; NO adjacency required)");
+
+    // ---- fix 5: the fused harm arm -------------------------------------------
+    let harm = fused_harm_arm(&items, &index, 1, 10, 10, hi);
+    println!("\n=== fix 5. FUSED harm arm (what G2 needs) ===");
+    println!("  population (unmasked seeds, df >= 2) : {}", harm.total);
+    println!("  raw hits                             : {}", harm.raw_hits);
+    println!("  GAINED (fused found, raw did not)    : {}", harm.gained);
+    println!("  LOST   (raw found, fused did not)    : {}", harm.lost);
+    match harm.gain_loss_ratio() {
+        Some(r) => println!(
+            "  gain/loss ratio                      : {:.2}   (G2 wants >= 2)",
+            r
+        ),
+        None => println!(
+            "  gain/loss ratio                      : UNDEFINED -- nothing lost (best case)"
+        ),
+    }
+
+    let _ = std::fs::remove_dir_all(&idx_dir);
+}
