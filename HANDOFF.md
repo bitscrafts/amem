@@ -41,12 +41,46 @@ opus, $1.84, session `0488068b-e03a-49e8-b21a-261be32f7a36` — resumable) gives
 points`**, against a null control the current harness lacks. External evidence is
 in `docs/04-development/2026-09-25-external-research-graph-retrieval.md`.
 
-**In flight: spec-09** (`specs/09-graph-lane-…-and-a-df-that-counts-items.md`,
-committed `e65d27b`) — stage 0–1: rebuild the harness so it can *see* the lane
-(masked-seed protocol + Raw/Null/harm arms), and fix `df`. Both are prerequisites
-for measuring stages 2–3 (the PPMI scoring that was specified on 2026-09-22 and
-**never built**). Its criterion script is three-way verified (FAIL on the pre-fix
-tree, PASS on a simulated fix, FAIL on the wrong shape).
+**spec-09 LANDED (`e65d27b`), then spec-10 — and the lane question is now settled
+on valid evidence.**
+
+- **spec-09** (stage 0–1) rebuilt the harness so it can *see* the lane — masked-seed
+  protocol, Raw/Null/harm arms — and fixed `df`. Criterion three-way verified.
+  Verified by effect: `inflated 7.5% → 0.0%`, empty expansion `98.1% → 0.0%`,
+  hub-cap crossings `124 → 61`. Committed; **then opus re-read it and broke it.**
+- **Opus's re-review found the arms were not comparable**: the Null arm reported
+  **MORE `df=1` seeds (92) than Raw (57)** — impossible, since the Null seed carries
+  the same df as its anchor and its population is a subset. Reproduced exactly.
+- **Cause, measured — the round trip is NOT faithful** (`graph_roundtrip`): fresh
+  rebuild `nodes=137923 edges=1266039`; after a full sweep `nodes=137862 edges=1279440`
+  → nodes **−61**, edges **+13401 growing monotonically**. `index_item` skips pairs
+  touching a retired hub and `remove_item` decrements `live_items` *before*
+  `index_item` restores it, so pairs are re-tested against a different cap than the
+  one they were created under. The arms also drifted differently. **All spec-09
+  recovery rates WITHDRAWN** (C97).
+- **spec-10 (`b4c5e65`, `de30208`, `5b92e1f`)** implemented opus's fixes 1–5. Sonnet
+  went off-plan (loaded `pi-delegate`, launched `pi-workhorse`, exited $0.32, tree
+  untouched); orchestrator implemented it.
+- **THE RESULT — two independent protocols agree:**
+
+  | protocol | graph | null | margin |
+  |---|---|---|---|
+  | masked, **anchor removed** | 2.19% (26/1187) | 0.93% | **1.26 pts** |
+  | sibling, **no adjacency** (881 items) | 2.38% (21) | 0.68% | **1.70 pts** |
+
+  The masked protocol's headline was `9.10%` — but **98.1% of those hits contained
+  the anchor**, the item's own concept the seed was chosen for being adjacent to. It
+  was crediting the lane for re-finding the target's own vocabulary. Opus's G1 bar
+  was **≥ 10 points over null**; both protocols land under 2.
+- **Verdict:** the lexical co-occurrence lane **does not ship as a fused retrieval
+  lane** — a real but small signal, far below the bar. The mechanism argument
+  (`CONCEPT-GRAPH.md`: the lane re-derives a lossy copy of BM25's own signal) is now
+  supported **by measurement from two directions** instead of asserted. **This does
+  not condemn the graph idea** — it condemns that lane/protocol, exactly as opus
+  predicted.
+- **Still open (re-plan stage 7):** thematic/family recall, where the literature says
+  graphs actually pay (arXiv:2506.05690). And the unfaithful round trip. Register
+  C96–C100.
 
 **2026-09-25: the script-sprawl refactor + clippy/fmt zeroing were DEPLOYED and verified.**
 Commits `9e4dc05` (the change) and `460059d` (two installer defects found by running it).
