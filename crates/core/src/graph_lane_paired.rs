@@ -430,6 +430,13 @@ pub fn sibling_seed(
     if fam.starts_with("workspace/activity") {
         return None;
     }
+    // The target's own concepts, computed ONCE. Calling `extract_concepts` inside
+    // the sibling loop made this O(n^2 * tokenize) -- it is what pushed the sibling
+    // sweep past 35 minutes.
+    let own: std::collections::HashSet<String> =
+        extract_concepts(&item.content, &item.metadata.tags)
+            .into_iter()
+            .collect();
     let mut cands: Vec<String> = Vec::new();
     for other in items {
         if other.key == item.key {
@@ -443,7 +450,7 @@ pub fn sibling_seed(
             // A sibling concept the TARGET does not contain, in the usable band.
             if d >= 2
                 && d <= hi_df
-                && !extract_concepts(&item.content, &item.metadata.tags).contains(&c)
+                && !own.contains(&c)
                 && crate::graph_lane::masked_eligible(&c, item)
             {
                 cands.push(c);
@@ -546,6 +553,163 @@ pub fn fused_harm_arm(
             (false, true) => rep.gained += 1,
             (true, false) => rep.lost += 1,
             _ => {}
+        }
+    }
+
+    rep
+}
+
+/// spec-10 fix 4, MEASURED: the sibling-seeded recovery.
+///
+/// The masked protocol is contaminated by construction: its seed is chosen for
+/// being graph-adjacent to the target's own concept, and the decisive arm showed
+/// that removal collapses recovery from 9.10% to 2.19%. Here the seed comes from a
+/// SIBLING item in the same `key_family` and NO adjacency is required, so the
+/// lane's expansion is the only thing connecting seed to target.
+///
+/// Relevance is therefore defined OUTSIDE the graph (the family is a property of
+/// the item keys, not of any edge), which is the property the masked protocol
+/// lacked. Raw BM25 on the sibling seed is the baseline, the graph expansion is
+/// the treatment, and a frequency-matched null is the control.
+#[derive(Debug, Clone, Default)]
+pub struct SiblingReport {
+    /// Items with an eligible sibling seed AND a bucket-matched null candidate.
+    pub total: usize,
+    pub skipped: usize,
+    /// Raw BM25 on the sibling seed alone found the target.
+    pub raw_hits: usize,
+    /// Graph expansion of the sibling seed found the target.
+    pub graph_hits: usize,
+    /// Frequency-matched null expansion found the target.
+    pub null_hits: usize,
+    /// Where raw missed: graph recovered / null recovered (the paired pair).
+    pub graph_recovered: usize,
+    pub null_recovered: usize,
+}
+
+impl SiblingReport {
+    /// Raw BM25's own hit rate — how often the sibling's words reach the target.
+    pub fn raw_rate(&self) -> Option<f64> {
+        if self.total == 0 {
+            None
+        } else {
+            Some(self.raw_hits as f64 / self.total as f64)
+        }
+    }
+
+    /// The treatment rate over items raw MISSED.
+    pub fn graph_rate(&self) -> Option<f64> {
+        self.raw_miss().map(|m| {
+            if m == 0 {
+                0.0
+            } else {
+                self.graph_recovered as f64 / m as f64
+            }
+        })
+    }
+
+    pub fn null_rate(&self) -> Option<f64> {
+        self.raw_miss().map(|m| {
+            if m == 0 {
+                0.0
+            } else {
+                self.null_recovered as f64 / m as f64
+            }
+        })
+    }
+
+    fn raw_miss(&self) -> Option<usize> {
+        if self.total == 0 {
+            None
+        } else {
+            Some(self.total - self.raw_hits)
+        }
+    }
+}
+
+/// Run the sibling-seeded protocol over a corpus.
+pub fn sibling_seed_recovery(
+    items: &[MemoryItem],
+    index: &FulltextIndex,
+    hop: usize,
+    expansion_limit: usize,
+    lane_k: usize,
+    hi_df: u32,
+) -> SiblingReport {
+    let content_df = crate::graph_lane::content_document_frequencies(items);
+    let mut rep = SiblingReport::default();
+
+    // One shared graph; the LOO subtraction happens per item. (The round trip is
+    // known to drift -- graph_roundtrip -- which is why the exact mode exists; the
+    // sibling arm is reported alongside, not instead of, that measurement.)
+    let shared = ConceptGraph::new();
+    let all = items
+        .iter()
+        .map(|i| (i.content.as_str(), i.metadata.tags.as_slice()));
+    shared.rebuild_from_items(all);
+
+    for item in items {
+        let Some(seed) = sibling_seed(item, items, &content_df, hi_df) else {
+            rep.skipped += 1;
+            continue;
+        };
+
+        // Bucket-matched null candidate must exist, or the arms are not comparable.
+        let want_bucket = df_bucket(content_df.get(&seed).copied().unwrap_or(0));
+        let want_bigram = is_bigram(&seed);
+        let has_null = content_df.iter().any(|(c, d)| {
+            df_bucket(*d) == want_bucket && is_bigram(c) == want_bigram && c.as_str() != seed
+        });
+        if !has_null {
+            rep.skipped += 1;
+            continue;
+        }
+
+        let raw_hit = crate::graph_lane::contains(index, &seed, &item.key, lane_k);
+
+        let seed_vec = vec![seed.clone()];
+        let mut expansion = shared.expand_query(&seed_vec, hop, expansion_limit);
+        expansion.retain(|t| t != &seed);
+
+        let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
+        taken.insert(seed.clone());
+        let mut null_expansion: Vec<String> = Vec::with_capacity(expansion.len());
+        let mut replaceable = true;
+        for (slot, t) in expansion.iter().enumerate() {
+            match null_replacement(t, slot, &item.key, &content_df, &mut taken) {
+                Some(r) => null_expansion.push(r),
+                None => {
+                    replaceable = false;
+                    break;
+                }
+            }
+        }
+        if !replaceable {
+            rep.skipped += 1;
+            continue;
+        }
+
+        rep.total += 1;
+        let graph_hit = !expansion.is_empty()
+            && crate::graph_lane::contains(index, &expansion.join(" "), &item.key, lane_k);
+        let null_hit = !null_expansion.is_empty()
+            && crate::graph_lane::contains(index, &null_expansion.join(" "), &item.key, lane_k);
+
+        if raw_hit {
+            rep.raw_hits += 1;
+        } else {
+            if graph_hit {
+                rep.graph_recovered += 1;
+            }
+            if null_hit {
+                rep.null_recovered += 1;
+            }
+        }
+        if graph_hit {
+            rep.graph_hits += 1;
+        }
+        if null_hit {
+            rep.null_hits += 1;
         }
     }
 

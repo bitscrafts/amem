@@ -15,6 +15,7 @@
 use agent_memory_core::graph_lane::{index_corpus, load_corpus};
 use agent_memory_core::graph_lane_paired::{
     HarmReport, SweepMode, fused_harm_arm, masked_seed_recovery_paired, sibling_seed,
+    sibling_seed_recovery,
 };
 
 fn main() {
@@ -154,6 +155,33 @@ fn main() {
         100.0 * sib_pop as f64 / n as f64
     );
     println!("  (seed band: 2 <= df <= {hi}; activity families excluded; NO adjacency required)");
+    let sib = sibling_seed_recovery(&items, &index, 1, 10, 10, hi);
+    println!();
+    println!("  --- the HONEST test: relevance defined OUTSIDE the graph ---");
+    println!("    paired population          : {}", sib.total);
+    println!("    skipped                    : {}", sib.skipped);
+    println!(
+        "    raw BM25 HITS (sibling seed): {}  ({:.2}%)",
+        sib.raw_hits,
+        100.0 * sib.raw_rate().unwrap_or(0.0)
+    );
+    println!(
+        "    RAW MISS                   : {}",
+        sib.total - sib.raw_hits
+    );
+    println!("    GRAPH recovered on misses  : {}", sib.graph_recovered);
+    println!("    NULL  recovered on misses  : {}", sib.null_recovered);
+    match (sib.graph_rate(), sib.null_rate()) {
+        (Some(g), Some(u)) => {
+            println!("    GRAPH rate                 : {:.2}%", 100.0 * g);
+            println!("    NULL  rate                 : {:.2}%", 100.0 * u);
+            println!(
+                "    difference                 : {:.2} points",
+                100.0 * (g - u)
+            );
+        }
+        _ => println!("    rates: UNDEFINED"),
+    }
 
     // ---- fix 5: the fused harm arm (OPT-IN: O(n^2), ~40 min on 1187 items) ---
     let harm = if want_harm {
