@@ -89,7 +89,102 @@ C84  CLOSED · C86/C87 CLOSED (the zero-gate) · C88/C89/C90 CLOSED
    today, so they protect nothing. Specs are the author's to change (C80 precedent).
 
 
-## Next steps for whoever picks this up
+## 2026-09-25 (later) — the concept graph: measured properly, then turned OFF
+
+**User's question:** *"GRAPH — turn it on as a separate RRF lane and measure with
+`c48_sweep` against 6.9%, OR turn it off (`concept_graph_enabled: false`) and stop
+paying."*
+
+**Both halves of that premise turned out to be wrong, so it was re-measured before
+deciding. That re-measurement is the substance of this work.**
+
+### The cost was stale by an order of magnitude (register C92)
+
+The stored finding said *"1.3 GB `concept-graph.json` / 1.94 GB RSS / 9-12 min
+consolidation"*. That was measured **before spec-05**, which removed the JSON
+snapshot entirely and cut edges **86x** (87,120,804 → 1,126,740). Measured today on
+a copy of the live store:
+
+| | graph ON | graph OFF |
+|---|---|---|
+| startup | 4 s | 2 s |
+| RSS | 263 MB | 199 MB |
+
+So **~64 MB and ~2 s** — not 1.5 GB. And the 9-12 min consolidation figure has **no
+current measurement behind it at all** (the metrics series has no timing field, the
+summary log has no duration). At 1.5 GB the answer is obvious; at 64 MB the question
+becomes whether the graph earns its keep by retrieval value — a different question.
+
+### The benchmark was measured with a broken instrument (register C93)
+
+`c48_sweep`'s `ContentConcepts` mode is meant to seed with an item's **rarest**
+content concepts. It ranked them by a `df` map that **contains no content
+vocabulary**: `eval.rs:268` builds it from `candidate_terms`, which reads
+`item.metadata.tags` and `item.key.split('/')` and never touches `item.content`.
+Absent concepts got `u32::MAX` and — under an **ascending** sort — went **LAST**,
+while the comment beside it claimed "treat them as rarest". `truncate()` then kept
+the concepts the code had just called *least* rare.
+
+So the seeds behind 6.9% were content concepts that happen to also appear in keys,
+and keys are BM25-indexed — the measurement was biased toward vocabulary BM25
+already reaches. Fixed to rank by content df over `extract_concepts`, rarest first,
+absent ⇒ 0, with a **falsified** regression test (fails against the old lookup with
+`the seed must not be "alpha"`, passes against the fix).
+
+### Re-measured on the live 1243-item corpus, corrected instrument
+
+```
+KeySegments      best 1.3%   (2 of 151 misses)
+ContentConcepts  best 5.7%   (8 of 141)
+```
+
+The fix **did help** (best ContentConcepts 3.5% → 5.7%), which confirms the bug was
+real and was suppressing the number. But 8 recovered items out of 1241 is nowhere
+near decisive — and the recorded 6.9% is **not reproducible here anyway**, because it
+came from a **1116-item** corpus while the store now holds 1243.
+
+### Decision: OFF in production (`5e790c8`)
+
+`Environment=AGENT_MEMORY_CONCEPT_GRAPH=false` in `deploy/systemd/amem.service`.
+Justified on correct grounds — no reader, and the lane that would have given it one
+does not ship — and **free to reverse**, since the graph rebuilds from `ITEMS` at
+startup. The code, the flag and the tests all stay; only the deployed host turns it
+off.
+
+**Verified on the host by pid attribution**, not by absence of a log line:
+
+```
+graph-rebuild lines today:  1  -> pid=2492128   (the OLD process)
+graph rebuilds by new pid:  0  -> pid=2601687   (graph OFF)
+RSS: 400,700 kB + 11h43m uptime  ->  203,588 kB settled   (~197 MB freed)
+```
+
+**A trap caught before it shipped:** the disable value is `false`, **not** `0` — clap
+rejects `=0` with `invalid value '0'`. The field's doc comment *and* the first draft
+of the unit both said `=0`, either of which would have made the service **fail to
+start**. Both corrected, and the doc comment (which carried the stale 1.3 GB figures
+verbatim) now carries the measured ones.
+
+**Also fixed en route:** a latent test-isolation bug in `metrics.rs` — fixture paths
+keyed on `process::id()`, shared by every test in a parallel run, so they read each
+other's fixture (4-7 spurious failures; 10/10 when run serially). Now unique per call.
+
+**Gates after the change:** clippy **0** · fmt **0** · xtask lint/fmt OK ·
+**43 binaries, 388 pass, 0 fail**.
+
+### Open from this work
+
+- **C93's second half is untested:** `CONCEPT-GRAPH.md` claims *"PPMI only reorders,
+  the candidate set is unchanged"*, but in code the per-seed truncation
+  (`graph.rs:394`, `related(concept, 20)` by **raw** weight, applied before combining)
+  **is** where the candidate set is decided. That claim should be tested, not assumed.
+- **Consolidation time is still UNMEASURED.** If anyone wants to argue the graph
+  costs in consolidation, measure it first: three `POST /v1/memory/consolidate` runs
+  on a store copy with the graph on and three with it off.
+- The `--append` metrics row at 08:05 will be the first produced under the new unit;
+  it runs `amem metrics --append` and does not touch the graph either way.
+
+
 
 * **Nothing is pending from this change.** It is committed (`460059d`) and deployed
   (`0.1.0+9e4dc05`), verified through `/v1/health` and by running the timer's service.
