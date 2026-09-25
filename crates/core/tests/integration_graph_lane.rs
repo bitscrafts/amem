@@ -1072,7 +1072,15 @@ fn the_fused_harm_arm_can_observe_losses() {
     let items = paired_corpus();
     let dir = tmp("fused-harm");
     let ft = index_corpus(&items, &dir);
-    let harm = fused_harm_arm(&items, &ft, 1, DEFAULT_EXPANSION_LIMIT, DEFAULT_LANE_K, 62);
+    let harm = fused_harm_arm(
+        &items,
+        &ft,
+        1,
+        DEFAULT_EXPANSION_LIMIT,
+        DEFAULT_LANE_K,
+        62,
+        SweepMode::Incremental,
+    );
 
     assert!(harm.total > 0, "the fixture must produce a population");
     assert!(

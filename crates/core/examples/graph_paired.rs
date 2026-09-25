@@ -185,7 +185,7 @@ fn main() {
 
     // ---- fix 5: the fused harm arm (OPT-IN: O(n^2), ~40 min on 1187 items) ---
     let harm = if want_harm {
-        fused_harm_arm(&items, &index, 1, 10, 10, hi)
+        fused_harm_arm(&items, &index, 1, 10, 10, hi, mode)
     } else {
         println!(
             "\n=== fix 5. FUSED harm arm: SKIPPED (pass --harm; O(n^2) full rebuild per item) ==="

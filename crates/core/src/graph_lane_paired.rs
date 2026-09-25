@@ -504,9 +504,22 @@ pub fn fused_harm_arm(
     expansion_limit: usize,
     lane_k: usize,
     hi_df: u32,
+    mode: SweepMode,
 ) -> HarmReport {
     let mut rep = HarmReport::default();
     let content_df = crate::graph_lane::content_document_frequencies(items);
+
+    // One graph for the whole sweep in `Incremental`, as the other protocols do.
+    // Rebuilding per item was O(n^2) -- on 1187 items that is ~1186 full rebuilds
+    // and it did not finish inside 40 minutes. `ExactRebuild` keeps the old
+    // per-item behaviour for when the drift is the thing being tested.
+    let shared = ConceptGraph::new();
+    if mode == SweepMode::Incremental {
+        let all = items
+            .iter()
+            .map(|i| (i.content.as_str(), i.metadata.tags.as_slice()));
+        shared.rebuild_from_items(all);
+    }
 
     for item in items {
         let own = extract_concepts(&item.content, &item.metadata.tags);
@@ -525,14 +538,27 @@ pub fn fused_harm_arm(
         }
         rep.total += 1;
 
-        // The leave-one-out graph: a fresh rebuild, since the round trip is not
-        // faithful (this is the same reasoning as SweepMode::ExactRebuild).
-        let g = ConceptGraph::new();
-        let others = items
-            .iter()
-            .filter(|i| i.key != item.key)
-            .map(|i| (i.content.as_str(), i.metadata.tags.as_slice()));
-        g.rebuild_from_items(others);
+        // The leave-one-out graph: subtract the item, measure, restore. The round
+        // trip is NOT faithful over a sweep (graph_roundtrip: nodes -61, edges
+        // +13401), which is exactly why ExactRebuild exists; the harm arm reports
+        // its mode so the drift is never silently assumed away.
+        let scratch;
+        let g: &ConceptGraph = match mode {
+            SweepMode::ExactRebuild => {
+                scratch = ConceptGraph::new();
+                let others = items
+                    .iter()
+                    .filter(|i| i.key != item.key)
+                    .map(|i| (i.content.as_str(), i.metadata.tags.as_slice()));
+                scratch.rebuild_from_items(others);
+                &scratch
+            }
+            SweepMode::Incremental => {
+                // Subtract, measure, restore -- the same round trip the others use.
+                shared.remove_item(&item.content, &item.metadata.tags);
+                &shared
+            }
+        };
 
         let raw_q = seed.join(" ");
         let raw_hit = crate::graph_lane::contains(index, &raw_q, &item.key, lane_k);
@@ -553,6 +579,12 @@ pub fn fused_harm_arm(
             (false, true) => rep.gained += 1,
             (true, false) => rep.lost += 1,
             _ => {}
+        }
+
+        // Restore the item so the next iteration measures the same graph state
+        // (only in Incremental; ExactRebuild never mutated the shared graph).
+        if mode == SweepMode::Incremental {
+            shared.index_item(&item.content, &item.metadata.tags);
         }
     }
 
