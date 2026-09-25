@@ -85,7 +85,7 @@ fn main() {
         .filter(|c| {
             let mut d = 0u32;
             for it in &items {
-                if extract_concepts(&it.content, &it.metadata.tags).contains(&***c) {
+                if extract_concepts(&it.content, &it.metadata.tags).contains(***c) {
                     d += 1;
                 }
             }
