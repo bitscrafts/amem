@@ -12,14 +12,14 @@
 //! and never names `AgentMemory` directly.
 
 // `config` is stored for use by Stage 5 (quantizer recalibration in
-// `consolidate()`). `result_large_err` is a crate-wide design concern
-// deferred to a later stage. Suppress lints until the relevant stages land.
-// `llm_config` is always stored even when the `llm` feature is absent so
-// that the struct layout is stable; when the feature is absent the field
-// type collapses to `()` (zero-size), but we use `Option<()>` which is 1
+// `consolidate()`). `llm_config` is always stored even when the `llm` feature is
+// absent so that the struct layout is stable; when the feature is absent the
+// field type collapses to `()` (zero-size), but we use `Option<()>` which is 1
 // byte — acceptable. We gate the actual LlmConfig type behind `#[cfg]`.
-#![allow(dead_code, clippy::result_large_err)]
-
+//
+// The former `clippy::result_large_err` allowance here is gone: `Error` is now 88
+// bytes (boxed `redb::TransactionError`), under the lint's threshold.
+#![allow(dead_code)]
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -626,7 +626,7 @@ impl AgentMemory {
         let mut items: Vec<MemoryItem> = items_opt.into_iter().flatten().collect();
 
         // Sort most-recent first.
-        items.sort_by(|a, b| b.metadata.timestamp.cmp(&a.metadata.timestamp));
+        items.sort_by_key(|b| std::cmp::Reverse(b.metadata.timestamp));
         items.truncate(limit);
         // spec-04 R3: this path has its OWN truncate and does not go through
         // `retrieve_semantic` (the spec's single-site premise was wrong), so it
@@ -649,7 +649,7 @@ impl AgentMemory {
         let mut items: Vec<MemoryItem> = items_opt.into_iter().flatten().collect();
 
         // Sort most-recent first.
-        items.sort_by(|a, b| b.metadata.timestamp.cmp(&a.metadata.timestamp));
+        items.sort_by_key(|b| std::cmp::Reverse(b.metadata.timestamp));
         items.truncate(limit);
         // spec-04 R3: own truncate, own count (see retrieve_for_topic).
         let now = Utc::now().timestamp();

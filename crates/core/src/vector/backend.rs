@@ -18,10 +18,6 @@
 //! trait and be wired into `AgentMemory::new`'s single match statement in
 //! `memory.rs` — no other file changes.
 
-// The crate-wide Error enum has a large variant. Fixing requires boxing in
-// error.rs, deferred to a cross-cutting clean-up stage.
-#![allow(clippy::result_large_err)]
-
 use crate::error::Result;
 
 /// Backend-agnostic approximate nearest-neighbour vector index.

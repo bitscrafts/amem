@@ -1,0 +1,34 @@
+[Unit]
+# amem metrics append — the nightly writer of the metrics series.
+#
+# WHY THIS IS NOT `amem-job@amem-metrics-append.sh.service` ANY MORE
+#
+# That template's `ExecStart=/home/mvcorrea/.local/bin/%i` runs a bare program
+# name, which worked while this job was a shell script. It is now a SUBCOMMAND of
+# the binary, so it needs arguments — `amem metrics --append` — and a template
+# that takes `%i` as an executable path cannot express that.
+#
+# Moving it into the binary is the point: the host has no repo checkout (register
+# C85), so a script under ~/.local/bin is a second artifact that can drift from
+# the repo. `amem metrics --append` ships inside the binary that is already
+# deployed and cannot drift (register C84 — a stale deployed script went unnoticed
+# for ~8 hours because nothing compares the two sides).
+#
+# The environment defaults to the script's, so the replacement is behaviour-
+# neutral: AMEM_STATE_DIR / AMEM_METRICS_LOG are read the same way, and the
+# subcommand always exits 0 so a metrics failure can never fail this unit.
+Description=amem metrics append (nightly series writer)
+After=amem.service
+
+[Service]
+Type=oneshot
+Environment=AMEM_STATE_DIR=%h/.local/state/amem
+Environment=AMEM_METRICS_LOG=%h/.local/state/amem/metrics.jsonl
+ExecStart=/home/mvcorrea/.local/bin/amem metrics --append
+# A job that overlaps the next tick would race the consolidate (redb is
+# single-writer). Refuse rather than queue: a skipped run is visible, a
+# concurrent one is corruption.
+RefuseManualStart=no
+TimeoutStartSec=1800
+Nice=10
+IOSchedulingClass=idle

@@ -7,7 +7,7 @@
 mod test_support;
 
 use agent_memory_core::config::{MemoryConfig, VectorBackendKind};
-use agent_memory_core::consolidate::{merge_winner_is_a, ConsolidateOptions};
+use agent_memory_core::consolidate::{ConsolidateOptions, merge_winner_is_a};
 use agent_memory_core::embedder::MockEmbedder;
 use agent_memory_core::memory::AgentMemory;
 use agent_memory_core::types::{MemoryItem, MemoryScope, Metadata};
@@ -578,10 +578,7 @@ async fn test_rescore_disabled_by_default() {
 /// Build a memory with one item whose decayed importance is far below
 /// `decay_floor` (importance 0.01, timestamp 300 days old → 0.01 × 0.5^(300/29.5)
 /// ≈ 0.0000095 < 0.05), and return the memory plus the key.
-async fn pinned_case(
-    name: &str,
-    tags: Vec<&str>,
-) -> (AgentMemory, String, ConsolidateOptions) {
+async fn pinned_case(name: &str, tags: Vec<&str>) -> (AgentMemory, String, ConsolidateOptions) {
     let data_dir = test_support::tmp_workspace(name);
     let config = MemoryConfig {
         data_dir,
@@ -666,8 +663,7 @@ async fn an_unpinned_item_archives_exactly_as_before() {
 /// `"pinned "` (trailing space) are NOT the pin tag.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pin_matching_is_exact() {
-    let (memory, _key, opts) =
-        pinned_case("spec03-exact", vec!["type:pinned", "pinned "]).await;
+    let (memory, _key, opts) = pinned_case("spec03-exact", vec!["type:pinned", "pinned "]).await;
 
     let report = memory.consolidate(opts).await.unwrap();
 
@@ -780,7 +776,10 @@ async fn archive_grace_days_is_honoured() {
         })
         .await
         .unwrap();
-    assert_eq!(first.memories_archived, 1, "run 1 must archive the stale item");
+    assert_eq!(
+        first.memories_archived, 1,
+        "run 1 must archive the stale item"
+    );
 
     let long_grace = memory
         .consolidate(ConsolidateOptions {
@@ -884,5 +883,8 @@ fn a_pinned_item_wins_a_merge_against_a_higher_importance_partner() {
     // Both pinned: falls back to importance (neither is privileged).
     let both_a = mk("a", vec!["pinned"], 0.2);
     let both_b = mk("b", vec!["pinned"], 0.8);
-    assert!(merge_winner_is_a(&both_b, &both_a), "both pinned -> importance decides");
+    assert!(
+        merge_winner_is_a(&both_b, &both_a),
+        "both pinned -> importance decides"
+    );
 }

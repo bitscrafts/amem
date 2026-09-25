@@ -1,7 +1,7 @@
 //! `GET /v1/memory/{topic}/search?q=&k=` — hybrid RRF search.
 
-use axum::extract::{Path, Query, State};
 use axum::Json;
+use axum::extract::{Path, Query, State};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
@@ -54,7 +54,12 @@ pub async fn search(
 ) -> Result<Json<SearchResponse>, ApiError> {
     let results = state
         .memory
-        .search_with_type(&params.q, &topic, params.k.unwrap_or(10), params.type_filter)
+        .search_with_type(
+            &params.q,
+            &topic,
+            params.k.unwrap_or(10),
+            params.type_filter,
+        )
         .await?;
     let scored: Vec<ScoredItem> = results
         .into_iter()

@@ -75,7 +75,11 @@ async fn test_store_100_items_fast() {
     let start = Instant::now();
     for i in 0..100 {
         memory
-            .store_insight(&format!("perf/item-{i}"), &content_for(i), topic_meta("perf"))
+            .store_insight(
+                &format!("perf/item-{i}"),
+                &content_for(i),
+                topic_meta("perf"),
+            )
             .await
             .unwrap_or_else(|e| panic!("store_insight({i}) failed: {e}"));
     }
@@ -135,7 +139,11 @@ async fn test_commit_batching() {
 
     for i in 0..100 {
         memory
-            .store_insight(&format!("batch/item-{i}"), &content_for(i), topic_meta("batch"))
+            .store_insight(
+                &format!("batch/item-{i}"),
+                &content_for(i),
+                topic_meta("batch"),
+            )
             .await
             .unwrap_or_else(|e| panic!("store_insight({i}) failed: {e}"));
     }
@@ -173,10 +181,16 @@ async fn test_embed_batch_matches_single() {
     use agent_memory_core::embedder::Embedder;
 
     let embedder = MockEmbedder::new(DIM);
-    let texts: Vec<String> = (0..5).map(|i| format!("batch embedding text {i}")).collect();
+    let texts: Vec<String> = (0..5)
+        .map(|i| format!("batch embedding text {i}"))
+        .collect();
 
     let batch = embedder.embed_batch(&texts).await.expect("embed_batch");
-    assert_eq!(batch.len(), texts.len(), "embed_batch must return one vector per input");
+    assert_eq!(
+        batch.len(),
+        texts.len(),
+        "embed_batch must return one vector per input"
+    );
 
     for (text, batch_vec) in texts.iter().zip(&batch) {
         let single = embedder.embed(text).await.expect("embed");
@@ -198,7 +212,11 @@ async fn test_drop_flushes_or_shutdown_flushes() {
 
     for i in 0..5 {
         memory
-            .store_insight(&format!("drop/item-{i}"), &content_for(i), topic_meta("drop"))
+            .store_insight(
+                &format!("drop/item-{i}"),
+                &content_for(i),
+                topic_meta("drop"),
+            )
             .await
             .unwrap_or_else(|e| panic!("store_insight({i}) failed: {e}"));
     }

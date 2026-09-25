@@ -1,7 +1,7 @@
 //! `GET /v1/memory/{topic}/tag/{tag}` — tag lookup.
 
-use axum::extract::{Path, State};
 use axum::Json;
+use axum::extract::{Path, State};
 use serde::Serialize;
 
 use crate::error::ApiError;
@@ -39,9 +39,7 @@ pub async fn by_tag(
         .filter(|item| match &item.metadata.scope {
             MemoryScope::Global => true,
             MemoryScope::Topic(t) => t == &topic || item.metadata.topic == topic,
-            MemoryScope::Shared(topics) => {
-                item.metadata.topic == topic || topics.contains(&topic)
-            }
+            MemoryScope::Shared(topics) => item.metadata.topic == topic || topics.contains(&topic),
         })
         .collect();
     Ok(Json(TagResponse { items }))

@@ -56,32 +56,87 @@ fn metadata(topic: &str, tags: &[&str]) -> Metadata {
 /// Twenty varied (key, topic, content) fixtures spanning three topics.
 fn corpus() -> Vec<(String, String, String)> {
     let entries: [(&str, &str); 20] = [
-        ("async", "tokio async runtime scheduling with worker threads"),
-        ("async", "process pooling reduces agent spawn latency tenfold"),
-        ("async", "blocking tasks belong on a dedicated executor pool"),
-        ("async", "channel backpressure prevents unbounded queue growth"),
-        ("async", "cooperative yielding keeps the scheduler responsive"),
-        ("async", "structured concurrency simplifies task cancellation"),
-        ("async", "work stealing balances load across runtime workers"),
-        ("vector", "int8 scalar quantization compresses embeddings fourfold"),
-        ("vector", "hnsw graphs trade memory for sublinear nearest neighbour search"),
-        ("vector", "cosine similarity favours direction over magnitude"),
-        ("vector", "product quantization achieves higher compression ratios"),
-        ("vector", "calibration samples determine the quantizer codebook range"),
+        (
+            "async",
+            "tokio async runtime scheduling with worker threads",
+        ),
+        (
+            "async",
+            "process pooling reduces agent spawn latency tenfold",
+        ),
+        (
+            "async",
+            "blocking tasks belong on a dedicated executor pool",
+        ),
+        (
+            "async",
+            "channel backpressure prevents unbounded queue growth",
+        ),
+        (
+            "async",
+            "cooperative yielding keeps the scheduler responsive",
+        ),
+        (
+            "async",
+            "structured concurrency simplifies task cancellation",
+        ),
+        (
+            "async",
+            "work stealing balances load across runtime workers",
+        ),
+        (
+            "vector",
+            "int8 scalar quantization compresses embeddings fourfold",
+        ),
+        (
+            "vector",
+            "hnsw graphs trade memory for sublinear nearest neighbour search",
+        ),
+        (
+            "vector",
+            "cosine similarity favours direction over magnitude",
+        ),
+        (
+            "vector",
+            "product quantization achieves higher compression ratios",
+        ),
+        (
+            "vector",
+            "calibration samples determine the quantizer codebook range",
+        ),
         ("vector", "recall degrades when ef search is set too low"),
-        ("vector", "embedding dimensionality drives index memory footprint"),
-        ("graph", "concept cooccurrence graphs enable query expansion"),
-        ("graph", "reciprocal rank fusion merges heterogeneous rankings"),
+        (
+            "vector",
+            "embedding dimensionality drives index memory footprint",
+        ),
+        (
+            "graph",
+            "concept cooccurrence graphs enable query expansion",
+        ),
+        (
+            "graph",
+            "reciprocal rank fusion merges heterogeneous rankings",
+        ),
         ("graph", "temporal decay downweights stale memory items"),
-        ("graph", "petgraph adjacency structures support weighted traversal"),
+        (
+            "graph",
+            "petgraph adjacency structures support weighted traversal",
+        ),
         ("graph", "bigram concepts capture short phrase semantics"),
-        ("graph", "hybrid retrieval combines lexical and semantic evidence"),
+        (
+            "graph",
+            "hybrid retrieval combines lexical and semantic evidence",
+        ),
     ];
     entries
         .iter()
         .enumerate()
         .map(|(i, (topic, content))| {
-            (format!("{topic}/item-{i}"), topic.to_string(), content.to_string())
+            (
+                format!("{topic}/item-{i}"),
+                topic.to_string(),
+                content.to_string(),
+            )
         })
         .collect()
 }

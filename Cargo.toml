@@ -5,6 +5,9 @@ members = [
     "crates/mcp",
     "crates/server",
 ]
+exclude = [
+    "xtask",
+]
 
 # NOTE: this is a standalone Cargo workspace, deliberately NOT a member of any
 # parent workspace. Standard multi-crate layout: every crate lives under
@@ -13,6 +16,24 @@ members = [
 # `cargo -p agent-memory-core` and directory listing both stay meaningful.
 # Build with:
 #   cargo check --workspace
+#
+# `xtask/` exists but is deliberately NOT a member. Two reasons, both measured:
+#
+#   1. R10 (spec-01 Phase 2) asserts `cargo metadata --no-deps` shows EXACTLY ONE
+#      `bin` target, named `amem`. That rule exists so the product cannot fork
+#      back into two serving binaries ("one service, one store, one binary"), and
+#      `workspace_builds_exactly_one_bin_named_amem` enforces it. A workspace
+#      member shipping a `[[bin]]` named `xtask` fails that test: it was caught
+#      exactly this way, not anticipated. Fixing it by relaxing the test would
+#      have been the "adapt the test until it passes" failure; excluding the tool
+#      from the product workspace keeps the rule intact AND keeps the tool out of
+#      the product's dependency graph.
+#   2. The dead-code audit inspects SOURCE, so it must not depend on the crates it
+#      audits — it has to keep working while a crate is mid-refactor and does not
+#      compile, which is exactly when an audit is most useful.
+#
+# It is reached via the alias in `.cargo/config.toml`:
+#   cargo xtask dead-code      ->  cargo run --manifest-path xtask/Cargo.toml --
 
 [workspace.package]
 version = "0.1.0"

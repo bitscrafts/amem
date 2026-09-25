@@ -33,7 +33,7 @@ async fn make_state(bearer_token: Option<String>) -> AppState {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
-    concept_graph_enabled: true,
+        concept_graph_enabled: true,
     };
     let memory: Arc<dyn MemoryService> = Arc::new(
         AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
@@ -112,10 +112,7 @@ async fn test_insights_roundtrip_via_oneshot() {
         .unwrap();
     let get_resp = router2.oneshot(get_req).await.unwrap();
     let get_status = get_resp.status();
-    assert!(
-        get_status.is_success(),
-        "GET failed: {get_status}"
-    );
+    assert!(get_status.is_success(), "GET failed: {get_status}");
 
     // Read and parse body.
     let bytes = axum::body::to_bytes(get_resp.into_body(), usize::MAX)
@@ -176,8 +173,7 @@ async fn test_store_insight_with_insight_type_adds_type_tag() {
         .as_array()
         .expect("tags not an array");
     assert!(
-        tags.iter()
-            .any(|t| t.as_str() == Some("type:paper")),
+        tags.iter().any(|t| t.as_str() == Some("type:paper")),
         "type:paper tag not found in item tags: {tags:?}"
     );
 }
@@ -238,7 +234,11 @@ async fn test_search_with_type_query_param_filters_results() {
     // Store two items: one with type:paper, one with type:finding
     for (key, insight_type, content) in &[
         ("paper-1", "paper", "research paper on machine learning"),
-        ("finding-1", "finding", "discovered insight about performance"),
+        (
+            "finding-1",
+            "finding",
+            "discovered insight about performance",
+        ),
     ] {
         let router = build_router(state.clone());
         let body = serde_json::json!({
@@ -281,8 +281,7 @@ async fn test_search_with_type_query_param_filters_results() {
             .as_array()
             .expect("tags not an array");
         assert!(
-            tags.iter()
-                .any(|t| t.as_str() == Some("type:paper")),
+            tags.iter().any(|t| t.as_str() == Some("type:paper")),
             "non-paper result in filtered search: {result}"
         );
     }
@@ -433,9 +432,7 @@ async fn test_bind_addr_and_port_from_env() {
     let router = build_router(state);
 
     // Port 0 → OS picks an available ephemeral port.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
 
     // Serve in the background; abort when the test exits.
@@ -449,9 +446,7 @@ async fn test_bind_addr_and_port_from_env() {
     // Send a minimal HTTP/1.1 GET to /v1/health via raw TcpStream — no
     // reqwest dependency required.
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-    let req = format!(
-        "GET /v1/health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
-    );
+    let req = format!("GET /v1/health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
     stream.write_all(req.as_bytes()).await.unwrap();
 
     let mut response = Vec::new();

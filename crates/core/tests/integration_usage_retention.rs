@@ -63,7 +63,10 @@ fn read_usage_batch_is_index_aligned_and_sparse() {
         day_increments: 1,
     };
     store
-        .write_usage_batch(&[(keys[1].clone(), rec1.clone()), (keys[3].clone(), rec3.clone())])
+        .write_usage_batch(&[
+            (keys[1].clone(), rec1.clone()),
+            (keys[3].clone(), rec3.clone()),
+        ])
         .unwrap();
 
     let result = store.read_usage_batch(&keys).unwrap();

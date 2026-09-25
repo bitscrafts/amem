@@ -49,10 +49,6 @@
 //! table are expected to be re-quantized against the new codebook by the
 //! caller (see `consolidate.rs`).
 
-// `result_large_err` is a crate-wide design concern (large Error variant from
-// redb::TransactionError) deferred to a cross-cutting clean-up stage.
-#![allow(clippy::result_large_err)]
-
 use crate::error::Result;
 
 /// Fitted per-dimension linear quantization parameters.
@@ -88,7 +84,10 @@ impl QuantizationCodebook {
     /// Panics if `samples` is empty — the caller (HnswBackend's pending-flush
     /// path) must only call this once the calibration buffer is non-empty.
     pub fn fit(samples: &[Vec<f32>]) -> Self {
-        assert!(!samples.is_empty(), "QuantizationCodebook::fit called with empty samples");
+        assert!(
+            !samples.is_empty(),
+            "QuantizationCodebook::fit called with empty samples"
+        );
         let dim = samples[0].len();
 
         let mut min = vec![f32::MAX; dim];
@@ -233,11 +232,7 @@ mod tests {
     #[test]
     fn test_degenerate_dimension() {
         // All samples have the same value in dim 0 — must not panic.
-        let samples = vec![
-            vec![5.0f32, 1.0],
-            vec![5.0f32, 2.0],
-            vec![5.0f32, 3.0],
-        ];
+        let samples = vec![vec![5.0f32, 1.0], vec![5.0f32, 2.0], vec![5.0f32, 3.0]];
         let cb = QuantizationCodebook::fit(&samples);
         let _ = cb.quantize(&[5.0, 2.0]);
         // Just verify it doesn't panic.
@@ -275,7 +270,11 @@ mod tests {
         // This ensures the rebuild path (which dequantizes then re-quantizes)
         // does not introduce drift through double-quantization.
         let samples: Vec<Vec<f32>> = (0..20)
-            .map(|i| (0..384).map(|j| ((i * 384 + j) as f32 / 7680.0).sin()).collect())
+            .map(|i| {
+                (0..384)
+                    .map(|j| ((i * 384 + j) as f32 / 7680.0).sin())
+                    .collect()
+            })
             .collect();
         let cb = QuantizationCodebook::fit(&samples);
 

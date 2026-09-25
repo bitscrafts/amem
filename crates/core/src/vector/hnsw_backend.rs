@@ -39,9 +39,6 @@
 //! codebook is fit from a representative initial distribution before the
 //! HNSW graph is populated.
 
-// `result_large_err` is a crate-wide design concern deferred to a later stage.
-#![allow(clippy::result_large_err)]
-
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::RwLock;
@@ -248,7 +245,9 @@ impl VectorBackend for HnswBackend {
             let codebook = self.codebook.read().unwrap();
             if let Some(cb) = codebook.as_ref() {
                 let quantized = cb.quantize(embedding);
-                inner.quantized_embeddings.insert(key.to_string(), quantized);
+                inner
+                    .quantized_embeddings
+                    .insert(key.to_string(), quantized);
             }
 
             if inner.hnsw.is_none() {
@@ -360,7 +359,9 @@ impl VectorBackend for HnswBackend {
             new_inner.id_to_key.insert(id, key.clone());
             // Quantize and preserve for get_embedding() retrieval.
             let quantized = new_codebook.quantize(emb);
-            new_inner.quantized_embeddings.insert(key.clone(), quantized);
+            new_inner
+                .quantized_embeddings
+                .insert(key.clone(), quantized);
             hnsw.insert((emb.as_slice(), id));
         }
         new_inner.hnsw = Some(hnsw);
@@ -488,11 +489,7 @@ impl HnswBackend {
         let guard = self.inner.read().unwrap();
         match guard.as_ref() {
             None => 0,
-            Some(inner) => inner
-                .quantized_embeddings
-                .values()
-                .map(|v| v.len())
-                .sum(),
+            Some(inner) => inner.quantized_embeddings.values().map(|v| v.len()).sum(),
         }
     }
 }
@@ -510,7 +507,7 @@ mod tests {
 
         // Create a simple codebook for 384-dim vectors.
         let samples: Vec<Vec<f32>> = (0..4)
-            .map(|i| (0..384).map(|j| ((i * 384 + j) as f32 / 1536.0)).collect())
+            .map(|i| (0..384).map(|j| (i * 384 + j) as f32 / 1536.0).collect())
             .collect();
         let codebook = QuantizationCodebook::fit(&samples);
 
@@ -531,10 +528,11 @@ mod tests {
 
             // Manually populate quantized_embeddings (bypassing insert's locking).
             for i in 0..10 {
-                let embedding: Vec<f32> =
-                    (0..384).map(|j| ((i * 384 + j) as f32 / 3840.0)).collect();
+                let embedding: Vec<f32> = (0..384).map(|j| (i * 384 + j) as f32 / 3840.0).collect();
                 let quantized = codebook.quantize(&embedding);
-                inner.quantized_embeddings.insert(format!("key-{}", i), quantized);
+                inner
+                    .quantized_embeddings
+                    .insert(format!("key-{}", i), quantized);
             }
         }
 

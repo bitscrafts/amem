@@ -1,0 +1,33 @@
+{
+ "host": "mvcorrea@10.10.10.217",
+ "remote_dir": "/home/mvcorrea/.local/bin",
+ "pairs": [
+  {"local": "deploy/cron/amem-consolidate-cron.sh"},
+  {"local": "deploy/cron/amem-backup.sh"},
+  {"local": "deploy/cron/amem-daily-status.sh"},
+  {"local": "deploy/no-loss-gate.sh"},
+  {"local": "deploy/consolidate-health.sh"},
+  {"local": "deploy/systemd/user/amem-job@.service", "remote_dir": "/home/mvcorrea/.local/share/systemd/user"},
+  {"local": "deploy/systemd/user/amem-metrics-append.timer", "remote_dir": "/home/mvcorrea/.local/share/systemd/user"},
+  {"local": "deploy/systemd/user/amem-metrics-append.service", "remote_dir": "/home/mvcorrea/.local/share/systemd/user", "deploy_gated_on": "the deployed binary must support subcommands; see note"},
+  {"local": "deploy/systemd/user/amem-backup.timer", "remote_dir": "/home/mvcorrea/.local/share/systemd/user"},
+  {"local": "deploy/systemd/user/amem-consolidate-cron.timer", "remote_dir": "/home/mvcorrea/.local/share/systemd/user"},
+  {"local": "deploy/systemd/user/amem-no-loss-gate.timer", "remote_dir": "/home/mvcorrea/.local/share/systemd/user"},
+  {"local": "deploy/systemd/user/amem-consolidate-health.timer", "remote_dir": "/home/mvcorrea/.local/share/systemd/user"}
+ ],
+ "deployable_globs": ["deploy/*.sh", "deploy/cron/*.sh", "deploy/*.py", "deploy/systemd/user/*"],
+ "allow_undeployed": [
+  "deploy/deploy-amem.sh",
+  "deploy/install.sh",
+  "deploy/consolidate-health-selfcheck.sh",
+  "deploy/no-loss-gate-selfcheck.sh",
+  "deploy/check-ollama-usage.py"
+ ],
+ "notes": {
+  "amem-metrics-report": "REMOVED from allow_undeployed and retired as `.retired-20260925T013946Z`. Its replacement is `amem metrics --report`, a subcommand of the binary that is ALREADY deployed, so there is no longer a separate artifact to ship — and therefore nothing left to drift. The parity test `crates/server/tests/metrics_report_parity.rs` pins the new implementation byte-for-byte against the retired script.",
+  "amem-metrics-append": "REMOVED from pairs and retired as `.retired-20260925T022924Z` (sha 054e31cfafb9642a preserved). Its replacement is `amem metrics --append`, run by the new dedicated unit `deploy/systemd/user/amem-metrics-append.service` (the `amem-job@` template cannot express arguments — its ExecStart is a bare `%i` program name). Parity test: `crates/server/tests/metrics_append_parity.rs`, field-for-field against a row the shell script produced on the real state files.",
+  "backfill-metrics": "REMOVED from allow_undeployed and retired as `.retired-20260925T025145Z` (sha 7eea44323c5c5992 preserved). Its replacement is `amem metrics --backfill`. NOTE: this script was `allow_undeployed` on the evidence of it NOT being on the host — and that was correct, it never had been. The parity test therefore ships the repo's own copy to /tmp and runs both implementations on the same real state, which is how the byte-identical verdict (sha 006de2e9a745daf5, 14 rows) was obtained. Parity test: `crates/server/tests/metrics_backfill_parity.rs`. **This fixture is MTIME-SENSITIVE** — `consolidation.log` lines carry no timestamp, so both implementations derive `ts` from the file mtime; the test sets the mtimes itself rather than trusting a checkout, and a first attempt that did not produced 11 rows where the correct answer is 15.",
+  "unit_deploy_sequencing": "DEPLOY ORDER IS LOAD-BEARING, and it was measured, not assumed. The systemd units are now in this manifest because NOTHING deployed `deploy/systemd/user/*` — `install.sh` handles only `amem.service`, and the old `deployable_globs` did not cover the directory at all, so unit drift was invisible to the very tool built to detect drift. Measured state on the host: the timer still reads `Unit=amem-job@amem-metrics-append.sh.service` and the retired script is still live, while the repo says `Unit=amem-metrics-append.service`. **But the new unit MUST NOT be deployed before the new binary**, and that was verified rather than reasoned about: the deployed binary is `0.1.0+028bc2a`, which answers `metrics --append` with `error: unexpected argument 'metrics' found` — it has no subcommand support at all. Deploying the unit first would leave the nightly job failing silently (systemd records the failure, but nothing amem-side would). Correct order: (1) commit, (2) `deploy-amem.sh` ships the new binary and verifies via `/v1/health`, (3) install the units, (4) `systemctl --user daemon-reload`, (5) confirm the timer's next elapse with `systemd-analyze calendar`.",
+  "why_this_matters": "This manifest existed because a script silently stayed stale on the host: the C80 hardening to `amem-metrics-report.py` (the `unreplicated` caveat on RISING/FALLING verdicts) landed in the repo at 20:21 but the host copy was from 12:32 and never updated, so production printed a trend label the repo had already retracted. That is exactly the drift class this file detects — and it was found by the differential test, not by this manifest."
+ }
+}

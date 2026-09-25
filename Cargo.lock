@@ -65,6 +65,7 @@ dependencies = [
  "axum 0.7.9",
  "chrono",
  "clap",
+ "flate2",
  "serde",
  "serde_json",
  "tempfile",

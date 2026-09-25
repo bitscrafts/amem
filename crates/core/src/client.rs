@@ -202,7 +202,11 @@ impl AgentMemoryClient {
             .map_err(Self::err)?;
         let resp = Self::check(resp, "search").await?;
         let body: SearchResponse = resp.json().await.map_err(Self::err)?;
-        Ok(body.results.into_iter().map(|r| (r.item, r.score)).collect())
+        Ok(body
+            .results
+            .into_iter()
+            .map(|r| (r.item, r.score))
+            .collect())
     }
 
     /// `GET /v1/memory/{topic}/tag/{tag}` — list items carrying `tag` that
@@ -242,11 +246,7 @@ impl AgentMemoryClient {
     /// the server does not have a dedicated "list by topic" endpoint, this
     /// falls back to a broad semantic search with an empty query string
     /// scoped to the topic.
-    pub async fn retrieve_for_topic(
-        &self,
-        topic: &str,
-        limit: usize,
-    ) -> Result<Vec<MemoryItem>> {
+    pub async fn retrieve_for_topic(&self, topic: &str, limit: usize) -> Result<Vec<MemoryItem>> {
         // Use the search endpoint with an empty query string so that all
         // in-scope items are candidates.  The `topic` filter ensures only
         // items visible to that topic are returned.
@@ -387,19 +387,22 @@ impl AgentMemoryClient {
         type_filter: Option<String>,
     ) -> Result<Vec<(MemoryItem, f64)>> {
         let url = format!("{}/v1/memory/{}/search", self.base_url, topic);
-        let mut req = self.authorized(self.http.get(&url))
+        let mut req = self
+            .authorized(self.http.get(&url))
             .query(&[("q", query), ("k", &k.to_string())]);
 
         if let Some(type_val) = type_filter {
             req = req.query(&[("type", &type_val)]);
         }
 
-        let resp = req.send()
-            .await
-            .map_err(Self::err)?;
+        let resp = req.send().await.map_err(Self::err)?;
         let resp = Self::check(resp, "search_with_type").await?;
         let body: SearchResponse = resp.json().await.map_err(Self::err)?;
-        Ok(body.results.into_iter().map(|r| (r.item, r.score)).collect())
+        Ok(body
+            .results
+            .into_iter()
+            .map(|r| (r.item, r.score))
+            .collect())
     }
 }
 

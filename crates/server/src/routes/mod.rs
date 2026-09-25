@@ -71,10 +71,7 @@ pub fn build_router(state: AppState) -> Router {
     // satisfying the "GET /v1/health — never requires auth" requirement.
     Router::new()
         // Protected routes:
-        .route(
-            "/v1/memory/:topic/insights",
-            post(insights::store_insight),
-        )
+        .route("/v1/memory/:topic/insights", post(insights::store_insight))
         .route("/v1/memory/:topic/search", get(search::search))
         .route("/v1/memory/:topic/catalog", get(catalog::catalog))
         .route("/v1/memory/:topic/upsert", post(upsert::upsert))
@@ -84,7 +81,10 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/memory/:topic/items/*key",
             get(items::get_item).delete(items::delete_item),
         )
-        .route("/v1/memory/consolidate", post(consolidate::trigger_consolidate))
+        .route(
+            "/v1/memory/consolidate",
+            post(consolidate::trigger_consolidate),
+        )
         // Apply auth middleware to all routes defined above.
         .layer(middleware::from_fn_with_state(
             state.clone(),

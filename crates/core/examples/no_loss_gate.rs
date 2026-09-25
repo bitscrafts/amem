@@ -36,7 +36,10 @@ fn main() -> anyhow::Result<()> {
         .unwrap_or(10);
     let terms_per_query: usize = args
         .next()
-        .map(|s| s.parse().expect("terms_per_query must be a positive integer"))
+        .map(|s| {
+            s.parse()
+                .expect("terms_per_query must be a positive integer")
+        })
         .unwrap_or(2);
 
     let data_dir = PathBuf::from(&dir);

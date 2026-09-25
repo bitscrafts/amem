@@ -5,16 +5,9 @@
 
 // Pre-existing skeleton issues suppressed pending later-stage clean-up:
 // - `schema` field is retained for future use in Stage 3 search implementation.
-// - `result_large_err`: the crate-wide Error enum has a large variant; fixing
-//   requires boxing in error.rs, deferred to a cross-cutting clean-up stage.
 // - `unused_mut`: the writer lock guard does not need mut, cosmetic fix only.
 // - `collapsible_if`: pre-existing style in the search result extraction loop.
-#![allow(
-    dead_code,
-    clippy::result_large_err,
-    unused_mut,
-    clippy::collapsible_if
-)]
+#![allow(dead_code, unused_mut, clippy::collapsible_if)]
 
 use std::path::Path;
 

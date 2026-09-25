@@ -11,8 +11,8 @@ use agent_memory_core::consolidate::ConsolidateOptions;
 use agent_memory_core::embedder::MockEmbedder;
 use agent_memory_core::memory::AgentMemory;
 use agent_memory_core::types::{MemoryScope, Metadata};
-use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use chrono::Utc;
+use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use std::path::PathBuf;
@@ -25,10 +25,31 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// Deterministic word list for generating synthetic insights.
 /// Kept small to ensure reproducibility and fast generation.
 const WORD_LIST: &[&str] = &[
-    "architecture", "performance", "memory", "search", "retrieval", "agent",
-    "vector", "embedding", "graph", "knowledge", "learning", "optimization",
-    "pattern", "algorithm", "data", "structure", "fusion", "ranking", "decay",
-    "consolidation", "topic", "insight", "research", "experiment", "benchmark",
+    "architecture",
+    "performance",
+    "memory",
+    "search",
+    "retrieval",
+    "agent",
+    "vector",
+    "embedding",
+    "graph",
+    "knowledge",
+    "learning",
+    "optimization",
+    "pattern",
+    "algorithm",
+    "data",
+    "structure",
+    "fusion",
+    "ranking",
+    "decay",
+    "consolidation",
+    "topic",
+    "insight",
+    "research",
+    "experiment",
+    "benchmark",
 ];
 
 /// Generate a unique workspace directory for a benchmark run, cleaned before setup.
@@ -39,18 +60,14 @@ fn bench_workspace(bench_name: &str, run_id: usize) -> PathBuf {
 
     // Clean up any previous run
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap_or_else(|e| {
-        panic!("failed to create bench workspace {}: {e}", dir.display())
-    });
+    std::fs::create_dir_all(&dir)
+        .unwrap_or_else(|e| panic!("failed to create bench workspace {}: {e}", dir.display()));
     dir
 }
 
 /// Generate `n` deterministic synthetic insights using a seeded RNG.
 /// Each insight has a unique key, random content (from word list), and metadata.
-fn generate_synthetic_insights(
-    count: usize,
-    seed: u64,
-) -> Vec<(String, String, Metadata)> {
+fn generate_synthetic_insights(count: usize, seed: u64) -> Vec<(String, String, Metadata)> {
     let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
     let mut insights = Vec::with_capacity(count);
 
@@ -67,10 +84,7 @@ fn generate_synthetic_insights(
         let metadata = Metadata {
             topic: format!("topic-{}", i % 5), // Distribute across 5 topics
             related_topics: vec![],
-            tags: vec![
-                format!("tag-{}", i % 3),
-                format!("category-{}", i % 7),
-            ],
+            tags: vec![format!("tag-{}", i % 3), format!("category-{}", i % 7)],
             scope: MemoryScope::Topic(format!("topic-{}", i % 5)),
             timestamp: Utc::now(),
             importance: 0.5_f32 + ((i as f32 % 0.5) * 1.0), // Range [0.5, 1.0]
@@ -108,7 +122,8 @@ fn store_insight_throughput(c: &mut Criterion) {
 
                 // Construct and populate the store
                 let rt = tokio::runtime::Runtime::new().expect("runtime");
-                let memory = rt.block_on(AgentMemory::new(config, embedder))
+                let memory = rt
+                    .block_on(AgentMemory::new(config, embedder))
                     .expect("AgentMemory::new");
 
                 // Pre-populate with 1000 insights
@@ -160,7 +175,8 @@ fn retrieve_semantic_1k(c: &mut Criterion) {
                 let embeder = Box::new(MockEmbedder::new(384));
 
                 let rt = tokio::runtime::Runtime::new().expect("runtime");
-                let memory = rt.block_on(AgentMemory::new(config, embeder))
+                let memory = rt
+                    .block_on(AgentMemory::new(config, embeder))
                     .expect("AgentMemory::new");
 
                 // Populate with 1000 insights
@@ -207,7 +223,8 @@ fn retrieve_semantic_10k(c: &mut Criterion) {
                 let embedder = Box::new(MockEmbedder::new(384));
 
                 let rt = tokio::runtime::Runtime::new().expect("runtime");
-                let memory = rt.block_on(AgentMemory::new(config, embedder))
+                let memory = rt
+                    .block_on(AgentMemory::new(config, embedder))
                     .expect("AgentMemory::new");
 
                 // Populate with 10,000 insights (larger corpus)
@@ -254,7 +271,8 @@ fn consolidate_1k(c: &mut Criterion) {
                 let embedder = Box::new(MockEmbedder::new(384));
 
                 let rt = tokio::runtime::Runtime::new().expect("runtime");
-                let memory = rt.block_on(AgentMemory::new(config, embedder))
+                let memory = rt
+                    .block_on(AgentMemory::new(config, embedder))
                     .expect("AgentMemory::new");
 
                 // Populate with 1000 insights

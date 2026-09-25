@@ -12,8 +12,8 @@
 //! composition and the HTTP-level smoke tests use it, so tests exercise the
 //! exact production transport configuration.
 
-pub mod tools;
 pub mod config;
+pub mod tools;
 
 use std::sync::Arc;
 

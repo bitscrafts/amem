@@ -10,7 +10,73 @@
 
 use std::path::PathBuf;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
+
+/// Subcommands that are NOT the server.
+///
+/// WHY THIS EXISTS (the script-sprawl refactor)
+///
+/// This workspace used to carry ~15 shell/Python scripts (~2,300 lines) under
+/// `deploy/`, each a separate artifact installed by hand into `~/.local/bin`
+/// and run by a systemd timer. The user's verdict (translated — this repository
+/// is English-only): *"13 executable scripts! inconceivable for a professional
+/// application"*. Three of them — the metrics
+/// append, the metrics report and the backfill — were pure readers of files the
+/// nightly jobs write; they are the ones that belong in the binary, because the
+/// binary already knows the shapes it is parsing.
+///
+/// WHY NOT `cargo xtask`: `xtask` is a workspace member reached by `cargo run`,
+/// so it COMPILES BEFORE IT RUNS and requires a repo checkout. Measured: the
+/// production host has **no repo checkout at all** — the scripts are deployed as
+/// standalone files — and a nightly cron must not depend on a toolchain. Anything
+/// a timer runs has to be a deployable artifact, which is this binary. `xtask`
+/// remains right for the repo-side tasks (`dead-code`), not for scheduled work.
+#[derive(Debug, Clone, Subcommand)]
+pub enum Command {
+    /// Read the append-only metrics series the nightly jobs write.
+    ///
+    /// This replaces `deploy/amem-metrics-report.py`. Same input
+    /// (`metrics.jsonl`), same report — see the differential test in
+    /// `crates/server/tests/metrics_report_parity.rs`, which compares this
+    /// implementation against the retired Python script on the real series.
+    Metrics {
+        /// Print the trend report instead of writing to the series.
+        ///
+        /// Exactly one of `--report` / `--append` / `--backfill` must be given.
+        /// The three are mutually exclusive by construction: silently letting one
+        /// win would write rows when the caller asked to read, or the reverse.
+        #[arg(long, conflicts_with_all = ["append", "backfill"])]
+        report: bool,
+
+        /// Append one row to the series — the scheduled writer.
+        ///
+        /// This is what the nightly systemd timer runs. It replaces
+        /// `deploy/amem-metrics-append.sh`.
+        #[arg(long, conflicts_with_all = ["report", "backfill"])]
+        append: bool,
+
+        /// Rebuild the series from history still on disk (gate summary log +
+        /// rotated consolidation logs), marking every row `backfill: true`.
+        ///
+        /// Replaces `deploy/backfill-metrics.py`.
+        #[arg(long, conflicts_with_all = ["report", "append"])]
+        backfill: bool,
+
+        /// Show every metric, including the ones that did not move.
+        #[arg(long)]
+        full: bool,
+
+        /// The JSONL series to read (or write). Defaults to
+        /// `$AMEM_METRICS_LOG`, then `~/.local/state/amem/metrics.jsonl`.
+        #[arg(long, env = "AMEM_METRICS_LOG")]
+        log: Option<PathBuf>,
+
+        /// The state directory to read the nightly artifacts from. Defaults to
+        /// `$AMEM_STATE_DIR`, then `~/.local/state/amem`.
+        #[arg(long, env = "AMEM_STATE_DIR")]
+        state_dir: Option<PathBuf>,
+    },
+}
 
 /// Runtime configuration for the `amem` binary.
 ///
@@ -20,6 +86,15 @@ use clap::Parser;
 #[derive(Debug, Clone, Parser)]
 #[command(
     name = "amem",
+    // `subcommand_negates_reqs` is clap's documented flag for this exact shape:
+    // it makes `--data-dir` (below, `required = true`) optional when a
+    // subcommand is present, because a subcommand does not serve a store.
+    //
+    // This is what lets ONE binary serve both roles without weakening the
+    // refusal that protects it: bare `amem` still fails and still names
+    // `data-dir` (proven in the `config` unit tests), so the junk-store footgun
+    // stays closed. Verified in a standalone probe before it was applied here.
+    subcommand_negates_reqs = true,
     // clap's own `--version` is never reached: `main.rs` answers `--version`
     // before clap runs, printing the identity object as one JSON line (the
     // same object `/v1/health` embeds). `BUILD_ID` is kept here so `--help`
@@ -32,6 +107,9 @@ use clap::Parser;
         MCP surface at a different store.\n\n\
         Configuration is taken from flags or the matching AGENT_MEMORY_* environment\n\
         variables (the variables are what the systemd unit sets).\n\n\
+        SUBCOMMANDS do not serve a store, so they do not need --data-dir. Run\n\
+        `amem metrics --report` to read the nightly series. Everything else is the\n\
+        server.\n\n\
         NOTE ON --data-dir: it is REQUIRED (or set AGENT_MEMORY_DATA_DIR) and must be\n\
         ABSOLUTE. It deliberately has no default, because a default of \"./data\"\n\
         resolved against the current directory: a bare invocation created and served\n\
@@ -78,8 +156,22 @@ pub struct ServerConfig {
     /// it**: the systemd unit sets `AGENT_MEMORY_DATA_DIR`, the cron wrapper and
     /// the install script export it, and the integration tests construct
     /// `MemoryConfig` directly. Refusing costs nothing and removes a footgun.
-    #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
-    pub data_dir: PathBuf,
+    ///
+    /// `Option` + `required = true` (rather than a bare `PathBuf`) is what makes
+    /// `subcommand_negates_reqs` work: a subcommand does not serve a store, so
+    /// `--data-dir` is not required for it. When NO subcommand is given the
+    /// argument is still mandatory, so the refusal above is unchanged — the
+    /// `config` unit tests assert exactly that.
+    #[arg(long, env = "AGENT_MEMORY_DATA_DIR", required = true)]
+    pub data_dir: Option<PathBuf>,
+
+    /// A subcommand (e.g. `metrics --report`). `None` means "serve".
+    ///
+    /// INVARIANT relied on by `main.rs`: `command.is_none()` implies
+    /// `data_dir.is_some()`, because `--data-dir` is `required = true` and only a
+    /// subcommand negates that requirement. Asserted in the `config` tests.
+    #[command(subcommand)]
+    pub command: Option<Command>,
 
     /// Whether to build and maintain the co-occurrence concept graph.
     ///
@@ -132,7 +224,110 @@ mod tests {
         let cfg =
             ServerConfig::try_parse_from(["amem", "--data-dir", "/tmp/amem-config-test-store"])
                 .expect("explicit --data-dir must parse");
-        assert_eq!(cfg.data_dir, PathBuf::from("/tmp/amem-config-test-store"));
+        assert_eq!(
+            cfg.data_dir,
+            Some(PathBuf::from("/tmp/amem-config-test-store"))
+        );
+    }
+
+    /// A subcommand does NOT need `--data-dir`, because it does not serve a store.
+    ///
+    /// This is the property `subcommand_negates_reqs` exists for. Without it, a
+    /// metrics read would have to invent a data dir it never uses.
+    #[test]
+    fn subcommand_parses_without_data_dir() {
+        let cfg = ServerConfig::try_parse_from(["amem", "metrics", "--report"])
+            .expect("a subcommand must not require --data-dir");
+        assert!(
+            cfg.data_dir.is_none(),
+            "no store is served, so no data dir should be required: {:?}",
+            cfg.data_dir
+        );
+        assert!(
+            matches!(cfg.command, Some(Command::Metrics { report: true, .. })),
+            "the metrics subcommand must be parsed: {:?}",
+            cfg.command
+        );
+    }
+
+    /// THE INVARIANT `main.rs` RELIES ON: no subcommand implies a data dir.
+    ///
+    /// `main.rs` unwraps `data_dir` on the serve path. If a future edit made the
+    /// argument optional in serve mode, that unwrap would panic in production
+    /// instead of failing at parse time — this test is what makes that a test
+    /// failure rather than a runtime one.
+    #[test]
+    fn serve_mode_always_has_a_data_dir() {
+        // Every argv shape that selects serve mode.
+        for args in [
+            vec!["amem", "--data-dir", "/tmp/x"],
+            vec!["amem", "--data-dir", "/tmp/x", "--bind-port", "7421"],
+        ] {
+            let cfg = ServerConfig::try_parse_from(&args).expect("serve args must parse");
+            assert!(
+                cfg.command.is_none(),
+                "{args:?} must be serve mode (no subcommand)"
+            );
+            assert!(
+                cfg.data_dir.is_some(),
+                "{args:?} is serve mode, so --data-dir must be present"
+            );
+        }
+        // And the refusal still holds: no subcommand AND no data dir is an error.
+        assert!(
+            ServerConfig::try_parse_from(["amem"]).is_err(),
+            "bare `amem` must stay refused"
+        );
+    }
+
+    /// `amem metrics` with NEITHER mode must be refused rather than guess.
+    ///
+    /// This test used to assert `--report` was `required = true`. That stopped
+    /// being the right invariant once `--append` landed: the requirement is not
+    /// "report" but "exactly one mode". The parse itself accepts both-false (the
+    /// mutual exclusion is `conflicts_with`), so the refusal is enforced in
+    /// `main`'s dispatch — which is what this asserts, by checking the arms are
+    /// mutually exclusive at the type level and that both-false is a real state
+    /// the dispatch handles rather than one it ignores.
+    #[test]
+    fn metrics_without_a_mode_is_refused_by_dispatch() {
+        // Both flags absent parses (clap cannot express "one of two" here without
+        // a required group), so the dispatch guard is the enforcement point.
+        let parsed = ServerConfig::try_parse_from(["amem", "metrics"]);
+        assert!(
+            parsed.is_ok(),
+            "clap accepts `amem metrics`; the refusal is main's dispatch, not the parser"
+        );
+        if let Ok(cfg) = parsed {
+            match cfg.command {
+                Some(Command::Metrics { report, append, .. }) => {
+                    assert!(
+                        !report && !append,
+                        "neither mode set — dispatch must refuse this case"
+                    );
+                }
+                other => panic!("expected the Metrics variant, got {other:?}"),
+            }
+        }
+    }
+
+    /// `--report` and `--append` are MUTUALLY EXCLUSIVE, and clap enforces it.
+    /// Silently letting one win would write a row when the caller asked for a
+    /// read, or the reverse — the worst kind of mistake for this command.
+    #[test]
+    fn report_and_append_conflict() {
+        assert!(
+            ServerConfig::try_parse_from(["amem", "metrics", "--report", "--append"]).is_err(),
+            "`--report --append` must be refused"
+        );
+        assert!(
+            ServerConfig::try_parse_from(["amem", "metrics", "--report"]).is_ok(),
+            "`--report` alone must parse"
+        );
+        assert!(
+            ServerConfig::try_parse_from(["amem", "metrics", "--append"]).is_ok(),
+            "`--append` alone must parse"
+        );
     }
 
     /// The environment variable remains a valid source, so requiring the

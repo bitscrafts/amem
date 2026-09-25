@@ -64,10 +64,12 @@ impl ConflictDetector {
     /// asserts not-X about the same subject.
     pub fn detect(&self, a: &MemoryItem, b: &MemoryItem) -> bool {
         // Step 1: Extract concepts and check for non-empty intersection.
-        let concepts_a: HashSet<String> =
-            extract_concepts(&a.content, &a.metadata.tags).into_iter().collect();
-        let concepts_b: HashSet<String> =
-            extract_concepts(&b.content, &b.metadata.tags).into_iter().collect();
+        let concepts_a: HashSet<String> = extract_concepts(&a.content, &a.metadata.tags)
+            .into_iter()
+            .collect();
+        let concepts_b: HashSet<String> = extract_concepts(&b.content, &b.metadata.tags)
+            .into_iter()
+            .collect();
 
         let shared: HashSet<String> = concepts_a.intersection(&concepts_b).cloned().collect();
         if shared.len() < MIN_SHARED_CONCEPTS {

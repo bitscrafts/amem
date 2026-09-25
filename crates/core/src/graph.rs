@@ -48,8 +48,7 @@
 //! graph-adjacent terms before a second retrieval pass (GraphRAG hybrid
 //! pattern referenced in `PLAN.md`'s "Retrieval fusion" row).
 
-#![allow(dead_code, clippy::result_large_err)]
-
+#![allow(dead_code)]
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write as IoWrite;

@@ -1,9 +1,9 @@
 //! `POST /v1/memory/{topic}/upsert` — insert or enrich a memory item.
 
-use axum::extract::{Path, State};
 use axum::Json;
-use serde::{Deserialize, Serialize};
+use axum::extract::{Path, State};
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
 
 use agent_memory_core::{MemoryItem, MemoryScope, Metadata};
 

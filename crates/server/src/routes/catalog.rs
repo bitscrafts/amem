@@ -1,7 +1,7 @@
 //! `GET /v1/memory/{topic}/catalog` — list catalog entries for a topic.
 
-use axum::extract::{Path, State};
 use axum::Json;
+use axum::extract::{Path, State};
 use serde::Serialize;
 
 use agent_memory_core::types::CatalogEntry;

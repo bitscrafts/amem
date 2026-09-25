@@ -7,12 +7,6 @@
 //! block_in_place` where needed to avoid blocking the async executor on
 //! larger writes/scans.
 
-// The crate-wide `Error` enum contains a large variant (`StorageTransaction`,
-// 160 bytes from `redb::TransactionError`). Fixing that requires boxing the
-// error variants in `error.rs`, which is a cross-cutting concern deferred to
-// a later stage. Suppress the lint here so Stage 1 can proceed.
-#![allow(clippy::result_large_err)]
-
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -259,11 +253,7 @@ impl RedbStore {
         // the FIRST thing this function does so a failing write cannot leave a
         // half-applied transaction behind.
         #[cfg(test)]
-        if self
-            .fail_next_store_item_calls
-            .load(Ordering::Relaxed)
-            > 0
-        {
+        if self.fail_next_store_item_calls.load(Ordering::Relaxed) > 0 {
             self.fail_next_store_item_calls
                 .fetch_sub(1, Ordering::Relaxed);
             return Err(crate::error::Error::Io {
@@ -654,7 +644,10 @@ impl RedbStore {
     /// so the query path (`retrieve_semantic`) and the archival path
     /// (`consolidate` Step 3) each pay exactly one extra read txn per pass
     /// instead of one `read_usage` per candidate.
-    pub fn read_usage_batch(&self, keys: &[String]) -> Result<Vec<Option<crate::types::UsageRecord>>> {
+    pub fn read_usage_batch(
+        &self,
+        keys: &[String],
+    ) -> Result<Vec<Option<crate::types::UsageRecord>>> {
         let rtxn = self.db.begin_read()?;
         let table = rtxn.open_table(USAGE)?;
         let mut results = Vec::with_capacity(keys.len());
@@ -873,8 +866,7 @@ impl RedbStore {
     /// moved, is the difference between a control and a decoration.
     #[cfg(test)]
     pub fn fail_next_store_item_calls(&self, n: usize) {
-        self.fail_next_store_item_calls
-            .store(n, Ordering::Relaxed);
+        self.fail_next_store_item_calls.store(n, Ordering::Relaxed);
     }
 
     /// Test-only instrumentation: reset all call counters.
@@ -887,7 +879,6 @@ impl RedbStore {
     /// Catalog: collect all keys accessible to a topic and fetch their items.
     /// Items are from: TOPIC_INDEX[topic] + GLOBAL_KEYS + SHARED_INDEX[topic].
     /// Each item is fetched from ITEMS, deduped, and sorted by importance descending.
-    #[allow(clippy::result_large_err)]
     pub fn catalog(&self, topic: &str) -> Result<Vec<MemoryItem>> {
         let rtxn = self.db.begin_read()?;
 
@@ -1075,7 +1066,7 @@ fn encode_vector(embedding: &[f32]) -> Vec<u8> {
 /// validation against `MemoryConfig::embedding_dim` happens at the
 /// `AgentMemory::new` rebuild site, which knows the expected dimension.
 fn decode_vector(bytes: &[u8]) -> Option<Vec<f32>> {
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return None;
     }
     let mut embedding = Vec::with_capacity(bytes.len() / 4);

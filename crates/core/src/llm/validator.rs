@@ -1,8 +1,5 @@
 //! LLM-based conflict validation for `consolidate.rs`'s Layer 3 pipeline.
 
-// The crate-wide Error enum has a large variant (redb::TransactionError).
-// Fixing requires boxing in error.rs — deferred to a cross-cutting clean-up.
-#![allow(clippy::result_large_err)]
 //!
 //! Provides:
 //! - [`PairValidator`] — async trait for validating a `(MemoryItem, MemoryItem)`
@@ -14,8 +11,8 @@
 //!   with bounded concurrency via `tokio::sync::Semaphore` and call-count
 //!   tracking via `std::sync::atomic::AtomicUsize`.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use tokio::sync::Semaphore;
@@ -192,14 +189,12 @@ impl MergeSynthesiser {
         b: &MemoryItem,
         explanation: &str,
     ) -> Option<MergedContent> {
-        let user = render_merge_prompt(
-            &a.key,
-            &a.content,
-            &b.key,
-            &b.content,
-            explanation,
-        );
-        let json = self.client.complete_json(MERGE_SYSTEM, &user).await.ok()??;
+        let user = render_merge_prompt(&a.key, &a.content, &b.key, &b.content, explanation);
+        let json = self
+            .client
+            .complete_json(MERGE_SYSTEM, &user)
+            .await
+            .ok()??;
         MergedContent::from_json(&a.key, &b.key, &json)
     }
 

@@ -1,7 +1,7 @@
 //! `POST /v1/memory/{topic}/insights` — store a new memory item.
 
-use axum::extract::{Path, State};
 use axum::Json;
+use axum::extract::{Path, State};
 use serde::{Deserialize, Serialize};
 
 use agent_memory_core::MemoryScope;
@@ -68,8 +68,8 @@ pub async fn store_insight(
     Path(topic): Path<String>,
     Json(body): Json<StoreInsightRequest>,
 ) -> Result<Json<StoreInsightResponse>, ApiError> {
-    use chrono::Utc;
     use agent_memory_core::types::type_tag;
+    use chrono::Utc;
 
     let mut tags = body.tags;
 
@@ -89,6 +89,9 @@ pub async fn store_insight(
         timestamp: Utc::now(),
         importance: body.importance,
     };
-    state.memory.store_insight(&body.key, &body.content, metadata).await?;
+    state
+        .memory
+        .store_insight(&body.key, &body.content, metadata)
+        .await?;
     Ok(Json(StoreInsightResponse { key: body.key }))
 }

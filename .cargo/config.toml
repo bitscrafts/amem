@@ -1,0 +1,8 @@
+[alias]
+# `cargo xtask <task>` — project tasks. See xtask/src/main.rs USAGE.
+#
+# `--manifest-path`, NOT `--package xtask`: xtask is deliberately not a workspace
+# member (see the note in the root Cargo.toml). A `-p xtask` alias would fail to
+# resolve, and — worse — making xtask a member adds a second `[[bin]]` to the
+# product workspace, which breaks R10 ("exactly one bin, named amem").
+xtask = "run --manifest-path xtask/Cargo.toml --"

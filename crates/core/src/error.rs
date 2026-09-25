@@ -35,8 +35,23 @@ pub enum Error {
     StorageDatabase(#[from] redb::DatabaseError),
 
     /// A `redb::TransactionError`.
+    ///
+    /// **Boxed on purpose.** This one variant is why the whole [`Error`] enum was
+    /// 160 bytes wide: `redb::TransactionError` measures 160 bytes on this redb
+    /// (2.6.3), while every other payload here is 8–88 (`tantivy` 56, `TableError`
+    /// 88, `String`/`PathBuf` 24, `bincode`/`serde_json`/`io::Error` 8). A
+    /// 160-byte error in every `Result` inflates every fallible call site and
+    /// closure, which clippy reports as `result_large_err` — twelve sites across
+    /// `consolidate.rs` and `server::main`, previously suppressed rather than
+    /// fixed. Boxing this single payload drops `Error` to 88 bytes, which is why
+    /// those warnings disappear; measured with `std::mem::size_of`, not assumed.
+    ///
+    /// `#[from]` is deliberately **not** used here: the derive would generate
+    /// `From<Box<redb::TransactionError>>`, but a `?` at a call site holds a
+    /// `redb::TransactionError`, so what it needs is
+    /// `From<redb::TransactionError>`. That impl is written by hand below.
     #[error("storage (redb) transaction error: {0}")]
-    StorageTransaction(#[from] redb::TransactionError),
+    StorageTransaction(Box<redb::TransactionError>),
 
     /// A `redb::TableError`.
     #[error("storage (redb) table error: {0}")]
@@ -190,4 +205,17 @@ pub enum Error {
         /// Every `EvictionReport` counter as `name=value` pairs.
         detail: String,
     },
+}
+
+impl From<redb::TransactionError> for Error {
+    /// The hand-written replacement for the `#[from]` that
+    /// [`Error::StorageTransaction`] cannot use, because it boxes its payload.
+    ///
+    /// This is what keeps `?` working at every redb call site: a
+    /// `Result<_, redb::TransactionError>` inside a function returning
+    /// `Result<_, Error>` converts through this impl. Without it the box would
+    /// break `?` in `store/redb_store.rs`.
+    fn from(e: redb::TransactionError) -> Self {
+        Error::StorageTransaction(Box::new(e))
+    }
 }

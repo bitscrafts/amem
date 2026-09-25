@@ -56,7 +56,9 @@ fn main() {
         }
     }
 
-    println!("config: embedder=MockEmbedder(dim={EMBEDDING_DIM}) k={K} terms_per_query={TERMS_PER_QUERY}");
+    println!(
+        "config: embedder=MockEmbedder(dim={EMBEDDING_DIM}) k={K} terms_per_query={TERMS_PER_QUERY}"
+    );
     println!("data_dir: {}", data_dir.display());
 
     // 1. Load the corpus (read-only, per graph_lane::load_corpus's contract).
@@ -94,16 +96,16 @@ fn main() {
         for k in &keys {
             println!("INJECTED\t{k}");
         }
-        store.write_usage_batch(&batch).expect("write injected usage");
+        store
+            .write_usage_batch(&batch)
+            .expect("write injected usage");
     }
 
     // 3. USAGE row count over the corpus (after any injection).
     {
         let store = RedbStore::open(&data_dir).expect("open store copy for usage count");
         let all_keys: Vec<String> = items.iter().map(|i| i.key.clone()).collect();
-        let usage_batch = store
-            .read_usage_batch(&all_keys)
-            .expect("read_usage_batch");
+        let usage_batch = store.read_usage_batch(&all_keys).expect("read_usage_batch");
         let usage_rows = usage_batch.iter().filter(|u| u.is_some()).count();
         println!("USAGE row count: {usage_rows}");
     }
@@ -165,11 +167,12 @@ fn main() {
     println!("mean_hit_rank: {:.4}", report.mean_hit_rank);
 
     println!("\n-- UNREACHABLE (key, query) --");
-    for r in report
-        .results
-        .iter()
-        .filter(|r| matches!(r.outcome, agent_memory_core::eval::ProbeOutcome::Unreachable))
-    {
+    for r in report.results.iter().filter(|r| {
+        matches!(
+            r.outcome,
+            agent_memory_core::eval::ProbeOutcome::Unreachable
+        )
+    }) {
         println!("  {}\n     query={:?}", r.key, r.query);
     }
 

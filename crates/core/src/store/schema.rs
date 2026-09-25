@@ -67,7 +67,8 @@ pub const SHARED_INDEX: MultimapTableDefinition<&str, &str> =
 /// Tag lookup (multimap): tag string → item key. Backs
 /// [`crate::memory::AgentMemory::retrieve_by_tag`] and
 /// [`crate::store::redb_store::RedbStore::list_by_tag`].
-pub const TAG_INDEX: MultimapTableDefinition<&str, &str> = MultimapTableDefinition::new("tag_index");
+pub const TAG_INDEX: MultimapTableDefinition<&str, &str> =
+    MultimapTableDefinition::new("tag_index");
 
 /// Miscellaneous fixed-key metadata blobs: schema version, the persisted
 /// [`crate::quantize::QuantizationCodebook`] (`HnswBackend` only), and any

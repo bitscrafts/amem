@@ -19,9 +19,7 @@ use agent_memory_core::{
     config::{MemoryConfig, VectorBackendKind},
     embedder::MockEmbedder,
 };
-use agent_memory_mcp::tools::{
-    AgentMemoryTools, SearchMemoryInput, StoreInsightInput,
-};
+use agent_memory_mcp::tools::{AgentMemoryTools, SearchMemoryInput, StoreInsightInput};
 use axum::body::Body;
 use rmcp::handler::server::wrapper::Parameters;
 use tower::ServiceExt;
@@ -44,7 +42,7 @@ fn make_config(subdir: &str) -> MemoryConfig {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
-    concept_graph_enabled: true,
+        concept_graph_enabled: true,
     }
 }
 

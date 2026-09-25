@@ -124,7 +124,6 @@ pub struct FastEmbedEmbedder {
 #[cfg(feature = "fastembed-onnx")]
 // The `Error` enum is large due to redb/tantivy variants; these constructors
 // can't box it without changing the public API across the whole crate.
-#[allow(clippy::result_large_err)]
 impl FastEmbedEmbedder {
     /// Load (downloading/caching on first use) the given `fastembed` model.
     ///
@@ -156,17 +155,12 @@ impl Embedder for FastEmbedEmbedder {
         // the Tokio scheduler can steal work from other threads while this one
         // blocks.  Requires a multi-threaded runtime (both binary entry points
         // use #[tokio::main] which defaults to multi-thread).
-        let embeddings = tokio::task::block_in_place(|| {
-            self.model.embed(vec![text], None)
-        })
-        .map_err(|e| crate::error::Error::Embedding(e.to_string()))?;
+        let embeddings = tokio::task::block_in_place(|| self.model.embed(vec![text], None))
+            .map_err(|e| crate::error::Error::Embedding(e.to_string()))?;
 
-        embeddings
-            .into_iter()
-            .next()
-            .ok_or_else(|| crate::error::Error::Embedding(
-                "fastembed returned zero embedding vectors".into(),
-            ))
+        embeddings.into_iter().next().ok_or_else(|| {
+            crate::error::Error::Embedding("fastembed returned zero embedding vectors".into())
+        })
     }
 
     /// Native batch embedding: one ONNX session call for the whole slice
@@ -217,10 +211,19 @@ mod fastembed_tests {
 
         // Determinism: same text -> same vector.
         let vec2 = embedder.embed("hello world").await.expect("embed failed");
-        assert_eq!(vec, vec2, "embedding must be deterministic for identical input");
+        assert_eq!(
+            vec, vec2,
+            "embedding must be deterministic for identical input"
+        );
 
         // Different text -> different vector (basic sanity check).
-        let vec3 = embedder.embed("completely unrelated content").await.unwrap();
-        assert_ne!(vec, vec3, "different inputs should produce different embeddings");
+        let vec3 = embedder
+            .embed("completely unrelated content")
+            .await
+            .unwrap();
+        assert_ne!(
+            vec, vec3,
+            "different inputs should produce different embeddings"
+        );
     }
 }

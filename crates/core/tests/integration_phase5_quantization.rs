@@ -13,7 +13,7 @@ use agent_memory_core::{
     config::{MemoryConfig, VectorBackendKind},
     embedder::MockEmbedder,
     memory::AgentMemory,
-    types::{MemoryItem, Metadata, MemoryScope},
+    types::{MemoryItem, MemoryScope, Metadata},
 };
 use chrono::Utc;
 
@@ -122,7 +122,7 @@ async fn test_get_embedding_is_quantized() {
     // 2. side_map_bytes() is approximately 384 bytes * item_count (i8 storage)
     // 3. get_embedding() returns values close to originals (cosine similarity >= 0.99)
 
-    use agent_memory_core::vector::{hnsw_backend::HnswBackend, VectorBackend};
+    use agent_memory_core::vector::{VectorBackend, hnsw_backend::HnswBackend};
 
     let backend = HnswBackend::with_calibration(100, 4); // Small calibration for speed.
 
@@ -150,7 +150,11 @@ async fn test_get_embedding_is_quantized() {
             .expect("get_embedding returned None");
 
         // Retrieved should be an approximate reconstruction of orig.
-        assert_eq!(retrieved.len(), 384, "retrieved embedding should be 384-dim");
+        assert_eq!(
+            retrieved.len(),
+            384,
+            "retrieved embedding should be 384-dim"
+        );
 
         // Compute cosine similarity: dot(a,b) / (norm(a) * norm(b))
         let dot: f32 = orig.iter().zip(&retrieved).map(|(a, b)| a * b).sum();
@@ -193,7 +197,9 @@ async fn test_search_results_unchanged() {
     // Since HNSW graph still uses f32 for search, results should be deterministic.
     let config = temp_config();
     let embedder = Box::new(MockEmbedder::new(384));
-    let memory = AgentMemory::new(config, embedder).await.expect("init memory");
+    let memory = AgentMemory::new(config, embedder)
+        .await
+        .expect("init memory");
 
     // Store 20 seeded items to establish a stable corpus.
     for i in 0..20 {
@@ -242,7 +248,9 @@ async fn test_consolidate_layer2_still_merges() {
     // and reported in the consolidate report.
     let config = temp_config();
     let embedder = Box::new(MockEmbedder::new(384));
-    let memory = AgentMemory::new(config, embedder).await.expect("init memory");
+    let memory = AgentMemory::new(config, embedder)
+        .await
+        .expect("init memory");
 
     // Store two EXACTLY IDENTICAL items (same content -> same embedding from MockEmbedder).
     // MockEmbedder is deterministic, so identical content produces identical embeddings.
@@ -272,7 +280,10 @@ async fn test_consolidate_layer2_still_merges() {
     memory.flush().await.expect("flush before consolidate");
 
     // Before consolidate, should have 2 items.
-    let before = memory.retrieve_for_topic("test-topic", 10).await.expect("before");
+    let before = memory
+        .retrieve_for_topic("test-topic", 10)
+        .await
+        .expect("before");
     assert_eq!(before.len(), 2, "should have 2 items before consolidate");
 
     // Consolidate with default options (Layer 1 merge enabled).
@@ -283,7 +294,10 @@ async fn test_consolidate_layer2_still_merges() {
     // Acceptable outcomes:
     // 1. Items were merged (report.duplicates_merged >= 1, after.len() == 1)
     // 2. A rebuild was triggered (report.tombstone_rebuild_triggered, after.len() <= 2)
-    let after = memory.retrieve_for_topic("test-topic", 10).await.expect("after");
+    let after = memory
+        .retrieve_for_topic("test-topic", 10)
+        .await
+        .expect("after");
 
     let merged_or_rebuilt = report.duplicates_merged > 0 || report.tombstone_rebuild_triggered;
     assert!(

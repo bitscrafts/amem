@@ -34,8 +34,8 @@ impl IntoResponse for ApiError {
     /// - every other `Core(_)` variant (storage/vector/fulltext/embedding/
     ///   serialization/io failures) -> `500 Internal Server Error`
     fn into_response(self) -> Response {
-        use axum::http::StatusCode;
         use axum::Json;
+        use axum::http::StatusCode;
 
         let status = match &self {
             ApiError::Core(agent_memory_core::Error::NotFound(_)) => StatusCode::NOT_FOUND,

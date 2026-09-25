@@ -1,0 +1,41 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Project tasks: dead-code/reachability audit for this workspace."
+
+# A standalone package, NOT a workspace member (see the note in the root
+# Cargo.toml). This empty table stops cargo from resolving it into the product
+# workspace above it, which would add a second `[[bin]]` and break R10
+# ("exactly one bin, named amem").
+[workspace]
+
+[[bin]]
+name = "xtask"
+path = "src/main.rs"
+
+[dependencies]
+# `syn` is the reason this is Rust and not a shell script: it parses the crate's
+# real AST, so a `pub fn` is identified as a DEFINITION rather than by regex
+# heuristics, and `#[cfg(test)]` modules are removed by structure rather than by
+# brace-counting. Every regex-era bug in the Python prototype came from guessing
+# at syntax; this removes the guess.
+#
+# `proc-macro2` is a direct dependency for one reason: `span.start().line` (used to
+# report `file:line` for every finding) only exists when proc-macro2 is built with
+# the `span-locations` feature. Without it, `syn` compiles and line numbers are a
+# compile error — a good failure, but one to avoid.
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+walkdir = "2"
+# For the lint gate: clippy's `--message-format=json` output is parsed, not
+# grep-ed. The first version of that gate counted text lines that started with
+# `warning` — and in short format a diagnostic starts with a FILE PATH, so it
+# reported zero findings while a warning was present. A silent-zero gate. Parsing
+# the structured form removes the guess. Version pinned to the workspace's.
+serde_json = "1"
+
+# Deliberately NOT a dependency on the workspace crates. The audit inspects the
+# SOURCE, so it must not pull in the code it audits — and it must keep working if
+# a crate fails to compile, which is exactly when you most want the audit.

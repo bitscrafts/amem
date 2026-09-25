@@ -150,11 +150,7 @@ pub fn query_decay_floor(item: &crate::types::MemoryItem) -> f64 {
                 "rule" | "decision" | "architecture" | "spec" | "strategy"
             )
     });
-    if is_rule {
-        0.3
-    } else {
-        0.1
-    }
+    if is_rule { 0.3 } else { 0.1 }
 }
 
 /// spec-06 R5: weight of one `surfaced` increment toward the use score —
@@ -210,7 +206,10 @@ pub fn last_touched(
     item: &crate::types::MemoryItem,
     usage: Option<&crate::types::UsageRecord>,
 ) -> DateTime<Utc> {
-    match usage.and_then(|u| u.last_read).and_then(|secs| DateTime::from_timestamp(secs, 0)) {
+    match usage
+        .and_then(|u| u.last_read)
+        .and_then(|secs| DateTime::from_timestamp(secs, 0))
+    {
         Some(last_read) => item.metadata.timestamp.max(last_read),
         None => item.metadata.timestamp,
     }
@@ -223,7 +222,10 @@ pub fn last_touched(
 /// `clamp(1 + ln(1 + W), 1.0, USE_MULTIPLIER_MAX)` where `W` is
 /// [`use_weight`] — this is the R13 control other half: `ln(1) == 0`, so an
 /// all-zero record collapses to exactly `1.0` too, not merely close to it.
-pub fn use_half_life_multiplier(usage: Option<&crate::types::UsageRecord>, now: DateTime<Utc>) -> f64 {
+pub fn use_half_life_multiplier(
+    usage: Option<&crate::types::UsageRecord>,
+    now: DateTime<Utc>,
+) -> f64 {
     let Some(u) = usage else {
         return 1.0;
     };
@@ -276,7 +278,7 @@ pub fn decay_inputs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{MemoryScope, Metadata, MemoryItem, UsageRecord};
+    use crate::types::{MemoryItem, MemoryScope, Metadata, UsageRecord};
     use chrono::Duration;
 
     #[test]
@@ -389,7 +391,10 @@ mod tests {
         assert_eq!(half_life_for(&topic_scoped(&["type:activity"]), 29.5), 14.0);
         assert_eq!(half_life_for(&topic_scoped(&["type:finding"]), 29.5), 90.0);
         assert_eq!(half_life_for(&topic_scoped(&["type:fix"]), 29.5), 45.0);
-        assert_eq!(half_life_for(&topic_scoped(&["type:synthesis"]), 29.5), 180.0);
+        assert_eq!(
+            half_life_for(&topic_scoped(&["type:synthesis"]), 29.5),
+            180.0
+        );
     }
 
     /// R2: absent or unknown kinds fall back to the default, so untagged items
@@ -422,7 +427,10 @@ mod tests {
         let h = half_life_for(&it, 29.5);
         let floor = query_decay_floor(&it);
         let decay = floor + (1.0 - floor) * temporal_decay_multiplier(it.metadata.timestamp, h);
-        assert!(decay >= 0.3, "a rule's decay must not fall below 0.3; got {decay}");
+        assert!(
+            decay >= 0.3,
+            "a rule's decay must not fall below 0.3; got {decay}"
+        );
         assert!(decay > 0.0, "a rule must never decay to nothing");
     }
 
@@ -453,7 +461,10 @@ mod tests {
         // Alphabetical order puts type:activity FIRST.
         let mut tags = vec!["type:activity", "type:rule"];
         tags.sort();
-        assert_eq!(tags[0], "type:activity", "precondition: activity sorts first");
+        assert_eq!(
+            tags[0], "type:activity",
+            "precondition: activity sorts first"
+        );
         assert_eq!(
             half_life_for(&topic_scoped(&tags), 29.5),
             365.0,
@@ -480,14 +491,22 @@ mod tests {
         it.metadata.timestamp = old;
         let floor = query_decay_floor(&it);
         assert!(floor >= 0.1, "floor must be at least 0.1; got {floor}");
-        assert!(floor < 0.3, "a non-rule floor must be BELOW the rule floor; got {floor}");
+        assert!(
+            floor < 0.3,
+            "a non-rule floor must be BELOW the rule floor; got {floor}"
+        );
     }
 
     // -----------------------------------------------------------------
     // spec-06 — usage-driven retention: decay_inputs and its inputs.
     // -----------------------------------------------------------------
 
-    fn usage(surfaced: u32, read: u32, last_surfaced: Option<i64>, last_read: Option<i64>) -> UsageRecord {
+    fn usage(
+        surfaced: u32,
+        read: u32,
+        last_surfaced: Option<i64>,
+        last_read: Option<i64>,
+    ) -> UsageRecord {
         UsageRecord {
             surfaced,
             read,
@@ -553,8 +572,14 @@ mod tests {
         let mut it = topic_scoped(&["type:rule"]);
         it.metadata.timestamp = now - Duration::days(400);
         let default_usage = UsageRecord::default();
-        assert_eq!(decay_inputs(&it, None, 29.5, now), decay_inputs(&it, Some(&default_usage), 29.5, now));
-        assert_eq!(use_half_life_multiplier(None, now), use_half_life_multiplier(Some(&default_usage), now));
+        assert_eq!(
+            decay_inputs(&it, None, 29.5, now),
+            decay_inputs(&it, Some(&default_usage), 29.5, now)
+        );
+        assert_eq!(
+            use_half_life_multiplier(None, now),
+            use_half_life_multiplier(Some(&default_usage), now)
+        );
         assert_eq!(use_half_life_multiplier(Some(&default_usage), now), 1.0);
     }
 

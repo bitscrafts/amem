@@ -16,14 +16,40 @@ intended behavior; bodies are `todo!()`", which was badly stale): the crate is
 remaining `todo!()` mentions are in *comments* describing what those bodies were.
 Do not treat this as a greenfield skeleton.
 
-Verified 2026-09-19:
+Verified 2026-09-19 (test/check lines); **clippy/fmt re-verified 2026-09-25 and now
+CLEAN — see the note below**:
 - `cargo test --workspace` — green (all suites pass; 1 ignored).
 - `cargo check --workspace` — green.
-- `cargo clippy --workspace --all-targets` — **29 warning lines**, all
-  pre-existing (20 of them promote to errors under `-D warnings`; 16 are
-  `result_large_err` in `consolidate.rs`). `cargo fmt --all -- --check` reports
-  **166 hunks across 34 files**. This clippy/fmt debt is the main outstanding
-  work — specs measure against these baselines rather than demanding a clean tree.
+- `cargo clippy --workspace --all-targets` — **0 warnings**. Not 29. The debt
+  described here previously is GONE, and `cargo fmt --all -- --check` reports
+  **0 hunks** (was 166 across 34 files). Do not treat these numbers as a floor
+  to measure against any more.
+
+**The clippy/fmt debt was fixed at its ROOT CAUSE on 2026-09-25, and the old
+baselines must not be used again.** How it was fixed matters, because the
+tempting fix is the wrong one:
+
+- Twelve `result_large_err` warnings were **one** problem: `crate::Error` was
+  **160 bytes** because the `StorageTransaction` variant held a
+  `redb::TransactionError`, which is itself 160 bytes (measured with
+  `std::mem::size_of`; every other payload is 8–88). Boxing that one payload made
+  `Error` **88 bytes** — under the lint's 128-byte threshold — and all twelve
+  warnings vanished at once. The fix was NOT `#[allow(clippy::result_large_err)]`:
+  the fifteen suppression attributes that had hidden this were **deleted**, and
+  clippy stayed at 0, which is the proof they were suppressing nothing.
+- **`#[from] Box<T>` does not work for this.** The derive generates
+  `From<Box<T>>`, but a `?` at a call site holds a `T`, so `From<T>` must be
+  written by hand. Trying it the derived way breaks `?` at every call site —
+  verified in a scratch crate before touching `error.rs`.
+- The remaining warnings were fixed at their sites (`sort_by_key`,
+  `is_multiple_of`, a derived `Default`, `?`, two pairs of parens, one collapsible
+  `if`), never by adding an `allow`.
+
+**This is now a standing rule, not a one-time cleanup: clippy and fmt must stay
+at ZERO.** A regression is a defect in the change that caused it. The previous
+wording ("specs measure against these baselines rather than demanding a clean
+tree") is retired — it is how the debt accumulated in the first place, and it
+made 29 warnings look normal in the file an agent reads to orient itself.
 
 Full architecture, staged implementation order, and verification checklist:
 see [`PLAN.md`](./PLAN.md). Detailed component/data-flow diagrams (mermaid):
@@ -181,8 +207,21 @@ must be avoided during iteration:
 Commit gate before any commit in this crate:
 
 ```bash
-cd crates/agent-memory && cargo test --workspace && cargo clippy --workspace -- -D warnings
+cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
 ```
+
+Run these from the **workspace root** (`/projects/amem`). The path this section
+used to name, `crates/agent-memory/`, **no longer exists** — the crates are
+`crates/{core,mcp,server}` since the spec-01 Phase 2 restructure, so the old
+command failed for the wrong reason (a missing directory, not a failing gate).
+Same defect class as register C27.
+
+**The `-D warnings` gate PASSES as of 2026-09-25 (verified, exit 0).** It could
+not before: clippy reported 29 warnings, 20 of which promoted to errors under
+`-D warnings`, so this command was guaranteed to fail and the real gate in
+practice was the weaker `--workspace` count. Now the strict form is the gate, and
+`cargo fmt --all -- --check` is added beside it because fmt is at 0 too.
 
 ## Module READMEs
 

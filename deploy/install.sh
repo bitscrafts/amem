@@ -100,8 +100,70 @@ echo "    $BIN_DIR/amem  ($(stat -c %s "$BIN_DIR/amem") bytes, sha256 $(sha256su
 
 say "4/5 install the unit"
 install -m 0644 "$SCRIPT_DIR/amem.service" "$UNIT_DIR/$UNIT_NAME"
-systemctl --user daemon-reload
 echo "    $UNIT_DIR/$UNIT_NAME"
+
+# The SCHEDULED job units (timers + their services) have no other install path:
+# before this step, nothing in the repository copied them, so the five job units
+# on the host got there by hand and could not be reproduced from a clean checkout
+# (register C89 — and `deploy-drift` could not see it, because units were outside
+# its `deployable_globs` scope at the time).
+#
+# ORDER MATTERS AND IS CHECKED, NOT ASSUMED: a unit that calls a subcommand the
+# deployed binary does not implement fails on every tick and nothing amem-side
+# records it. `amem-metrics-append.service` runs `amem metrics --append`, which
+# does NOT exist in binaries before this change. So the units are installed only
+# after the binary above, and the subcommand is probed first — if the binary
+# cannot answer it, the units are SKIPPED with a loud message rather than left
+# to fail quietly at 08:05.
+say "4b/5 install the scheduled job units (timers + services)"
+JOB_UNITS="amem-backup.timer amem-consolidate-cron.timer amem-consolidate-health.timer amem-metrics-append.timer amem-no-loss-gate.timer amem-job@.service amem-metrics-append.service"
+# Scripts that a binary subcommand has SUPERSEDED. They are retired (renamed, not
+# deleted) rather than left in place: an executable orphan is how a stale
+# reference runs the wrong implementation later, and the host has no repo to
+# compare against (register C84/C88). Verified before adding this: the host's
+# copy is still present and executable, and nothing arms it once the timer points
+# at the new unit (the old instantiation is `static`/`inactive`).
+# Scripts that a subcommand replaced AND that were actually deployed to the
+# host. Retired here (moved aside, never deleted) so a stale copy cannot be
+# re-run by a stale reference.
+#
+# `backfill-metrics.py` is deliberately NOT in this list: it was never
+# deployed (measured — no crontab entry, no unit, absent from ~/.local/bin),
+# so there is nothing on the host to retire. Its replacement is
+# `amem metrics --backfill`, available on demand.
+SUPERSEDED="amem-metrics-append.sh amem-metrics-report.py"
+if "$BIN_DIR/amem" metrics --append --log /dev/null >/dev/null 2>&1 || \
+   "$BIN_DIR/amem" metrics --report --log /dev/null >/dev/null 2>&1; then
+  for u in $JOB_UNITS; do
+    if [ -f "$SCRIPT_DIR/systemd/user/$u" ]; then
+      install -m 0644 "$SCRIPT_DIR/systemd/user/$u" "$UNIT_DIR/$u"
+      echo "    $UNIT_DIR/$u"
+    else
+      echo "    !! missing in the repo: systemd/user/$u" >&2
+    fi
+  done
+  systemctl --user daemon-reload
+  for old in $SUPERSEDED; do
+    if [ -f "$BIN_DIR/$old" ]; then
+      RETIRED="$BIN_DIR/$old.retired-$(date -u +%Y%m%dT%H%M%SZ)"
+      mv "$BIN_DIR/$old" "$RETIRED"
+      echo "    retired (superseded by a subcommand): $RETIRED"
+    fi
+  done
+  # `enable` on a TIMER is what arms the schedule; enabling the service alone
+  # does nothing. Only timers are enabled here — the services are oneshot units
+  # started by their timer, and `amem-job@` is a template that is never enabled.
+  for t in $JOB_UNITS; do
+    case "$t" in *.timer) systemctl --user enable --now "$t" ;; esac
+  done
+  echo "    timers enabled:"
+  systemctl --user list-timers --all 2>/dev/null | grep -E 'amem' | sed 's/^/      /' || true
+else
+  echo "    !! SKIPPED: the installed binary does not support \`metrics --append\`." >&2
+  echo "       These units call it, so arming them now would fail every tick with" >&2
+  echo "       nothing amem-side recording the failure. Install a binary that has" >&2
+  echo "       the subcommand, then re-run, or copy the units by hand once it does." >&2
+fi
 
 say "5/5 enable (persistent boot symlink) + start"
 systemctl --user enable "$UNIT_NAME"

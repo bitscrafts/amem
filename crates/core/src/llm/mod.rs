@@ -1,9 +1,6 @@
 //! Optional LLM integration for Layer 3 conflict validation in
 //! `consolidate.rs`.
 
-// The crate-wide Error enum has a large variant (redb::TransactionError).
-// Fixing requires boxing in error.rs — deferred to a cross-cutting clean-up.
-#![allow(clippy::result_large_err)]
 //!
 //! This module is only compiled with the `llm` cargo feature.  It provides:
 //!
@@ -395,10 +392,7 @@ impl OllamaClient {
                             .json()
                             .await
                             .map_err(|e| crate::error::Error::LlmClient(e.to_string()))?;
-                        return Ok((
-                            Self::extract_text(&json),
-                            Self::finished_by_length(&json),
-                        ));
+                        return Ok((Self::extract_text(&json), Self::finished_by_length(&json)));
                     }
                     // Retryable: 429 Too Many Requests or any 5xx.
                     if (status.as_u16() == 429 || status.is_server_error())
@@ -618,21 +612,17 @@ impl OllamaClient {
         // The retry goes through the normal send path so it gets the 429/5xx
         // backoff and a transport failure is an `Err` (counted as
         // `call_failures`) rather than a confusing `None` (`unparseable`).
-        let retry = self.complete_with_budget(system, user, doubled).await;
-        if let Ok((retry_text, _)) = retry {
-            // Accept the retry ONLY if it parses DIRECTLY. A repaired retry is
-            // NOT accepted: for the merge schema (`merged_content` first and
-            // the only required field) a repaired fragment parses as a valid
-            // `MergedContent` carrying truncated text, and `apply_merge` would
-            // overwrite a live item and archive the other — silent knowledge
-            // loss (opus re-review finding #1).
-            if let Some(v) = extract_json_object(&retry_text) {
-                return Ok(Some(v));
-            }
-        } else if let Err(e) = retry {
-            // Surface the retry's transport failure so the enhancer counts it
-            // as `call_failures` instead of `unparseable`.
-            return Err(e);
+        // `?` propagates that transport failure, which is the whole reason the
+        // retry does not swallow it into `None`.
+        let (retry_text, _) = self.complete_with_budget(system, user, doubled).await?;
+        // Accept the retry ONLY if it parses DIRECTLY. A repaired retry is
+        // NOT accepted: for the merge schema (`merged_content` first and
+        // the only required field) a repaired fragment parses as a valid
+        // `MergedContent` carrying truncated text, and `apply_merge` would
+        // overwrite a live item and archive the other — silent knowledge
+        // loss (opus re-review finding #1).
+        if let Some(v) = extract_json_object(&retry_text) {
+            return Ok(Some(v));
         }
         // Both attempts failed: `None` — not a fragment, and not an Err (the
         // enhancer counts `None` as `unparseable`, `Err` as `call_failures`;

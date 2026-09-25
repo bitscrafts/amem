@@ -5,8 +5,8 @@ mod test_support;
 use agent_memory_core::config::{MemoryConfig, VectorBackendKind};
 use agent_memory_core::embedder::MockEmbedder;
 use agent_memory_core::memory::AgentMemory;
-use agent_memory_core::types::{MemoryScope, Metadata, LintIssueKind};
-use chrono::{Utc, Duration};
+use agent_memory_core::types::{LintIssueKind, MemoryScope, Metadata};
+use chrono::{Duration, Utc};
 
 // ============================================================================
 // Tests for type_tag helper
@@ -49,18 +49,11 @@ async fn test_catalog_extracts_title_and_type_and_strips_type_tags() {
     };
 
     memory
-        .store_insight(
-            "key-1",
-            "## Finding\nX is faster than Y by 10x.",
-            metadata,
-        )
+        .store_insight("key-1", "## Finding\nX is faster than Y by 10x.", metadata)
         .await
         .expect("store_insight");
 
-    let catalog = memory
-        .catalog("test-topic")
-        .await
-        .expect("catalog");
+    let catalog = memory.catalog("test-topic").await.expect("catalog");
 
     assert_eq!(catalog.len(), 1, "expected one item in catalog");
     let entry = &catalog[0];
@@ -115,10 +108,7 @@ async fn test_catalog_sorted_by_importance_desc() {
             .expect("store_insight");
     }
 
-    let catalog = memory
-        .catalog("topic-sort")
-        .await
-        .expect("catalog");
+    let catalog = memory.catalog("topic-sort").await.expect("catalog");
 
     assert_eq!(catalog.len(), 3);
     // Should be sorted by importance descending: 0.9, 0.6, 0.3
@@ -187,10 +177,7 @@ async fn test_catalog_includes_global_and_shared_scopes() {
         .expect("store");
 
     // Catalog for "my-topic" should include topic-scoped, global, and shared items
-    let catalog = memory
-        .catalog("my-topic")
-        .await
-        .expect("catalog");
+    let catalog = memory.catalog("my-topic").await.expect("catalog");
 
     let keys: Vec<String> = catalog.iter().map(|e| e.key.clone()).collect();
     assert!(
@@ -462,16 +449,9 @@ async fn test_lint_flags_orphan_missing_type_and_stale() {
         .expect("consolidate");
 
     // Check that lint issues were detected
-    assert!(
-        !report.lint_issues.is_empty(),
-        "should detect lint issues"
-    );
+    assert!(!report.lint_issues.is_empty(), "should detect lint issues");
 
-    let kinds: Vec<_> = report
-        .lint_issues
-        .iter()
-        .map(|issue| &issue.kind)
-        .collect();
+    let kinds: Vec<_> = report.lint_issues.iter().map(|issue| &issue.kind).collect();
 
     assert!(
         kinds.iter().any(|k| matches!(k, LintIssueKind::Orphan)),
@@ -496,7 +476,10 @@ async fn test_lint_flags_orphan_missing_type_and_stale() {
         .iter()
         .filter(|issue| matches!(issue.kind, LintIssueKind::Orphan))
         .collect();
-    assert!(!orphan_issues.is_empty(), "should have at least one Orphan issue");
+    assert!(
+        !orphan_issues.is_empty(),
+        "should have at least one Orphan issue"
+    );
     // missing-type-key has tags, so it shouldn't be orphaned; only orphan-key should be
     let orphan_keys: Vec<_> = orphan_issues.iter().map(|i| i.key.clone()).collect();
     assert_eq!(orphan_keys, vec!["orphan-key".to_string()]);
@@ -506,12 +489,12 @@ async fn test_lint_flags_orphan_missing_type_and_stale() {
         .iter()
         .filter(|issue| matches!(issue.kind, LintIssueKind::MissingType))
         .collect();
-    assert!(!missing_type_issues.is_empty(), "should have at least one MissingType issue");
+    assert!(
+        !missing_type_issues.is_empty(),
+        "should have at least one MissingType issue"
+    );
     // orphan-key has no tags, so it should be detected as MissingType too
-    let missing_type_keys: Vec<_> = missing_type_issues
-        .iter()
-        .map(|i| i.key.clone())
-        .collect();
+    let missing_type_keys: Vec<_> = missing_type_issues.iter().map(|i| i.key.clone()).collect();
     assert!(
         missing_type_keys.contains(&"orphan-key".to_string()),
         "orphan-key should be flagged as MissingType"
@@ -526,7 +509,10 @@ async fn test_lint_flags_orphan_missing_type_and_stale() {
         .iter()
         .filter(|issue| matches!(issue.kind, LintIssueKind::HighImportanceStale))
         .collect();
-    assert!(!stale_issues.is_empty(), "should have at least one HighImportanceStale issue");
+    assert!(
+        !stale_issues.is_empty(),
+        "should have at least one HighImportanceStale issue"
+    );
     let stale_keys: Vec<_> = stale_issues.iter().map(|i| i.key.clone()).collect();
     assert_eq!(stale_keys, vec!["stale-key".to_string()]);
 }
@@ -596,11 +582,7 @@ async fn test_search_with_type_filter_returns_only_typed_and_up_to_k() {
         .await
         .expect("search_with_type");
 
-    assert_eq!(
-        results.len(),
-        3,
-        "should return up to k=3 results"
-    );
+    assert_eq!(results.len(), 3, "should return up to k=3 results");
 
     // All results should have type:finding tag
     for (item, _score) in &results {

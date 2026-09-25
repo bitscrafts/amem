@@ -18,7 +18,6 @@
 //! R2 is the load-bearing one. Without it, "nothing reads the graph" is an
 //! assertion about code I read; with it, it is a measured equality.
 
-
 use agent_memory_core::config::{MemoryConfig, VectorBackendKind};
 use agent_memory_core::embedder::MockEmbedder;
 use agent_memory_core::memory::AgentMemory;
@@ -64,9 +63,12 @@ async fn a_disabled_graph_creates_no_snapshot_file() {
     ));
     std::fs::create_dir_all(&dir).expect("temp dir");
 
-    let mem = AgentMemory::new(config_for(dir.clone(), false), Box::new(MockEmbedder::new(8)))
-        .await
-        .expect("memory");
+    let mem = AgentMemory::new(
+        config_for(dir.clone(), false),
+        Box::new(MockEmbedder::new(8)),
+    )
+    .await
+    .expect("memory");
     seed(
         &mem,
         &[
@@ -107,9 +109,18 @@ async fn retrieval_is_identical_with_and_without_the_graph() {
     std::fs::create_dir_all(&dir_off).expect("dir off");
 
     let corpus: &[(&str, &str)] = &[
-        ("s5r/a", "the scheduler pools alpha particles into the buffer"),
-        ("s5r/b", "the scheduler pools beta particles and flushes them"),
-        ("s5r/c", "pooling reduces allocation pressure on the scheduler"),
+        (
+            "s5r/a",
+            "the scheduler pools alpha particles into the buffer",
+        ),
+        (
+            "s5r/b",
+            "the scheduler pools beta particles and flushes them",
+        ),
+        (
+            "s5r/c",
+            "pooling reduces allocation pressure on the scheduler",
+        ),
         ("s5r/d", "an unrelated note about television streaming"),
     ];
     let queries = [
@@ -190,8 +201,14 @@ async fn typed_search_is_identical_with_and_without_the_graph() {
     std::fs::create_dir_all(&dir_off).expect("dir off");
 
     let corpus: &[(&str, &str)] = &[
-        ("s5t/a", "the scheduler pools alpha particles into the buffer"),
-        ("s5t/b", "pooling reduces allocation pressure on the scheduler"),
+        (
+            "s5t/a",
+            "the scheduler pools alpha particles into the buffer",
+        ),
+        (
+            "s5t/b",
+            "pooling reduces allocation pressure on the scheduler",
+        ),
     ];
 
     let mem_on = AgentMemory::new(
@@ -255,9 +272,12 @@ async fn an_enabled_graph_is_built_and_a_disabled_one_is_empty() {
     ));
     std::fs::create_dir_all(&dir).expect("temp dir");
 
-    let mem = AgentMemory::new(config_for(dir.clone(), true), Box::new(MockEmbedder::new(8)))
-        .await
-        .expect("memory");
+    let mem = AgentMemory::new(
+        config_for(dir.clone(), true),
+        Box::new(MockEmbedder::new(8)),
+    )
+    .await
+    .expect("memory");
     seed(
         &mem,
         &[

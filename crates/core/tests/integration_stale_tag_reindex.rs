@@ -244,8 +244,8 @@ async fn a_lexically_merged_item_is_reachable_by_the_losers_unioned_tag() {
 mod conflict_tag_reindex {
     use super::*;
     use agent_memory_core::llm::LlmConfig;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     async fn store_one_conflict_pair(memory: &AgentMemory) {
         memory
@@ -292,8 +292,7 @@ mod conflict_tag_reindex {
                     let mut buf: Vec<u8> = Vec::new();
                     let mut chunk = [0u8; 4096];
                     loop {
-                        let head_end =
-                            buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4);
+                        let head_end = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4);
                         if let Some(head_end) = head_end {
                             let head =
                                 String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
@@ -406,4 +405,3 @@ mod conflict_tag_reindex {
         );
     }
 }
-

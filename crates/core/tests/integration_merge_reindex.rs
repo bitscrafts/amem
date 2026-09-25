@@ -28,8 +28,8 @@
 
 mod test_support;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use agent_memory_core::config::{MemoryConfig, VectorBackendKind};
 use agent_memory_core::consolidate::ConsolidateOptions;

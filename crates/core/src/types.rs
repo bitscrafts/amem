@@ -87,7 +87,10 @@ impl<'de> Deserialize<'de> for MemoryScope {
             type Value = MemoryScope;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, r#"a map with a "type" field of "topic", "global", or "shared""#)
+                write!(
+                    f,
+                    r#"a map with a "type" field of "topic", "global", or "shared""#
+                )
             }
 
             fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
@@ -116,19 +119,16 @@ impl<'de> Deserialize<'de> for MemoryScope {
                     }
                 }
 
-                let type_str = type_field
-                    .ok_or_else(|| de::Error::missing_field("type"))?;
+                let type_str = type_field.ok_or_else(|| de::Error::missing_field("type"))?;
 
                 match type_str.as_str() {
                     "topic" => {
-                        let t = topic_field
-                            .ok_or_else(|| de::Error::missing_field("topic"))?;
+                        let t = topic_field.ok_or_else(|| de::Error::missing_field("topic"))?;
                         Ok(MemoryScope::Topic(t))
                     }
                     "global" => Ok(MemoryScope::Global),
                     "shared" => {
-                        let ts = topics_field
-                            .ok_or_else(|| de::Error::missing_field("topics"))?;
+                        let ts = topics_field.ok_or_else(|| de::Error::missing_field("topics"))?;
                         Ok(MemoryScope::Shared(ts))
                     }
                     other => Err(de::Error::unknown_variant(
@@ -241,11 +241,7 @@ impl MergedContent {
     /// `key_b` to one of the two actual key strings.  Defaults to `key_b`
     /// for any unrecognised value (safe fallback — the merge still proceeds
     /// with key_b as canonical).
-    pub fn from_json(
-        key_a: &str,
-        key_b: &str,
-        json: &serde_json::Value,
-    ) -> Option<Self> {
+    pub fn from_json(key_a: &str, key_b: &str, json: &serde_json::Value) -> Option<Self> {
         let obj = json.as_object()?;
         let merged_content = obj.get("merged_content")?.as_str()?.to_string();
         let raw_canonical = obj
@@ -484,7 +480,7 @@ pub const USAGE_DAILY_INCREMENT_CAP: u8 = 3;
 /// This type is **observational only** (spec-04): nothing in the ranking, decay,
 /// archive or importance paths reads it yet. Consuming it is a separate change,
 /// kept separate so its effect is measurable.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageRecord {
     /// Times this item appeared in results actually returned to a caller
     /// (counted after the `k` cut, never for candidates ranked below it).
@@ -500,19 +496,6 @@ pub struct UsageRecord {
     pub day_bucket: u16,
     /// Increments recorded in `day_bucket`; reset when the day rolls over.
     pub day_increments: u8,
-}
-
-impl Default for UsageRecord {
-    fn default() -> Self {
-        Self {
-            surfaced: 0,
-            read: 0,
-            last_surfaced: None,
-            last_read: None,
-            day_bucket: 0,
-            day_increments: 0,
-        }
-    }
 }
 
 /// Which counter an increment targets.

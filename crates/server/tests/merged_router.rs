@@ -43,7 +43,7 @@ fn make_config(subdir: &str) -> MemoryConfig {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
-    concept_graph_enabled: true,
+        concept_graph_enabled: true,
     }
 }
 
@@ -374,7 +374,9 @@ async fn no_env_var_selects_a_second_store() {
 #[test]
 fn workspace_builds_exactly_one_bin_named_amem() {
     // crates/<crate> -> crates -> workspace root
-    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..");
     let out = std::process::Command::new("cargo")
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .current_dir(&workspace_root)

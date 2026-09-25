@@ -392,11 +392,11 @@ graph LR
         H["consolidate-health-baseline.env"]
     end
     subgraph "series"
-        A["amem-metrics-append.sh<br/>one JSONL row per run"]
+        A["amem metrics --append<br/>one JSONL row per run"]
         M[("metrics.jsonl<br/>append-only, never rotated")]
-        B["backfill-metrics.py<br/>recover what rotation discarded"]
+        B["amem metrics --backfill<br/>recover what rotation discarded"]
     end
-    R["amem-metrics-report.py<br/>first→last · slope/day · TREND vs NOISE"]
+    R["amem metrics --report<br/>first→last · slope/day · TREND vs NOISE"]
     T["amem-metrics-append.timer<br/>08:05 UTC"]
 
     G --> A

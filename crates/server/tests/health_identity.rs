@@ -45,7 +45,7 @@ async fn make_state_at(data_dir: PathBuf) -> AppState {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
-    concept_graph_enabled: true,
+        concept_graph_enabled: true,
     };
     let memory: Arc<dyn MemoryService> = Arc::new(
         AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
@@ -254,7 +254,7 @@ async fn health_reports_data_dir_that_is_absolute_and_resolved() {
         embedding_dim: 8,
         calibration_sample_size: 4,
         vector_backend: VectorBackendKind::Hnsw,
-    concept_graph_enabled: true,
+        concept_graph_enabled: true,
     };
     let memory: Arc<dyn MemoryService> = Arc::new(
         AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
@@ -321,10 +321,14 @@ async fn health_reports_the_build_identity() {
         "health must carry a `build` object; got: {body}"
     );
 
-    let version = build["version"].as_str().expect("build.version is a string");
+    let version = build["version"]
+        .as_str()
+        .expect("build.version is a string");
     assert!(!version.is_empty(), "build.version must not be empty");
 
-    let hash = build["git_hash"].as_str().expect("build.git_hash is a string");
+    let hash = build["git_hash"]
+        .as_str()
+        .expect("build.git_hash is a string");
     assert!(
         !hash.is_empty(),
         "build.git_hash must not be empty (got {hash:?})"

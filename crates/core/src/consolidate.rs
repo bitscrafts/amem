@@ -675,9 +675,8 @@ async fn tag_conflict_pair(
             // Register C67: a FAILED write used to move no counter at all.
             // `count` is "items that carry the tag now", so it must not be
             // incremented on failure — but the failure itself is counted.
-            // The error is reduced to a `String` here because `crate::Error` is
-            // large and clippy's `result_large_err` (at baseline) would
-            // otherwise flag this closure.
+            // The error is reduced to a `String` so the per-call failure can be
+            // counted here instead of propagating out of the closure.
             let res = tokio::task::block_in_place(|| {
                 store.store_item(&updated).map_err(|e| e.to_string())
             });
@@ -760,7 +759,8 @@ async fn apply_plans(
                 // never proposed — and the memory stayed live either way.
                 // NOTE: unreachable by construction — `archive_a` is not in
                 // `AUTO_APPLICABLE_ACTIONS` — so this is defensive, not a live
-                // path. `map_err` keeps `result_large_err` at baseline.
+                // path. `map_err` renders the error as a `String` so the
+                // failure is counted per-call instead of propagating.
                 match tokio::task::block_in_place(|| {
                     store.archive_item(&plan.key_a).map_err(|e| e.to_string())
                 }) {
@@ -882,7 +882,6 @@ async fn apply_plans(
 /// Run the lint pass over the corpus: detects orphaned items, stale
 /// high-importance items, and items missing type classification.
 /// This is a read-only pass — no items are modified or archived.
-#[allow(clippy::result_large_err)]
 fn run_lint_pass(corpus: &HashMap<String, MemoryItem>) -> Result<Vec<LintIssue>> {
     let mut issues = Vec::new();
     let now = Utc::now();
@@ -1026,10 +1025,9 @@ fn rescored_importances(
 /// query-time ranking) is preserved. Write errors fail loudly (`?`), never
 /// silently; items written before a failure stay written.
 ///
-/// `result_large_err` allow: same justification as `run_lint_pass` — the
+/// Counts per-stage so a silent zero is visible.
 /// redb `Error` is large but infrequently constructed, matching the
 /// surrounding store-call-site convention in this file.
-#[allow(clippy::result_large_err)]
 fn persist_rescored(
     store: &RedbStore,
     resolved: &mut HashMap<String, MemoryItem>,
@@ -1159,8 +1157,7 @@ fn infer_type(key: &str, tags: &[String]) -> Option<String> {
 /// `search_with_type` see the backfilled tag immediately. `metadata.
 /// timestamp` is untouched. Write errors fail loudly (`?`).
 ///
-/// `result_large_err` allow: same justification as `persist_rescored`.
-#[allow(clippy::result_large_err)]
+/// Write errors fail loudly (`?`); see `persist_rescored` for the same shape.
 fn persist_inferred_types(
     store: &RedbStore,
     resolved: &mut HashMap<String, MemoryItem>,
@@ -1805,7 +1802,8 @@ pub async fn consolidate(
                     // defect opus found while writing spec-07 and which this
                     // very counter was cited as a model of "nothing silently
                     // dropped". It is now counted like everything else.
-                    // `map_err` keeps `result_large_err` at baseline.
+                    // `map_err` renders the error as a `String` so the
+                    // failure can be counted per-call instead of propagating.
                     match tokio::task::block_in_place(|| {
                         store.store_item(&item).map_err(|e| e.to_string())
                     }) {
@@ -1870,12 +1868,7 @@ pub async fn consolidate(
         // fails LOUDLY (`?`): a silent None fallback would archive an item
         // usage should have saved (see docs/ops/KNOWLEDGE-PRESERVATION.md).
         let resolved_keys: Vec<String> = resolved.keys().cloned().collect();
-        // Same pre-existing `result_large_err` debt as every other
-        // `block_in_place(|| store.*(...))?` call in this file (crate
-        // CLAUDE.md: 16 tracked instances, unsuppressed elsewhere) — silenced
-        // here only so this one new call site does not by itself push the
-        // crate's clippy count past its tracked baseline.
-        #[allow(clippy::result_large_err)]
+
         let usage_batch = tokio::task::block_in_place(|| store.read_usage_batch(&resolved_keys))?;
         let usage_by_key: HashMap<&str, Option<&UsageRecord>> = resolved_keys
             .iter()
@@ -2164,7 +2157,7 @@ mod infer_type_tests {
     // failure is counted. Delete the counter and these fail; that is the point.
     // -----------------------------------------------------------------------
 
-    use crate::consolidate::{tag_conflict_pair, HashMap};
+    use crate::consolidate::{HashMap, tag_conflict_pair};
     use crate::types::MemoryItem;
 
     /// Build a `MemoryItem` with throwaway metadata.

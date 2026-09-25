@@ -3,6 +3,14 @@
 # so its target/ is not covered by any root-level .gitignore).
 /target/
 
+# `xtask/` is a SECOND standalone workspace (deliberately not a member — see the
+# note in the root Cargo.toml: a member would add a second [[bin]] and break the
+# one-binary guarantee). Being its own workspace, its build directory is at
+# `xtask/target/` and `/target/` above does NOT cover it. Measured cost of the
+# missing rule: `git add -A` staged 955 build artifacts / 225 MB under
+# `xtask/target/` for commit. Ignore it explicitly.
+xtask/target/
+
 # Test artifacts. Per this workspace's testing standard (see CLAUDE.md
 # "Testing Rules" / project root CLAUDE.md "Testing Standards"), all test
 # workspaces/data dirs live under _tmp/ inside agent-memory-core, never

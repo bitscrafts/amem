@@ -45,6 +45,71 @@ async fn main() -> anyhow::Result<()> {
 
     let config = ServerConfig::parse();
 
+    // A SUBCOMMAND IS NOT THE SERVER. Dispatch before anything touches a store,
+    // so a `metrics` read cannot create one — the same "refusal precedes the
+    // side effect" ordering the data-dir check below protects.
+    //
+    // `process::exit` carries the subcommand's own exit code: a metrics read that
+    // finds an empty series exits 1 (the shell script's behaviour, kept so a
+    // caller can tell "nothing to report" from "the report ran").
+    if let Some(command) = &config.command {
+        match command {
+            agent_memory_server::config::Command::Metrics {
+                report,
+                append,
+                backfill,
+                full,
+                log,
+                state_dir,
+            } => {
+                // Exactly one mode, enforced by clap's `conflicts_with_all`; this
+                // match on the triple is the second guard so a future edit cannot
+                // silently make two true and let one win by accident.
+                let state = state_dir
+                    .clone()
+                    .unwrap_or_else(agent_memory_server::metrics_append::default_state_dir);
+                let code = match (*report, *append, *backfill) {
+                    (true, false, false) => {
+                        agent_memory_server::metrics::run_report(log.clone(), *full)
+                    }
+                    (false, true, false) => agent_memory_server::metrics_append::run_append(
+                        &state,
+                        &log.clone().unwrap_or_else(
+                            agent_memory_server::metrics_append::default_append_log,
+                        ),
+                    ),
+                    (false, false, true) => agent_memory_server::metrics_backfill::run_backfill(
+                        &state,
+                        &log.clone().unwrap_or_else(
+                            agent_memory_server::metrics_append::default_append_log,
+                        ),
+                    ),
+                    _ => {
+                        // Unreachable through clap, but a clear message costs
+                        // nothing and a wrong default here would be silent.
+                        eprintln!(
+                            "amem metrics: give exactly one of --report, --append or --backfill\n\
+                             usage: amem metrics --report [--full] | amem metrics --append | \
+                             amem metrics --backfill"
+                        );
+                        std::process::exit(2);
+                    }
+                };
+                std::process::exit(code);
+            }
+        }
+    }
+
+    // Serve mode. `--data-dir` is `required = true` and only a subcommand
+    // negates that requirement, so its absence here is impossible — and if a
+    // future edit made it optional in serve mode, this `expect` would fire
+    // loudly rather than silently serving a store chosen by default. The
+    // `serve_mode_always_has_a_data_dir` unit test asserts the invariant at
+    // parse time so this can never be reached in practice.
+    let data_dir = config.data_dir.clone().expect(
+        "serve mode always has --data-dir (see ServerConfig::serve_mode_always_has_a_data_dir)",
+    );
+
     // Refuse a relative data dir BEFORE anything touches the filesystem.
     //
     // Order matters and was learned the hard way: this check used to sit after
@@ -59,7 +124,7 @@ async fn main() -> anyhow::Result<()> {
     // healthy — the two-store failure mode (spec-01 P3 / register C14) reached
     // by one keystroke. Observed live on 2026-09-20: a bare `amem` run from a
     // home directory made `~/data` with 0 items and announced "ok".
-    if !config.data_dir.is_absolute() {
+    if !data_dir.is_absolute() {
         anyhow::bail!(
             "AGENT_MEMORY_DATA_DIR / --data-dir must be an ABSOLUTE path, got {:?}.\n\
              A relative path resolves against the current directory, so it silently \
@@ -67,14 +132,14 @@ async fn main() -> anyhow::Result<()> {
              Pass an absolute path, e.g.\n  \
              amem --data-dir /home/<you>/.local/share/amem/data/rest\n\
              (the systemd unit sets AGENT_MEMORY_DATA_DIR for the service).",
-            config.data_dir
+            data_dir
         );
     }
 
     // Coerce AgentMemory to Arc<dyn MemoryService> at the construction boundary —
     // every downstream module (routes, handlers) only sees the trait object.
     let memory: Arc<dyn agent_memory_core::MemoryService> =
-        Arc::new(construct_memory(&config).await?);
+        Arc::new(construct_memory(&data_dir, &config).await?);
 
     // R13d: the identity this service announces is DERIVED from the live
     // store — the open `redb` handle's own resolved directory and its live
@@ -108,9 +173,12 @@ async fn main() -> anyhow::Result<()> {
 /// — currently not enabled; `MockEmbedder` is an acceptable interim
 /// stand-in for local/dev use), then
 /// `agent_memory_core::AgentMemory::new(memory_config, embedder).await?`.
-async fn construct_memory(config: &ServerConfig) -> anyhow::Result<agent_memory_core::AgentMemory> {
+async fn construct_memory(
+    data_dir: &std::path::Path,
+    config: &ServerConfig,
+) -> anyhow::Result<agent_memory_core::AgentMemory> {
     let memory_config = agent_memory_core::MemoryConfig {
-        data_dir: config.data_dir.clone(),
+        data_dir: data_dir.to_path_buf(),
         // spec-05: forwarded from the CLI/env so the graph can be switched off
         // without a code change (its only reader is unrouted, so off is free).
         concept_graph_enabled: config.concept_graph_enabled,

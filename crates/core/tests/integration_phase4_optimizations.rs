@@ -10,10 +10,10 @@ mod test_support;
 
 use agent_memory_core::{
     config::{MemoryConfig, VectorBackendKind},
+    consolidate::ConsolidateOptions,
     embedder::MockEmbedder,
     memory::AgentMemory,
-    consolidate::ConsolidateOptions,
-    types::{MemoryItem, Metadata, MemoryScope},
+    types::{MemoryItem, MemoryScope, Metadata},
 };
 use chrono::Utc;
 
@@ -51,15 +51,23 @@ async fn test_get_items_batch_equals_individual() {
     // This test passes before and after — it establishes correctness.
     let config = temp_config();
     let embedder = Box::new(MockEmbedder::new(8));
-    let memory = AgentMemory::new(config, embedder).await.expect("init memory");
+    let memory = AgentMemory::new(config, embedder)
+        .await
+        .expect("init memory");
 
     // Store a few items.
     let item1 = sample_item("key1", "topic-a");
     let item2 = sample_item("key2", "topic-a");
     let missing_key = "nonexistent";
 
-    memory.store_insight(&item1.key, &item1.content, item1.metadata.clone()).await.expect("store 1");
-    memory.store_insight(&item2.key, &item2.content, item2.metadata.clone()).await.expect("store 2");
+    memory
+        .store_insight(&item1.key, &item1.content, item1.metadata.clone())
+        .await
+        .expect("store 1");
+    memory
+        .store_insight(&item2.key, &item2.content, item2.metadata.clone())
+        .await
+        .expect("store 2");
 
     // Retrieve individually (not directly used, but establishes baseline behavior).
     let _individual_1 = memory.get_item(&item1.key).await.expect("get 1");
@@ -69,12 +77,20 @@ async fn test_get_items_batch_equals_individual() {
     // Retrieve as batch (via retrieve_for_topic which uses get_items_batch internally).
     // Note: get_items_batch is private on store; we verify it indirectly via
     // retrieve_for_topic which uses it.
-    let batch_results = memory.retrieve_for_topic("topic-a", 10).await.expect("retrieve topic");
+    let batch_results = memory
+        .retrieve_for_topic("topic-a", 10)
+        .await
+        .expect("retrieve topic");
 
     assert_eq!(batch_results.len(), 2, "batch should return 2 items");
-    assert!(batch_results.iter().any(|it| it.key == item1.key), "batch should include item1");
-    assert!(batch_results.iter().any(|it| it.key == item2.key), "batch should include item2");
-
+    assert!(
+        batch_results.iter().any(|it| it.key == item1.key),
+        "batch should include item1"
+    );
+    assert!(
+        batch_results.iter().any(|it| it.key == item2.key),
+        "batch should include item2"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -83,12 +99,17 @@ async fn test_parallel_lanes_same_results() {
     // Determinism check: run multiple times, results should be identical.
     let config = temp_config();
     let embedder = Box::new(MockEmbedder::new(8));
-    let memory = AgentMemory::new(config, embedder).await.expect("init memory");
+    let memory = AgentMemory::new(config, embedder)
+        .await
+        .expect("init memory");
 
     // Store 10 seeded items.
     for i in 0..10 {
         let item = sample_item(&format!("item-{}", i), "test-topic");
-        memory.store_insight(&item.key, &item.content, item.metadata).await.expect("store");
+        memory
+            .store_insight(&item.key, &item.content, item.metadata)
+            .await
+            .expect("store");
     }
     memory.flush().await.expect("flush for visibility");
 
@@ -96,21 +117,28 @@ async fn test_parallel_lanes_same_results() {
     let mut all_results = Vec::new();
     for run in 0..3 {
         let msg = format!("retrieve run {}", run);
-        let results = memory.retrieve_semantic(Some("test-topic"), "item content", 5)
+        let results = memory
+            .retrieve_semantic(Some("test-topic"), "item content", 5)
             .await
             .expect(&msg);
         all_results.push(results);
     }
 
     // Verify all runs return the same keys in the same order.
-    let first_keys: Vec<String> = all_results[0].iter().map(|(item, _)| item.key.clone()).collect();
+    let first_keys: Vec<String> = all_results[0]
+        .iter()
+        .map(|(item, _)| item.key.clone())
+        .collect();
     for (run, results) in all_results.iter().enumerate().skip(1) {
         let keys: Vec<String> = results.iter().map(|(item, _)| item.key.clone()).collect();
         assert_eq!(keys, first_keys, "run {} returned different key order", run);
     }
 
     // Verify both lanes contributed results (hybrid search should produce non-empty results).
-    assert!(!first_keys.is_empty(), "parallel retrieve_semantic should produce results");
+    assert!(
+        !first_keys.is_empty(),
+        "parallel retrieve_semantic should produce results"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -119,12 +147,20 @@ async fn test_consolidate_single_corpus_scan() {
     // Instrument the store to count list_all_keys/get_item calls.
     let config = temp_config();
     let embedder = Box::new(MockEmbedder::new(8));
-    let memory = AgentMemory::new(config, embedder).await.expect("init memory");
+    let memory = AgentMemory::new(config, embedder)
+        .await
+        .expect("init memory");
 
     // Store 20 items spread across 2 topics (Layer 1 will compare them).
     for i in 0..20 {
-        let item = sample_item(&format!("item-{}", i), if i < 10 { "topic-a" } else { "topic-b" });
-        memory.store_insight(&item.key, &item.content, item.metadata).await.expect("store");
+        let item = sample_item(
+            &format!("item-{}", i),
+            if i < 10 { "topic-a" } else { "topic-b" },
+        );
+        memory
+            .store_insight(&item.key, &item.content, item.metadata)
+            .await
+            .expect("store");
     }
 
     // Consolidate (will trigger Layer 1, Layer 2 if fastembed-onnx, conflict scan, decay).
@@ -144,12 +180,17 @@ async fn test_tombstone_rebuild_triggers_at_threshold() {
     // RED: Verify maybe_rebuild() triggers when deleted > 20% of live set.
     let config = temp_config();
     let embedder = Box::new(MockEmbedder::new(8));
-    let memory = AgentMemory::new(config, embedder).await.expect("init memory");
+    let memory = AgentMemory::new(config, embedder)
+        .await
+        .expect("init memory");
 
     // Store 20 items.
     for i in 0..20 {
         let item = sample_item(&format!("item-{}", i), "test-topic");
-        memory.store_insight(&item.key, &item.content, item.metadata).await.expect("store");
+        memory
+            .store_insight(&item.key, &item.content, item.metadata)
+            .await
+            .expect("store");
     }
 
     // Archive 10 items (50% deleted, exceeds 20% threshold).
@@ -165,8 +206,10 @@ async fn test_tombstone_rebuild_triggers_at_threshold() {
     // If rebuild was triggered, tombstone_rebuild_triggered is true.
     // (Mock HNSW rebuild may not actually trigger without real data, but field exists.)
     // We just check the field exists and was set.
-    assert!(report.tombstone_rebuild_triggered || report.memories_archived > 0,
-        "consolidate should archive or rebuild");
+    assert!(
+        report.tombstone_rebuild_triggered || report.memories_archived > 0,
+        "consolidate should archive or rebuild"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -175,7 +218,9 @@ async fn test_retrieve_for_topic_uses_batch_read() {
     // We verify by checking that results are consistent.
     let config = temp_config();
     let embedder = Box::new(MockEmbedder::new(8));
-    let memory = AgentMemory::new(config, embedder).await.expect("init memory");
+    let memory = AgentMemory::new(config, embedder)
+        .await
+        .expect("init memory");
 
     // Store items across multiple topics.
     let mut expected_for_a = Vec::new();
@@ -183,24 +228,39 @@ async fn test_retrieve_for_topic_uses_batch_read() {
         let item = sample_item(&format!("a-{}", i), "topic-a");
         expected_for_a.push(item.key.clone());
         let m = sample_item(&item.key, "topic-a");
-        memory.store_insight(&m.key, &m.content, m.metadata).await.expect("store");
+        memory
+            .store_insight(&m.key, &m.content, m.metadata)
+            .await
+            .expect("store");
     }
 
     for i in 0..3 {
         let item = sample_item(&format!("b-{}", i), "topic-b");
         let m = sample_item(&item.key, "topic-b");
-        memory.store_insight(&m.key, &m.content, m.metadata).await.expect("store");
+        memory
+            .store_insight(&m.key, &m.content, m.metadata)
+            .await
+            .expect("store");
     }
 
     // Retrieve by topic.
-    let topic_a = memory.retrieve_for_topic("topic-a", 10).await.expect("retrieve topic-a");
-    let topic_b = memory.retrieve_for_topic("topic-b", 10).await.expect("retrieve topic-b");
+    let topic_a = memory
+        .retrieve_for_topic("topic-a", 10)
+        .await
+        .expect("retrieve topic-a");
+    let topic_b = memory
+        .retrieve_for_topic("topic-b", 10)
+        .await
+        .expect("retrieve topic-b");
 
     assert_eq!(topic_a.len(), 5, "topic-a should have 5 items");
     assert_eq!(topic_b.len(), 3, "topic-b should have 3 items");
 
     for item in &topic_a {
-        assert!(expected_for_a.contains(&item.key), "topic-a result should match stored keys");
+        assert!(
+            expected_for_a.contains(&item.key),
+            "topic-a result should match stored keys"
+        );
     }
 }
 
@@ -209,7 +269,9 @@ async fn test_retrieve_by_tag_uses_batch_read() {
     // GREEN-level: retrieve_by_tag should use get_items_batch internally.
     let config = temp_config();
     let embedder = Box::new(MockEmbedder::new(8));
-    let memory = AgentMemory::new(config, embedder).await.expect("init memory");
+    let memory = AgentMemory::new(config, embedder)
+        .await
+        .expect("init memory");
 
     // Store items with different tags.
     let mut expected_tagged = Vec::new();
@@ -217,22 +279,38 @@ async fn test_retrieve_by_tag_uses_batch_read() {
         let mut item = sample_item(&format!("tagged-{}", i), "test-topic");
         item.metadata.tags.push("important".to_string());
         expected_tagged.push(item.key.clone());
-        memory.store_insight(&item.key, &item.content, item.metadata).await.expect("store");
+        memory
+            .store_insight(&item.key, &item.content, item.metadata)
+            .await
+            .expect("store");
     }
 
     for i in 0..3 {
         let mut item = sample_item(&format!("other-{}", i), "test-topic");
         item.metadata.tags.push("untagged".to_string());
-        memory.store_insight(&item.key, &item.content, item.metadata).await.expect("store");
+        memory
+            .store_insight(&item.key, &item.content, item.metadata)
+            .await
+            .expect("store");
     }
 
     // Retrieve by tag.
-    let tagged = memory.retrieve_by_tag("important", 10).await.expect("retrieve important tag");
+    let tagged = memory
+        .retrieve_by_tag("important", 10)
+        .await
+        .expect("retrieve important tag");
 
-    assert_eq!(tagged.len(), 4, "should retrieve 4 items tagged 'important'");
+    assert_eq!(
+        tagged.len(),
+        4,
+        "should retrieve 4 items tagged 'important'"
+    );
 
     for item in &tagged {
-        assert!(expected_tagged.contains(&item.key), "tagged result should match stored keys");
+        assert!(
+            expected_tagged.contains(&item.key),
+            "tagged result should match stored keys"
+        );
     }
 }
 
@@ -245,23 +323,23 @@ async fn test_retrieve_semantic_concurrent_calls() {
     let config = temp_config();
     let embedder = Box::new(MockEmbedder::new(8));
     let memory = std::sync::Arc::new(
-        AgentMemory::new(config, embedder).await.expect("init memory")
+        AgentMemory::new(config, embedder)
+            .await
+            .expect("init memory"),
     );
 
     // Store 50 items to give meaningful search results.
     for i in 0..50 {
         let item = sample_item(&format!("item-{}", i), "concurrent-test");
-        memory.store_insight(&item.key, &item.content, item.metadata).await.expect("store");
+        memory
+            .store_insight(&item.key, &item.content, item.metadata)
+            .await
+            .expect("store");
     }
     memory.flush().await.expect("flush for visibility");
 
     // Spawn 4 concurrent retrieve_semantic tasks with different queries.
-    let queries = vec![
-        "item content",
-        "content for",
-        "item",
-        "for",
-    ];
+    let queries = vec!["item content", "content for", "item", "for"];
 
     let handles: Vec<_> = queries
         .into_iter()
@@ -307,6 +385,12 @@ async fn test_retrieve_semantic_concurrent_calls() {
         .iter()
         .map(|(item, _)| item.key.clone())
         .collect();
-    let seq_keys: Vec<String> = seq_results.iter().map(|(item, _)| item.key.clone()).collect();
-    assert_eq!(concurrent_keys, seq_keys, "concurrent and sequential should return same keys in same order");
+    let seq_keys: Vec<String> = seq_results
+        .iter()
+        .map(|(item, _)| item.key.clone())
+        .collect();
+    assert_eq!(
+        concurrent_keys, seq_keys,
+        "concurrent and sequential should return same keys in same order"
+    );
 }

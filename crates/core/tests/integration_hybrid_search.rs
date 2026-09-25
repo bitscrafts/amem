@@ -58,10 +58,19 @@ async fn test_semantic_search_ranks_relevant_item_first() {
     // the HNSW graph is created, plus one extra to confirm ordering.
     let items = [
         ("key-process-pooling", "process pooling agent orchestration"),
-        ("key-neural-network", "neural network backpropagation gradient descent"),
-        ("key-vector-search", "vector similarity cosine distance embedding"),
+        (
+            "key-neural-network",
+            "neural network backpropagation gradient descent",
+        ),
+        (
+            "key-vector-search",
+            "vector similarity cosine distance embedding",
+        ),
         ("key-async-runtime", "async await tokio executor runtime"),
-        ("key-memory-decay", "temporal decay consolidation memory eviction"),
+        (
+            "key-memory-decay",
+            "temporal decay consolidation memory eviction",
+        ),
     ];
 
     for (key, content) in &items {
@@ -89,10 +98,14 @@ async fn test_semantic_search_ranks_relevant_item_first() {
 
     let top_key = &results[0].0.key;
     assert_eq!(
-        top_key, "key-vector-search",
+        top_key,
+        "key-vector-search",
         "expected 'key-vector-search' to rank first; got '{top_key}'. \
          Full ranking: {:?}",
-        results.iter().map(|(item, s)| (&item.key, s)).collect::<Vec<_>>()
+        results
+            .iter()
+            .map(|(item, s)| (&item.key, s))
+            .collect::<Vec<_>>()
     );
 }
 

@@ -8,12 +8,6 @@
 //! via `test_support` — same conventions as every other integration test in
 //! this crate.
 
-// Same pre-existing crate-wide `result_large_err` debt suppressed at every
-// other `RedbStore`/`FulltextIndex` call site (see `redb_store.rs`,
-// `fulltext.rs`) — the `Error` enum is large due to redb/tantivy variants;
-// boxing it is a cross-cutting fix deferred to a later stage, not this spec.
-#![allow(clippy::result_large_err)]
-
 mod test_support;
 
 use std::sync::Arc;

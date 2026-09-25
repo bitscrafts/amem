@@ -30,9 +30,9 @@ the trend.
 
 | piece | path | role |
 |---|---|---|
-| append | `deploy/amem-metrics-append.sh` | one JSONL row per run |
-| backfill | `deploy/backfill-metrics.py` | recover history already on disk and being discarded by rotation |
-| report | `deploy/amem-metrics-report.py` | turn the file into an answer |
+| append | `amem metrics --append` (binary subcommand) | one JSONL row per run |
+| backfill | `amem metrics --backfill` (binary subcommand) | recover history already on disk and being discarded by rotation |
+| report | `amem metrics --report` (binary subcommand) | turn the file into an answer |
 | schedule | `deploy/systemd/user/amem-metrics-append.timer` | daily 08:05 UTC |
 
 ### What the append reads
@@ -84,9 +84,20 @@ none, because it converts absence of knowledge into false confidence.
 ## Reading it
 
 ```bash
-~/.local/bin/amem-metrics-report.py          # summary
-~/.local/bin/amem-metrics-report.py --full   # every metric, including flat ones
+amem metrics --report          # summary
+amem metrics --report --full   # every metric, including flat ones
 ```
+
+**This used to be `~/.local/bin/amem-metrics-report.py`**, a standalone Python
+script installed by hand. It is now a subcommand of `amem` itself (retired as
+`deploy/amem-metrics-report.py.retired-*`), for one reason that is worth stating:
+the script drifted from its own source. The C80 hardening — the `unreplicated`
+caveat that stops a RISING/FALLING label being read as a validated trend — landed
+in the repository at 20:21 on 2026-09-24, while the deployed copy on the host
+dated from 12:32 the same day. **Production kept printing the retracted trend
+label for a fix that had already been made.** A subcommand cannot drift: it ships
+inside the binary that is already deployed, and `crates/server/tests/metrics_report_parity.rs`
+pins it byte-for-byte against the retired script.
 
 The series itself is append-only at `~/.local/state/amem/metrics.jsonl`. It is
 never rewritten and never rotated by generation count — that is the whole point.
@@ -155,3 +166,9 @@ it *could* have fired.
 - `MEASUREMENT-HARNESS.md` — the no-loss probe the gate line comes from
 - `KNOWLEDGE-PRESERVATION.md` — what must survive any change
 - Registers C37, C49b, C73 — the failure modes these rules exist to prevent
+- **Open register**: `/projects/docs/01-overview/OPEN-REGISTER.md` — the
+  workspace-wide register of every open item and its verified status. C84 (the
+  stale deployed report script) and C85 (script sprawl, and why the fix is a
+  binary subcommand rather than `cargo xtask`) both live there. Read it before
+  starting work on anything in this project; a status recorded here and not
+  re-verified there is a claim, not a fact.

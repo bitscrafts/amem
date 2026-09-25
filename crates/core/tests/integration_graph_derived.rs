@@ -261,10 +261,7 @@ async fn a_rebuilt_graph_equals_an_incrementally_built_one() {
     // Rebuild from the live items only.
     let live = mem.debug_live_items();
     let fresh = ConceptGraph::new();
-    let indexed = fresh.rebuild_from_items(
-        live.iter()
-            .map(|(c, t)| (c.as_str(), t.as_slice())),
-    );
+    let indexed = fresh.rebuild_from_items(live.iter().map(|(c, t)| (c.as_str(), t.as_slice())));
     assert_eq!(indexed, live.len(), "every live item must be indexed");
     let rebuilt = fresh.debug_shape();
 

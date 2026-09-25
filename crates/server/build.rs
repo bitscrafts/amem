@@ -28,11 +28,7 @@ fn git(args: &[&str]) -> Option<String> {
     }
     let s = String::from_utf8(out.stdout).ok()?;
     let s = s.trim().to_string();
-    if s.is_empty() {
-        None
-    } else {
-        Some(s)
-    }
+    if s.is_empty() { None } else { Some(s) }
 }
 
 fn main() {
@@ -96,11 +92,11 @@ fn main() {
         let head = std::path::Path::new(&git_dir).join("HEAD");
         println!("cargo:rerun-if-changed={}", head.display());
         // Resolve `ref: refs/heads/x` -> .git/refs/heads/x
-        if let Ok(raw) = std::fs::read_to_string(&head) {
-            if let Some(reference) = raw.trim().strip_prefix("ref: ") {
-                let ref_path = std::path::Path::new(&git_dir).join(reference);
-                println!("cargo:rerun-if-changed={}", ref_path.display());
-            }
+        if let Ok(raw) = std::fs::read_to_string(&head)
+            && let Some(reference) = raw.trim().strip_prefix("ref: ")
+        {
+            let ref_path = std::path::Path::new(&git_dir).join(reference);
+            println!("cargo:rerun-if-changed={}", ref_path.display());
         }
         // A packed ref changes when branches are packed, which also moves HEAD.
         println!(
