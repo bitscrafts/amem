@@ -20,7 +20,7 @@ fn main() {
             .map(|i| (i.content.as_str(), i.metadata.tags.as_slice()));
         g.rebuild_from_items(all);
     }
-    let (nodes, edges) = g.debug_shape();
+    let (_nodes, edges) = g.debug_shape();
 
     // df per concept: count items whose content/tags contain it as a concept.
     let mut df: std::collections::HashMap<String, u32> = std::collections::HashMap::new();

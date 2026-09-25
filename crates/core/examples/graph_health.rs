@@ -58,7 +58,7 @@ fn main() {
     );
     println!("  --- counts by top-level key segment ---");
     let mut v: Vec<_> = by_prefix.into_iter().collect();
-    v.sort_by(|a, b| b.1.cmp(&a.1));
+    v.sort_by_key(|e| std::cmp::Reverse(e.1));
     for (k, n) in v.iter().take(12) {
         println!("    {:<28} {}", k, n);
     }
@@ -85,7 +85,7 @@ fn main() {
         *deg.entry(b.as_str()).or_insert(0) += 1;
     }
     let mut top: Vec<_> = deg.iter().map(|(k, n)| (*k, *n)).collect();
-    top.sort_by(|a, b| b.1.cmp(&a.1));
+    top.sort_by_key(|e| std::cmp::Reverse(e.1));
     println!("\n=== Q2. TOP 25 HUBS BY DEGREE (the graph's connective tissue) ===");
     for (c, n) in top.iter().take(25) {
         println!("    {:<34} degree {}", c, n);
