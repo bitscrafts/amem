@@ -43,6 +43,7 @@ async fn make_state(bearer_token: Option<String>) -> AppState {
     AppState {
         memory,
         bearer_token,
+        entity_graph_enabled: false,
     }
 }
 

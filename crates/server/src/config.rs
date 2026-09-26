@@ -39,6 +39,23 @@ pub enum Command {
     /// (`metrics.jsonl`), same report — see the differential test in
     /// `crates/server/tests/metrics_report_parity.rs`, which compares this
     /// implementation against the retired Python script on the real series.
+    /// Entity-graph maintenance (spec-12): load the extraction cache into the
+    /// store's graph tables, or read back what is materialised there.
+    ///
+    /// Compiled only with the `entity-graph` feature — the same feature that
+    /// compiles the graph tables' read/write methods in `agent-memory-core`
+    /// (see that crate's `entity_graph_io.rs` / `store/redb_store.rs`). A
+    /// default build has no such subcommand.
+    ///
+    /// A SUBCOMMAND, not a repo script (C85): the production host has no repo
+    /// checkout, so a scheduled/ops action must be something the deployed
+    /// binary itself can do.
+    #[cfg(feature = "entity-graph")]
+    EntityGraph {
+        #[command(subcommand)]
+        action: EntityGraphAction,
+    },
+
     Metrics {
         /// Print the trend report instead of writing to the series.
         ///
@@ -75,6 +92,47 @@ pub enum Command {
         /// `$AMEM_STATE_DIR`, then `~/.local/state/amem`.
         #[arg(long, env = "AMEM_STATE_DIR")]
         state_dir: Option<PathBuf>,
+    },
+}
+
+/// Actions under `amem entity-graph <action>` (spec-12 R3/R5).
+///
+/// Each action carries its OWN `--data-dir`, distinct from the top-level
+/// `ServerConfig::data_dir` field: once a subcommand name is on the command
+/// line, `clap` resolves flags that follow it against the subcommand's own
+/// arguments, not the parent's (the same reason `metrics`'s `--log` /
+/// `--state-dir` are declared locally rather than reused from the top level).
+#[cfg(feature = "entity-graph")]
+#[derive(Debug, Clone, Subcommand)]
+pub enum EntityGraphAction {
+    /// Load an extraction cache (JSONL) into the store's ENTITY/RELATION
+    /// tables, REPLACING whatever was there. Idempotent: loading the same
+    /// cache twice yields identical counts, because every graph table is
+    /// cleared inside the same write transaction that refills it.
+    Load {
+        /// The extraction cache to load, one JSON record per corpus item.
+        cache: PathBuf,
+
+        /// Print an inspection report (highest-degree entities, entity-type
+        /// distribution) after loading.
+        #[arg(long)]
+        report: bool,
+
+        /// The store to load into. Must be ABSOLUTE, for the same reason the
+        /// top-level `--data-dir` is: a relative path resolves against the
+        /// current directory and can silently touch the wrong store.
+        #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
+        data_dir: PathBuf,
+    },
+
+    /// Print entity/relation counts and corpus coverage, read back from the
+    /// store rather than any cache file — a status that reports counts while
+    /// hiding how much of the corpus is missing is the trap this command
+    /// exists to avoid (R5).
+    Status {
+        /// The store to read.
+        #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
+        data_dir: PathBuf,
     },
 }
 
@@ -192,6 +250,30 @@ pub struct ServerConfig {
         action = clap::ArgAction::Set
     )]
     pub concept_graph_enabled: bool,
+
+    /// Whether `GET /v1/memory/:topic/graph-context` is reachable (spec-12).
+    ///
+    /// **Opt-in, default OFF** — mirrors `concept_graph_enabled`'s flag shape
+    /// but the opposite default: the entity-graph lane is a measured artifact
+    /// without a production G5 verdict yet, so nothing calls it until a human
+    /// decides to, after that measurement. Turning this on does not, by
+    /// itself, populate the graph — an operator still runs
+    /// `amem entity-graph load <cache.jsonl>` first (or the route serves
+    /// `"graph":"empty"`).
+    ///
+    /// This field is NOT feature-gated (unlike the route and the
+    /// `entity-graph` subcommand): it always exists so a default build can
+    /// still parse `AGENT_MEMORY_ENTITY_GRAPH` without erroring, and so
+    /// `GET /v1/health` can always report its value (see
+    /// `routes::health::health`) — a config flag with no effect is still
+    /// worth showing, never worth hiding.
+    #[arg(
+        long = "entity-graph",
+        env = "AGENT_MEMORY_ENTITY_GRAPH",
+        default_value_t = false,
+        action = clap::ArgAction::Set
+    )]
+    pub entity_graph_enabled: bool,
 }
 
 #[cfg(test)]
@@ -352,5 +434,34 @@ mod tests {
             help.contains("REQUIRED") || help.contains("required"),
             "the help must say the argument is required: {help}"
         );
+    }
+
+    /// spec-12 R3: `--entity-graph` is opt-in, so its default must be
+    /// `false` — the surface it gates must not change behaviour for anyone
+    /// who has not deliberately turned it on.
+    #[test]
+    fn entity_graph_defaults_to_false() {
+        let cfg = ServerConfig::try_parse_from(["amem", "--data-dir", "/tmp/x"])
+            .expect("serve args must parse");
+        assert!(
+            !cfg.entity_graph_enabled,
+            "the entity-graph route must default OFF"
+        );
+    }
+
+    /// The flag can still be turned on explicitly, mirroring
+    /// `--no-concept-graph`'s shape (`action = clap::ArgAction::Set`, so
+    /// `--entity-graph=true`/`--entity-graph=false` both parse).
+    #[test]
+    fn entity_graph_can_be_enabled_explicitly() {
+        let cfg = ServerConfig::try_parse_from([
+            "amem",
+            "--data-dir",
+            "/tmp/x",
+            "--entity-graph",
+            "true",
+        ])
+        .expect("--entity-graph true must parse");
+        assert!(cfg.entity_graph_enabled);
     }
 }

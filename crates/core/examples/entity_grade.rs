@@ -23,6 +23,7 @@
 //! 3. **Two arms, identical questions, identical retrieved items:**
 //!    - `base`  : the retrieved items' text.
 //!    - `graph` : the same items PLUS entity-graph context for the question.
+//!
 //!    Both arms get the SAME retrieved items, so the ONLY difference is the
 //!    context. This is the pairing discipline the lexical lane's measurement
 //!    lacked (it compared different populations) and had to be fixed for.
@@ -71,6 +72,17 @@ struct Question {
     question: String,
 }
 
+/// Strip a base URL down to its host (and port, if present) -- never a path,
+/// query string, or credential. Manual rather than a URL-parsing dependency:
+/// the shapes this ever sees are `scheme://host[:port]`.
+fn host_only(url: &str) -> &str {
+    let after_scheme = url.split("://").nth(1).unwrap_or(url);
+    after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(after_scheme)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dir = args
@@ -103,7 +115,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let mut questions: Vec<Question> = qtext
+    let questions: Vec<Question> = qtext
         .lines()
         .filter(|l| !l.trim().is_empty())
         .filter_map(|l| serde_json::from_str(l).ok())
@@ -140,10 +152,18 @@ fn main() {
         entities.iter().map(|e| (normalise(&e.name), e)).collect();
     let _ = by_entity;
 
+    // An item is COVERED when at least one entity is attached to it in the
+    // materialised graph (ENTITY_BY_ITEM). Computed straight from the dumped
+    // entity records, which each carry the item keys they were extracted from.
+    let covered_items: std::collections::HashSet<&str> = entities
+        .iter()
+        .flat_map(|e| e.items.iter().map(|s| s.as_str()))
+        .collect();
+
     // ---- run each question through both arms -------------------------------
     struct Row {
-        gold: String,
         gold_rank: Option<usize>,
+        graph_covered: bool,
         base_len: usize,
         graph_len: usize,
         ctx_entities: usize,
@@ -174,8 +194,8 @@ fn main() {
         let rendered = ctx.render();
 
         rows.push(Row {
-            gold: q.gold_key.clone(),
             gold_rank,
+            graph_covered: covered_items.contains(q.gold_key.as_str()),
             base_len: base.chars().count(),
             graph_len: base.chars().count() + rendered.chars().count(),
             ctx_entities: ctx.entities.len(),
@@ -208,9 +228,10 @@ fn main() {
     let avg_base = rows.iter().map(|r| r.base_len).sum::<usize>() as f64 / total.max(1) as f64;
     let avg_graph = rows.iter().map(|r| r.graph_len).sum::<usize>() as f64 / total.max(1) as f64;
     let avg_ce = rows.iter().map(|r| r.ctx_entities).sum::<usize>() as f64 / total.max(1) as f64;
+    let avg_cr = rows.iter().map(|r| r.ctx_relations).sum::<usize>() as f64 / total.max(1) as f64;
     println!("    avg base chars/query  : {avg_base:.0}");
     println!(
-        "    avg graph chars/query : {avg_graph:.0}  (context adds {:.0} chars, {avg_ce:.1} entities)",
+        "    avg graph chars/query : {avg_graph:.0}  (context adds {:.0} chars, {avg_ce:.1} entities, {avg_cr:.1} relations)",
         avg_graph - avg_base
     );
 
@@ -220,6 +241,56 @@ fn main() {
              \x20   A gain measured on questions retrieval already fails would be measuring\n\
              \x20   the context's ability to compensate for a retrieval failure, not its\n\
              \x20   ability to improve an answer. Report the gate on the ranked subset."
+        );
+    }
+
+    // ---- population table: the denominator the gate is allowed to speak about
+    //
+    // Retrieval and graph coverage are measured separately above, but a
+    // question can fail EITHER independently: its gold item might not rank in
+    // top-k, or the graph might hold nothing for it (measured today: 8 of 40
+    // gold items had no graph coverage at all, from extraction failures). A
+    // gate computed over "all judged questions" silently includes questions
+    // the graph could not possibly have helped, which confounds the result.
+    // CLEAN is the intersection: both preconditions hold.
+    let graph_covered = rows.iter().filter(|r| r.graph_covered).count();
+    let clean = rows
+        .iter()
+        .filter(|r| r.gold_rank.is_some() && r.graph_covered)
+        .count();
+    println!("\n  --- population (denominator discipline) ---");
+    println!("    questions                        : {total}");
+    println!(
+        "    gold retrieved in top-{top_k}          : {ranked}/{total} ({:.1}%)",
+        if total > 0 {
+            100.0 * ranked as f64 / total as f64
+        } else {
+            0.0
+        }
+    );
+    println!(
+        "    gold graph-covered               : {graph_covered}/{total} ({:.1}%)",
+        if total > 0 {
+            100.0 * graph_covered as f64 / total as f64
+        } else {
+            0.0
+        }
+    );
+    println!(
+        "    CLEAN (retrieved AND covered)     : {clean}/{total} ({:.1}%)  <- gate population",
+        if total > 0 {
+            100.0 * clean as f64 / total as f64
+        } else {
+            0.0
+        }
+    );
+
+    if total > 0 && clean * 2 < total {
+        println!(
+            "\n  !! WARNING: fewer than half the questions are CLEAN (gold retrieved AND\n\
+             \x20   graph-covered). A gate computed over all judged questions would count\n\
+             \x20   questions the graph could not possibly help (no coverage) or that a\n\
+             \x20   retrieval failure already dooms; report the gate on CLEAN only."
         );
     }
 
@@ -247,14 +318,38 @@ fn main() {
         eprintln!("FATAL: no key in AGENT_MEMORY_LLM_API_KEY");
         std::process::exit(2);
     }
+
+    // The resolved judge configuration, printed BEFORE any judge call so a
+    // run's provider is visible in its own artifact. Host only -- the key
+    // itself must never reach a log line or a report.
+    println!("\n  --- judge configuration (resolved, before any judge call) ---");
+    println!("    host  : {}", host_only(&cfg.base_url));
+    println!("    model : {}", cfg.model);
+    println!("    top_k : {top_k}");
+
     let client = OllamaClient::new(cfg).expect("llm");
     let rt = tokio::runtime::Runtime::new().expect("rt");
+
+    // CLEAN per question: gold retrieved in top-k AND graph-covered. Indices
+    // line up 1:1 with `questions.iter().take(n)` below -- `rows` was built
+    // from the same slice in the same order, one row per question, with no
+    // filtering.
+    let is_clean: Vec<bool> = rows
+        .iter()
+        .map(|r| r.gold_rank.is_some() && r.graph_covered)
+        .collect();
 
     let mut base_scores: Vec<f64> = Vec::new();
     let mut graph_scores: Vec<f64> = Vec::new();
     let mut graph_wins = 0usize;
     let mut base_wins = 0usize;
     let mut ties = 0usize;
+
+    let mut clean_base_scores: Vec<f64> = Vec::new();
+    let mut clean_graph_scores: Vec<f64> = Vec::new();
+    let mut clean_graph_wins = 0usize;
+    let mut clean_base_wins = 0usize;
+    let mut clean_ties = 0usize;
 
     for (i, q) in questions.iter().take(n).enumerate() {
         let Some(gold) = by_key.get(&q.gold_key) else {
@@ -333,12 +428,28 @@ fn main() {
         } else {
             ties += 1;
         }
+        if is_clean.get(i).copied().unwrap_or(false) {
+            clean_base_scores.push(s_base);
+            clean_graph_scores.push(s_graph);
+            if s_graph > s_base {
+                clean_graph_wins += 1;
+            } else if s_base > s_graph {
+                clean_base_wins += 1;
+            } else {
+                clean_ties += 1;
+            }
+        }
         println!(
-            "  [{}/{}] base={s_base:.1} graph={s_graph:.1}  delta={:+.1}{}",
+            "  [{}/{}] base={s_base:.1} graph={s_graph:.1}  delta={:+.1}{}{}",
             i + 1,
             total,
             s_graph - s_base,
-            if swap { " (order swapped)" } else { "" }
+            if swap { " (order swapped)" } else { "" },
+            if is_clean.get(i).copied().unwrap_or(false) {
+                ""
+            } else {
+                " (confounded: not CLEAN)"
+            }
         );
     }
 
@@ -351,25 +462,48 @@ fn main() {
     let mean_graph = graph_scores.iter().sum::<f64>() / judged as f64;
     let gain = mean_graph - mean_base;
 
-    println!("\n  === G5: does the context IMPROVE the answer? ===");
+    println!("\n  === G5 (ALL JUDGED -- CONFOUNDED, includes non-CLEAN questions) ===");
     println!("    judged questions : {judged}");
     println!("    mean(base)       : {mean_base:.2}");
     println!("    mean(graph)      : {mean_graph:.2}");
     println!("    GAIN             : {gain:+.2}");
-    println!("    bar              : >= +{G5_MIN_GAIN}");
     println!("    win/loss/tie     : {graph_wins}/{base_wins}/{ties}");
     println!(
-        "    VERDICT          : {}",
-        if gain >= G5_MIN_GAIN {
-            "PASS -- the context improves answers by the pre-registered margin"
-        } else if gain > 0.0 {
-            "FAIL -- the context helps slightly, but below the bar where it is worth the cost"
-        } else if gain == 0.0 {
-            "FAIL -- no measured difference"
-        } else {
-            "FAIL -- the context makes answers WORSE"
-        }
+        "    this number includes questions whose gold item was not retrieved in\n\
+         \x20   top-{top_k} and/or had no graph coverage -- the graph could not possibly\n\
+         \x20   have helped those. It is reported for transparency only; it is NOT the gate."
     );
+
+    let clean_judged = clean_base_scores.len();
+    println!("\n  === G5 (CLEAN -- the gate) ===");
+    if clean_judged == 0 {
+        println!("    clean judged questions : 0");
+        println!(
+            "    VERDICT                : FAIL -- no CLEAN questions were judged; the gate cannot be computed"
+        );
+    } else {
+        let clean_mean_base = clean_base_scores.iter().sum::<f64>() / clean_judged as f64;
+        let clean_mean_graph = clean_graph_scores.iter().sum::<f64>() / clean_judged as f64;
+        let clean_gain = clean_mean_graph - clean_mean_base;
+        println!("    clean judged questions : {clean_judged}");
+        println!("    mean(base)             : {clean_mean_base:.2}");
+        println!("    mean(graph)            : {clean_mean_graph:.2}");
+        println!("    GAIN                   : {clean_gain:+.2}");
+        println!("    bar                    : >= +{G5_MIN_GAIN}");
+        println!("    win/loss/tie           : {clean_graph_wins}/{clean_base_wins}/{clean_ties}");
+        println!(
+            "    VERDICT                : {}",
+            if clean_gain >= G5_MIN_GAIN {
+                "PASS -- the context improves answers by the pre-registered margin"
+            } else if clean_gain > 0.0 {
+                "FAIL -- the context helps slightly, but below the bar where it is worth the cost"
+            } else if clean_gain == 0.0 {
+                "FAIL -- no measured difference"
+            } else {
+                "FAIL -- the context makes answers WORSE"
+            }
+        );
+    }
     println!("\n  NOTE: a FAIL here does not contradict G4. G4 measured whether the");
     println!("  graph HOLDS new information (it does, 71.1%). G5 measures whether");
     println!("  ADDING it improves an answer. Both can be true, and that outcome");

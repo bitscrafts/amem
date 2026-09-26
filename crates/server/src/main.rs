@@ -54,6 +54,11 @@ async fn main() -> anyhow::Result<()> {
     // caller can tell "nothing to report" from "the report ran").
     if let Some(command) = &config.command {
         match command {
+            #[cfg(feature = "entity-graph")]
+            agent_memory_server::config::Command::EntityGraph { action } => {
+                let code = agent_memory_server::entity_graph_cli::run(action);
+                std::process::exit(code);
+            }
             agent_memory_server::config::Command::Metrics {
                 report,
                 append,
@@ -149,6 +154,7 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState {
         memory,
         bearer_token: config.bearer_token.clone(),
+        entity_graph_enabled: config.entity_graph_enabled,
     };
 
     let router = routes::build_router(state);

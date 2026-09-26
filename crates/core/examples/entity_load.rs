@@ -94,7 +94,7 @@ fn main() {
     // The materialised graph, inspected. Pick the highest-degree entities and
     // expand around ONE real item to show what a reader would actually receive.
     let mut top: Vec<_> = built.entities.iter().collect();
-    top.sort_by(|a, b| b.relation_degree.cmp(&a.relation_degree));
+    top.sort_by_key(|e| std::cmp::Reverse(e.relation_degree));
     println!("\n  --- highest-degree entities (the graph's hubs) ---");
     for e in top.iter().take(18) {
         println!(
@@ -112,7 +112,7 @@ fn main() {
         *by.entry(e.entity_type.as_str()).or_default() += 1;
     }
     let mut bv: Vec<_> = by.into_iter().collect();
-    bv.sort_by(|a, b| b.1.cmp(&a.1));
+    bv.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
     for (t, n) in bv.iter().take(15) {
         println!("    {t:<14} {n}");
     }

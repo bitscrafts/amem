@@ -14,6 +14,8 @@
 
 pub mod auth;
 pub mod config;
+#[cfg(feature = "entity-graph")]
+pub mod entity_graph_cli;
 pub mod error;
 pub mod identity;
 pub mod logging;

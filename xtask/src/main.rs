@@ -14,14 +14,15 @@
 
 mod dead_code;
 mod gate;
+mod test_task;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: cargo xtask <dead-code [--json]|lint|fmt|usage-check|ci>";
+const USAGE: &str = "usage: cargo xtask <dead-code [--json]|lint|fmt|usage-check|test|ci>";
 
 /// Tasks that exist. Kept beside USAGE so a drift between the two is testable.
-const TASKS: &[&str] = &["dead-code", "lint", "fmt", "usage-check", "ci"];
+const TASKS: &[&str] = &["dead-code", "lint", "fmt", "usage-check", "test", "ci"];
 
 fn repo_root() -> PathBuf {
     // `cargo xtask` runs with CWD = the workspace root; be explicit and verify.
@@ -117,6 +118,7 @@ fn main() -> ExitCode {
         "lint" => gate::run_lint(rest.iter().any(|a| a == "--offline")),
         "fmt" => gate::run_fmt(),
         "usage-check" => run_usage_check(),
+        "test" => test_task::run_test(&rest),
         "ci" => {
             // Aggregate: fail on the first non-zero task. This is the single
             // command a pre-commit hook or a deploy gate runs.
@@ -141,6 +143,11 @@ fn main() -> ExitCode {
                 return rc;
             }
             let rc = dead_code::run_dead_code(&root, false);
+            if rc != ExitCode::SUCCESS {
+                println!("RUN OUTCOME: task=ci verdict=BLOCKED (dead-code) rc=1");
+                return rc;
+            }
+            let rc = test_task::run_test(&[]);
             let code = if rc == ExitCode::SUCCESS { 0 } else { 1 };
             println!(
                 "RUN OUTCOME: task=ci verdict={} rc={code}",

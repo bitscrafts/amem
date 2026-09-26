@@ -138,3 +138,11 @@ required-features = ["entity-graph", "llm"]
 name = "entity_questions"
 path = "examples/entity_questions.rs"
 required-features = ["entity-graph", "llm"]
+
+# spec-12 R5/T5.1: `RedbStore::entity_graph_status` only exists under
+# `entity-graph`, so this target is skipped by a default `cargo test
+# --workspace` (and by `--all-targets` linting without the feature).
+[[test]]
+name = "integration_entity_graph_status"
+path = "tests/integration_entity_graph_status.rs"
+required-features = ["entity-graph"]

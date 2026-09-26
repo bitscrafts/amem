@@ -84,5 +84,9 @@ pub async fn health(State(state): State<AppState>) -> Json<Value> {
         "mounts": { "rest": "/v1/*", "mcp": "/mcp" },
         "build": crate::identity::identity_json(),
         "store": store,
+        // spec-12: always reported, even in a build compiled without the
+        // `entity-graph` feature (where the flag has no route to gate) — a
+        // config flag with no effect is still worth showing.
+        "flags": { "entity_graph_enabled": state.entity_graph_enabled },
     }))
 }

@@ -59,6 +59,7 @@ async fn make_state(subdir: &str) -> AppState {
     AppState {
         memory: make_memory(subdir).await,
         bearer_token: None,
+        entity_graph_enabled: false,
     }
 }
 

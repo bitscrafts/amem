@@ -30,4 +30,12 @@ pub struct AppState {
     /// field's value (see `auth.rs`'s doc comment and
     /// `routes::build_router`'s router-level enforcement of that rule).
     pub bearer_token: Option<String>,
+
+    /// spec-12: whether `GET /v1/memory/:topic/graph-context` is reachable.
+    /// Default `false` (`ServerConfig::entity_graph_enabled`). Present in
+    /// every build, not just ones compiled with the `entity-graph` feature —
+    /// `GET /v1/health` always reports it (see `routes::health::health`), so
+    /// an operator can see the flag's state even in a build where it has no
+    /// route to gate.
+    pub entity_graph_enabled: bool,
 }

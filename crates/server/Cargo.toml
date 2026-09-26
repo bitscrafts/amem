@@ -27,10 +27,33 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 clap = { workspace = true }
 
+[features]
+default = []
+# spec-12: compiles the `amem entity-graph load|status` subcommand and the
+# `GET /v1/memory/:topic/graph-context` route. Forwards to
+# `agent-memory-core`'s own `entity-graph` feature (off by default there too),
+# so a default build compiles neither.
+entity-graph = ["agent-memory-core/entity-graph"]
+# `agent-memory-core`'s `llm` feature is already unconditionally enabled on
+# this crate's dependency (above) -- this flag exists only so
+# `--features entity-graph,llm` (the combination the entity-graph example
+# binaries and CI both use) is a valid, non-erroring selection on this
+# package too.
+llm = []
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 tower = { workspace = true, features = ["util"] }
 tempfile = "3"
+chrono = { workspace = true }
+serde_json = { workspace = true }
+
+# spec-12: the entity-graph route only exists under `entity-graph`, so this
+# target is skipped by a default `cargo test --workspace`.
+[[test]]
+name = "integration_entity_graph_surface"
+path = "tests/integration_entity_graph_surface.rs"
+required-features = ["entity-graph", "llm"]
 
 [[bin]]
 # Single workspace binary (spec-01 Phase 2, R10): one process serves the REST

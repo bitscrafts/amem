@@ -134,6 +134,34 @@ pub struct GraphCounts {
     pub relations: usize,
 }
 
+/// `amem entity-graph status` (spec-12 R5): counts PLUS corpus coverage, all
+/// read back from the store rather than a cache file. A status that reports
+/// entity counts while hiding how much of the corpus is missing is the
+/// "counter that cannot see the defect" trap this type exists to avoid.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct EntityGraphStatus {
+    pub entities: usize,
+    pub relations: usize,
+    /// Entities with `relation_degree == 0` — connected to no other entity.
+    pub isolated_entities: usize,
+    /// Distinct item keys carrying at least one entity.
+    pub items_with_entity: usize,
+    /// Total item keys live in `ITEMS`.
+    pub items_total: usize,
+}
+
+impl EntityGraphStatus {
+    /// `covered/items (pct)`, `0.0` when there are no items at all rather
+    /// than a division-by-zero panic or a NaN slipping into a report.
+    pub fn coverage_pct(&self) -> f64 {
+        if self.items_total == 0 {
+            0.0
+        } else {
+            100.0 * self.items_with_entity as f64 / self.items_total as f64
+        }
+    }
+}
+
 /// Deduplicate a key list, preserving order.
 pub fn dedup_keys(keys: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
@@ -147,4 +175,25 @@ pub fn dedup_keys(keys: &[String]) -> Vec<String> {
 /// than by string literal at each call site.
 pub fn table_names() -> [&'static str; 4] {
     ["entity", "relation", "entity_by_item", "relation_by_entity"]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coverage_pct_is_zero_with_no_items_rather_than_a_division_by_zero() {
+        let s = EntityGraphStatus::default();
+        assert_eq!(s.coverage_pct(), 0.0);
+    }
+
+    #[test]
+    fn coverage_pct_is_the_covered_fraction() {
+        let s = EntityGraphStatus {
+            items_with_entity: 3,
+            items_total: 4,
+            ..Default::default()
+        };
+        assert!((s.coverage_pct() - 75.0).abs() < 1e-9);
+    }
 }

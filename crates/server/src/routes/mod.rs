@@ -3,6 +3,8 @@
 
 pub mod catalog;
 pub mod consolidate;
+#[cfg(feature = "entity-graph")]
+pub mod graph_context;
 pub mod health;
 pub mod insights;
 pub mod items;
@@ -26,6 +28,10 @@ use crate::state::AppState;
 /// - `GET    /v1/memory/{topic}/items/*key`       — [`items::get_item`]
 /// - `DELETE /v1/memory/{topic}/items/*key`       — [`items::delete_item`]
 /// - `POST   /v1/memory/consolidate`              — [`consolidate::trigger_consolidate`]
+/// - `GET    /v1/memory/{topic}/graph-context`    — [`graph_context::graph_context`]
+///   (spec-12; compiled only with the `entity-graph` feature, and gated at
+///   runtime by [`crate::state::AppState::entity_graph_enabled`], default
+///   off — see [`maybe_register_graph_context_route`])
 /// - `GET    /v1/health`                          — [`health::health`]
 /// - `POST   /mcp`                                — MCP tool surface
 ///   (`agent_memory_mcp::build_router`), same `Arc<dyn MemoryService>`
@@ -69,7 +75,7 @@ pub fn build_router(state: AppState) -> Router {
     //
     // Adding the health route AFTER the layer ensures it bypasses auth,
     // satisfying the "GET /v1/health — never requires auth" requirement.
-    Router::new()
+    let router = Router::new()
         // Protected routes:
         .route("/v1/memory/:topic/insights", post(insights::store_insight))
         .route("/v1/memory/:topic/search", get(search::search))
@@ -84,7 +90,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/memory/consolidate",
             post(consolidate::trigger_consolidate),
-        )
+        );
+
+    // spec-12: registered BEFORE the auth layer below, same as every other
+    // protected route — a no-op in a build without the `entity-graph`
+    // feature (see the two `maybe_register_graph_context_route` definitions).
+    let router = maybe_register_graph_context_route(router);
+
+    router
         // Apply auth middleware to all routes defined above.
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -103,4 +116,25 @@ pub fn build_router(state: AppState) -> Router {
             state.memory.clone(),
             state.bearer_token.clone(),
         ))
+}
+
+/// Compile-time seam for spec-12's route: with the `entity-graph` feature,
+/// register the real route; without it, this is a no-op that returns
+/// `router` unchanged — the route does not exist at all in a default build
+/// (N1: no new default-on behaviour, no new dependency). The runtime
+/// `AGENT_MEMORY_ENTITY_GRAPH` flag (checked inside the handler itself) is a
+/// separate, second gate: a build WITH the feature still refuses the route
+/// with `404` until the flag is turned on.
+#[cfg(feature = "entity-graph")]
+fn maybe_register_graph_context_route(router: Router<AppState>) -> Router<AppState> {
+    use axum::routing::get;
+    router.route(
+        "/v1/memory/:topic/graph-context",
+        get(graph_context::graph_context),
+    )
+}
+
+#[cfg(not(feature = "entity-graph"))]
+fn maybe_register_graph_context_route(router: Router<AppState>) -> Router<AppState> {
+    router
 }

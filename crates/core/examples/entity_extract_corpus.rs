@@ -263,25 +263,32 @@ struct ParsedOut {
     relationships: Vec<RelationshipData>,
 }
 
-/// Read the cache: returns (keys seen, successes, errors).
+/// Read the cache: returns (keys to SKIP, successes, errors).
+///
+/// Only keys that extracted SUCCESSFULLY go into the skip set. A record that
+/// failed is deliberately left out, so re-running the extractor RETRIES it. The
+/// first version inserted every key including errored ones, which made a
+/// transient failure permanent — the opposite of resumable. Errors are counted
+/// and reported, never silently absorbed.
 fn read_cache(path: &str) -> (HashSet<String>, usize, usize) {
-    let mut seen = HashSet::new();
+    let mut skip = HashSet::new();
     let (mut ok, mut err) = (0usize, 0usize);
     let f = match std::fs::File::open(path) {
         Ok(f) => f,
-        Err(_) => return (seen, 0, 0),
+        Err(_) => return (skip, 0, 0),
     };
     for line in BufReader::new(f).lines().map_while(Result::ok) {
         if let Ok(r) = serde_json::from_str::<Rec>(&line) {
-            seen.insert(r.key);
             if r.error.is_some() {
+                // Retry this one on the next run: do NOT add to `skip`.
                 err += 1;
             } else {
+                skip.insert(r.key);
                 ok += 1;
             }
         }
     }
-    (seen, ok, err)
+    (skip, ok, err)
 }
 
 /// Aggregate the cache into the visible artifact: the graph itself.

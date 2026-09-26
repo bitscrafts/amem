@@ -22,6 +22,17 @@ pub enum ApiError {
     /// nonsensical for this endpoint).
     #[error("bad request: {0}")]
     BadRequest(String),
+
+    /// spec-12 R3: `GET /v1/memory/:topic/graph-context` refuses when
+    /// `AGENT_MEMORY_ENTITY_GRAPH` is off. `404`, not `200` with an empty
+    /// body — the two must be distinguishable (the route existing but
+    /// finding nothing vs. the route being turned off entirely).
+    #[cfg(feature = "entity-graph")]
+    #[error(
+        "the entity-graph route is disabled; set AGENT_MEMORY_ENTITY_GRAPH=true \
+         (or --entity-graph true) to enable it"
+    )]
+    EntityGraphDisabled,
 }
 
 impl IntoResponse for ApiError {
@@ -41,6 +52,8 @@ impl IntoResponse for ApiError {
             ApiError::Core(agent_memory_core::Error::NotFound(_)) => StatusCode::NOT_FOUND,
             ApiError::Core(agent_memory_core::Error::InvalidConfig(_)) => StatusCode::BAD_REQUEST,
             ApiError::BadRequest(_) => StatusCode::BAD_REQUEST,
+            #[cfg(feature = "entity-graph")]
+            ApiError::EntityGraphDisabled => StatusCode::NOT_FOUND,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
 

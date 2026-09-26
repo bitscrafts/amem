@@ -55,6 +55,7 @@ async fn make_state_at(data_dir: PathBuf) -> AppState {
     AppState {
         memory,
         bearer_token: None,
+        entity_graph_enabled: false,
     }
 }
 
@@ -264,6 +265,7 @@ async fn health_reports_data_dir_that_is_absolute_and_resolved() {
     let router = build_router(AppState {
         memory,
         bearer_token: None,
+        entity_graph_enabled: false,
     });
 
     let (status, body) = get_health(&router).await;

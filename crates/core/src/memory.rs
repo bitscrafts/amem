@@ -178,6 +178,26 @@ pub trait MemoryService: Send + Sync {
             "store_stats: this MemoryService has no local store to snapshot".to_string(),
         ))
     }
+
+    /// spec-12: entity-graph context for `query`, at most `k` entities.
+    /// See [`AgentMemory::entity_graph_context`].
+    ///
+    /// Default reports [`crate::error::Error::Unsupported`], mirroring
+    /// `store_stats`'s default above, so implementors with no entity graph
+    /// (mocks, a future remote client) are not forced to fake one.
+    /// `#[cfg]`-gated on the trait itself, not just the default body: the
+    /// return type ([`crate::entity_reader::GraphContext`]) only exists
+    /// under this feature.
+    #[cfg(feature = "entity-graph")]
+    async fn entity_graph_context(
+        &self,
+        _query: &str,
+        _k: usize,
+    ) -> Result<crate::entity_reader::GraphContext> {
+        Err(crate::error::Error::Unsupported(
+            "entity_graph_context: this MemoryService has no entity graph".to_string(),
+        ))
+    }
 }
 
 /// Embedded persistent memory service, combining `redb` storage, hybrid
@@ -908,6 +928,34 @@ impl AgentMemory {
     /// echoed from `MemoryConfig`.
     pub async fn store_stats(&self) -> Result<StoreStats> {
         tokio::task::block_in_place(|| self.store.stats())
+    }
+
+    /// spec-12: turn a query into entity-graph context — a pure function
+    /// (`entity_reader::context_for_query`) over whatever the store's
+    /// ENTITY/RELATION tables currently hold. Never touches `ITEMS`, never
+    /// participates in ranking: this is the read side of the reader that
+    /// `GET /v1/memory/:topic/graph-context` calls.
+    ///
+    /// An empty or never-loaded graph returns an empty [`GraphContext`]
+    /// rather than an error — the reader must work with the feature
+    /// half-built, and "the graph knows nothing" is data, not a failure.
+    #[cfg(feature = "entity-graph")]
+    pub async fn entity_graph_context(
+        &self,
+        query: &str,
+        k: usize,
+    ) -> Result<crate::entity_reader::GraphContext> {
+        let query = query.to_string();
+        tokio::task::block_in_place(|| {
+            let (entities, relations) = self.store.dump_entity_graph()?;
+            let cfg = crate::entity_reader::ReaderConfig {
+                max_entities: k,
+                ..Default::default()
+            };
+            Ok(crate::entity_reader::context_for_query(
+                &query, &entities, &relations, cfg,
+            ))
+        })
     }
 
     /// Read-only census of the `ARCHIVE` table (register C77).
@@ -2044,5 +2092,14 @@ impl MemoryService for AgentMemory {
 
     async fn store_stats(&self) -> Result<StoreStats> {
         AgentMemory::store_stats(self).await
+    }
+
+    #[cfg(feature = "entity-graph")]
+    async fn entity_graph_context(
+        &self,
+        query: &str,
+        k: usize,
+    ) -> Result<crate::entity_reader::GraphContext> {
+        AgentMemory::entity_graph_context(self, query, k).await
     }
 }

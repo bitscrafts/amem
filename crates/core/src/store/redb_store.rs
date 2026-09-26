@@ -1216,6 +1216,32 @@ impl RedbStore {
         Ok((entities, relations))
     }
 
+    /// `amem entity-graph status` (spec-12 R5): counts PLUS corpus coverage,
+    /// all read from the tables. `items_with_entity` is the union of every
+    /// entity's `items` field (each entity already carries the item keys it
+    /// was extracted from); `items_total` is the live `ITEMS` row count —
+    /// the same source `list_all_keys` reads, so coverage is measured
+    /// against the corpus the service actually serves, not a cache file.
+    pub fn entity_graph_status(&self) -> Result<crate::entity_graph_io::EntityGraphStatus> {
+        use std::collections::HashSet;
+
+        let (entities, _relations) = self.dump_entity_graph()?;
+        let isolated_entities = entities.iter().filter(|e| e.relation_degree == 0).count();
+        let items_with_entity: HashSet<&str> = entities
+            .iter()
+            .flat_map(|e| e.items.iter().map(|s| s.as_str()))
+            .collect();
+        let counts = self.entity_graph_counts()?;
+        let items_total = self.list_all_keys()?.len();
+        Ok(crate::entity_graph_io::EntityGraphStatus {
+            entities: counts.entities,
+            relations: counts.relations,
+            isolated_entities,
+            items_with_entity: items_with_entity.len(),
+            items_total,
+        })
+    }
+
     /// Read the entity graph's size straight from the tables.
     pub fn entity_graph_counts(&self) -> Result<crate::entity_graph_io::GraphCounts> {
         use crate::store::schema;
