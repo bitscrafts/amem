@@ -427,6 +427,16 @@ used: ollama-cloud is at **100.0%** of its weekly quota, and nvidia/copilot were
 ### Evidence, as measured by the orchestrator (not reported by the worker)
 
 ```
+AT THE PRE-IMPLEMENTATION HEAD (d15f416), in a throwaway worktree — because the spec and its
+checks are themselves part of the change, the capabilities were probed directly:
+  cargo xtask lint            -> verdict BLOCKED findings=7 raw=7   (the clippy gate was RED at
+                                 HEAD, found by this probe; spec-12 restores it to 0)
+  cargo xtask test            -> error: unknown task `test`
+  amem entity-graph status    -> no such subcommand
+  specs/12-*.md, specs/checks/12-*  -> absent
+  (evidence: /projects/_tmp/predispatch-fail.txt, /projects/_tmp/head-clippy.txt)
+
+AFTER the change:
 cargo xtask test        -> 44 test binaries run, 448 passed, 0 failed, entity_reader_tests=12
 cargo xtask test -- --test __no_such_test__   -> rc 1 (anti-vacuity: an empty selection FAILS)
 cargo xtask lint / fmt  -> verdict OK findings=0 / OK
