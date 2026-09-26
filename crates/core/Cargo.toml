@@ -126,3 +126,15 @@ required-features = ["entity-graph", "llm"]
 name = "entity_eval"
 path = "examples/entity_eval.rs"
 required-features = ["entity-graph", "llm"]
+
+# Graded-answer eval (G5) and its frozen question generator. Skip by default.
+[[example]]
+name = "entity_grade"
+path = "examples/entity_grade.rs"
+required-features = ["entity-graph", "llm"]
+
+# Graded-answer eval (G5) and its frozen question generator. Skip by default.
+[[example]]
+name = "entity_questions"
+path = "examples/entity_questions.rs"
+required-features = ["entity-graph", "llm"]
