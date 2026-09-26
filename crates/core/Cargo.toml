@@ -38,9 +38,19 @@ fastembed = { workspace = true, optional = true }
 
 # REST client, only compiled with `client` feature
 reqwest = { workspace = true, optional = true }
+# entity-graph: GraphRAG-style entity/relation extraction. OPTIONAL and behind a
+# feature so the default build is unchanged. default-features=false + lightrag is
+# the feature set measured to compile clean (see docs); `full` does NOT compile,
+# and graphrag-core's `ollama` feature pulls reqwest 0.12 -> native-tls ->
+# openssl-sys, which this workspace deliberately avoids (rustls only).
+graphrag-core = { version = "0.2.0", default-features = false, optional = true }
 
 [features]
 default = []
+# Enable the GraphRAG-style entity/relation extraction layer (entity_graph.rs).
+# Additive and off by default: the default build does not compile it, so existing
+# behaviour and binary contents are unchanged.
+entity-graph = ["dep:graphrag-core"]
 # Enable QdrantBackend (vector/qdrant_backend.rs) as a VectorBackendKind option.
 # Embedded HnswBackend remains available and is still the default at runtime;
 # this feature only controls whether the Qdrant code path is compiled in.
@@ -83,3 +93,11 @@ required-features = ["fastembed-onnx"]
 # in the same space as the persisted item vectors.
 name = "evict_probe"
 required-features = ["fastembed-onnx"]
+
+# The entity-extraction spike requires graphrag-core, so it is declared with
+# `required-features`: the default build (and `--all-targets` linting) skips it
+# unless `entity-graph` is enabled.
+[[example]]
+name = "entity_spike"
+path = "examples/entity_spike.rs"
+required-features = ["entity-graph", "llm"]
