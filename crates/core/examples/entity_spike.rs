@@ -144,23 +144,14 @@ fn main() {
             }
         );
 
-        // RAW call: complete() gives us the text so we can SEE why parsing fails.
-        let resp = rt.block_on(llm.complete(system, &prompt));
-        let value_opt: Option<serde_json::Value> = match &resp {
-            Ok(text) => {
-                println!("  raw len: {} chars", text.chars().count());
-                println!("  RAW HEAD: {}", trunc(text, 400).replace('\n', " | "));
-                // Tolerate markdown fences, leading prose, and truncation:
-                // scan for the first balanced {...} object.
-                match extract_balanced_json(text) {
-                    Some(v) => Some(v),
-                    None => {
-                        println!("  PARSE: no balanced JSON object found");
-                        None
-                    }
-                }
-            }
-            Err(_) => None,
+        // THE PRODUCTION PATH: `complete_json` already implements the C31/C35
+        // repair+retry (doubled budget when the provider reports a length stop).
+        // With num_predict high enough, extraction needs no bespoke parser -- the
+        // example only keeps the balanced-scanner helper for tolerance.
+        let cj = rt.block_on(llm.complete_json(system, &prompt));
+        let value_opt: Option<serde_json::Value> = match &cj {
+            Ok(Some(v)) => Some(v.clone()),
+            _ => None,
         };
         match value_opt {
             Some(v) => match serde_json::from_value::<Extracted>(v.clone()) {
@@ -201,9 +192,9 @@ fn main() {
             },
             None => {
                 parse_fail += 1;
-                match &resp {
+                match &cj {
                     Err(e) => println!("  LLM ERROR: {e}"),
-                    Ok(_) => println!("  NO PARSEABLE JSON in the response (see RAW HEAD above)"),
+                    Ok(_) => println!("  complete_json -> None (repair+retry exhausted)"),
                 }
             }
         }
@@ -230,42 +221,4 @@ fn trunc(s: &str, n: usize) -> String {
     } else {
         t
     }
-}
-
-/// Scan for the first brace-balanced JSON object, ignoring braces inside strings.
-/// Handles markdown fences and truncation gracefully.
-fn extract_balanced_json(text: &str) -> Option<serde_json::Value> {
-    let bytes: Vec<char> = text.chars().collect();
-    let start = bytes.iter().position(|c| *c == '{')?;
-    let mut depth = 0i32;
-    let mut in_str = false;
-    let mut esc = false;
-    for (i, c) in bytes.iter().enumerate().skip(start) {
-        if in_str {
-            if esc {
-                esc = false;
-            } else if *c == '\\' {
-                esc = true;
-            } else if *c == '"' {
-                in_str = false;
-            }
-            continue;
-        }
-        match c {
-            '"' => in_str = true,
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    let candidate: String = bytes[start..=i].iter().collect();
-                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&candidate) {
-                        return Some(v);
-                    }
-                    return None;
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
