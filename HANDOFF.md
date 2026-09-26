@@ -78,9 +78,47 @@ on valid evidence.**
   supported **by measurement from two directions** instead of asserted. **This does
   not condemn the graph idea** — it condemns that lane/protocol, exactly as opus
   predicted.
-- **Still open (re-plan stage 7):** thematic/family recall, where the literature says
-  graphs actually pay (arXiv:2506.05690). And the unfaithful round trip. Register
-  C96–C100.
+- **Stage 7 (the last gate) also FAILS — measured, pre-registered, non-vacuous.**
+  Relevance came from `eval::key_family` (a property of the item KEYS, not any graph
+  edge), so unlike the masked protocol this measurement is not self-labeled. Live
+  1187-item corpus: population **823**, skipped 364, **66** contributing families,
+  **0** restore failures, and a **NON-ZERO null** — so the margin is a measured
+  difference against a live control:
+  - k=20: raw 0 (0.00%, structurally) · lane **35 (4.25%)** · null **12 (1.46%)** ·
+    **MARGIN 2.79 points → FAIL** (bar ≥ 10)
+  - k=10: lane 18 (2.19%) · null 4 (0.49%) · margin 1.70 → FAIL
+  A 3× ratio over null is a small REAL signal; 2.79 points is not 10.
+  Raw output: `docs/04-development/2026-09-26-stage7-family-gate-output.txt`.
+
+**THE GRAPH'S COMPLETE RECORD — three independent, pre-registered gates:**
+
+| gate | what it asked | measured | bar | verdict |
+|---|---|---|---|---|
+| G1 | local vocabulary-mismatch recovery | 2.19% / 2.38% vs null 0.93% / 0.68% | ≥10 pts | **FAIL** |
+| G2 | does the lane cost hits? | gained 29 / lost 286 = 0.10 | ≥2 | **FAIL** |
+| G3 | thematic (family) recall | 2.79 pts over null at k=20 | ≥10 pts | **FAIL** |
+
+**Verdict — final, on measurement:** the lexical co-occurrence lane is **not built**.
+Not because it fails to help (G2 shows it **actively degrades** retrieval — for every
+item it recovers it displaces ten) and not because the idea was dismissed a priori:
+three gates were run, the harness was **fixed three times to make them honest**, and
+the lane failed all three. **The graph itself stays** — a correct, cheap derived index
+(C92/C94) behind `concept_graph_enabled`. Your original idea was tested fairly and the
+measurement says no; that is a result, not a dismissal.
+
+**INCIDENT (C103), recorded plainly:** my `git add -A` swept a **live `pi-workhorse`
+run's uncommitted edits** into my commit `1afba23` — the run was launched by the sonnet
+dispatch and silently editing the same files. My pre-commit check ran the
+`no-git-ops-during-active-pidag-worker-run` guard and `pgrep pidag` reported nothing;
+the actual harness was `pi-workhorse` (child of a detached Claude shell), so the check
+missed it. **Two things that worker got right and I had wrong:** my arm-parity test was
+**vacuous** (0 comparisons of the arm term lists — I asserted properties of the
+`df_bucket`/`is_bigram` helpers instead of the arms), and my field names deviated from
+spec-11's contract. Its replacement test is falsification-proven (an injected unmatched
+null term makes it FAIL with both lists printed). I killed the run and verified the
+committed tree: 35/35 lane tests, clippy 0, fmt 0. Rule reinforced: `git add -A` during
+any live worker run is unsafe, and the guard must match the ACTUAL harness name
+(`pi-workhorse`, `pi_agent_rust`, `pidag`), not just one of them.
 
 **2026-09-25: the script-sprawl refactor + clippy/fmt zeroing were DEPLOYED and verified.**
 Commits `9e4dc05` (the change) and `460059d` (two installer defects found by running it).
