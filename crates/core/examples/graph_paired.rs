@@ -19,12 +19,20 @@ use agent_memory_core::graph_lane_paired::{
 };
 
 fn main() {
-    let mut args = std::env::args().skip(1);
-    let dir = args
-        .next()
-        .expect("usage: graph_paired <data_dir> [--exact]");
-    let exact = args.any(|a| a == "--exact");
-    let want_harm = args.any(|a| a == "--harm");
+    // Collect the flags ONCE. `Iterator::any` CONSUMES the iterator, so
+    // `args.any(..--exact) ; args.any(..--harm)` left the second call reading an
+    // exhausted iterator and it always returned false -- measured: `--harm` was
+    // passed and the run still printed "SKIPPED". This is why the flag is read
+    // from a Vec and never from a live iterator.
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let dir = argv
+        .first()
+        .cloned()
+        .expect("usage: graph_paired <data_dir> [--exact] [--harm] [--family]");
+    let exact = argv.iter().any(|a| a == "--exact");
+    let want_harm = argv.iter().any(|a| a == "--harm");
+    let want_family = argv.iter().any(|a| a == "--family");
+    let _ = want_family; // consumed by the spec-11 family protocol
 
     let items = load_corpus(&std::path::PathBuf::from(&dir));
     let n = items.len();
