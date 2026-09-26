@@ -65,6 +65,8 @@ pub mod conflict;
 pub mod consolidate;
 pub mod embedder;
 pub mod entity_graph;
+#[cfg(feature = "entity-graph")]
+pub mod entity_graph_io;
 pub mod error;
 pub mod eval;
 pub mod fulltext;
