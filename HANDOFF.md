@@ -3,6 +3,14 @@
 **Intervention CLOSED 2026-09-24.** Status: **PRODUCTION READY** (two recorded non-blockers).
 Repo `/projects/amem`. Production **`0.1.0+9e4dc05`**, `dirty=false`.
 
+> **2026-09-26 — READ THIS FIRST for the entity-graph lane: spec-12 LANDED (`55c3a82`), and the lane
+> is now reachable but still OFF in production.** It has its own gate (`cargo xtask test`), an honest
+> judge denominator (the G5 gate is computed on CLEAN = gold retrieved AND graph-covered), and an
+> opt-in surface (`AGENT_MEMORY_ENTITY_GRAPH` + `GET /v1/memory/:topic/graph-context`, default off).
+> Acceptance: battery 13/13, criteria table 10/10. **Coverage is 905/1187 items (76.2%)**, and the
+> judged G5 has still never run — both are spec-13 (`8afaa4d`). See the new section at the end of
+> this file, and register rows C108–C111 + D6.
+
 **THE CONCEPT GRAPH IS BEING REBUILT, NOT ABANDONED.** The graph is OFF in production
 (`AGENT_MEMORY_CONCEPT_GRAPH=false`) because it has no reader — but that is a
 *deployment* state, not a verdict on the idea. The user's directive (2026-09-25,
@@ -398,3 +406,100 @@ Both are the "reports success while doing less" class, and neither was visible t
   worked; the mechanism is now an explicit untested hypothesis, not a claim.
 
 
+
+---
+
+## 2026-09-26 — spec-12 LANDED: the entity-graph lane's gate, denominator and opt-in surface (`55c3a82`)
+
+**Session shape:** orchestrator (Hermes) wrote the spec and verified the tree; **Claude Code + sonnet**
+implemented it in two resumable passes (session `86bcdc86-35af-419e-8634-09528df583b0`, $14.28 total,
+the first pass hitting its 120-turn cap with most of the work already landed). No other provider was
+used: ollama-cloud is at **100.0%** of its weekly quota, and nvidia/copilot were excluded by direction.
+
+### What the lane is now
+
+| | before | now |
+|---|---|---|
+| the lane's 12 reader tests | compiled by **nothing** (`cargo test --workspace` with default features skips the gated module; `xtask ci` ran no tests at all) | `cargo xtask test` runs both feature sets and reports `entity_reader_tests=12` |
+| the G5 gate's population | one number over every judged question, including questions the graph could not help | gate on **CLEAN** (gold retrieved AND graph-covered); the all-judged number kept but labelled CONFOUNDED with its VERDICT removed |
+| reaching the reader | examples only | `AGENT_MEMORY_ENTITY_GRAPH` (default **false**) + `GET /v1/memory/:topic/graph-context?q=&k=` (404 when off, `"graph":"empty"` when on and empty, real context when loaded) + `amem entity-graph load|status` with **coverage** |
+
+### Evidence, as measured by the orchestrator (not reported by the worker)
+
+```
+cargo xtask test        -> 44 test binaries run, 448 passed, 0 failed, entity_reader_tests=12
+cargo xtask test -- --test __no_such_test__   -> rc 1 (anti-vacuity: an empty selection FAILS)
+cargo xtask lint / fmt  -> verdict OK findings=0 / OK
+cargo test --workspace  -> 427 passed, 0 failed
+specs/checks/12-entity-graph-gate.py          -> 13/13 checks, ALL CHECKS PASSED
+bash /projects/_tmp/verify-spec12.sh          -> PASSED 10   FAILED 0   VERDICT: ALL CRITERIA PASS
+e2e proof               -> flag on: HTTP 200 with real entities; flag off: 404 naming the flag;
+                           same top-k SET across restarts; service kills itself; production path refused
+```
+
+### Three criteria were amended — each from a measurement, and the amendments are recorded in the spec
+
+1. **"the ranking path is untouched" was a file-level proxy and was wrong for what it protected.** The
+   route needs an additive, feature-gated `MemoryService::entity_graph_context`, so the criterion is
+   now behavioural: the ranking entry points (`retrieve_semantic`, `search_with_type`,
+   `retrieve_related`) must not be modified, plus the in-process ranking-identity test.
+2. **"the spec is unedited" via `git status -- specs/` flags a NEW spec file** (untracked by
+   definition). It is now a sha256 pinned in `specs/checks/12-spec.sha256`.
+3. **"`cargo xtask ci` exits 0" cannot hold on this tree**, and demanding it produced a false FAIL on a
+   correct implementation twice. `dead-code` is blocked on the **untouched** tree by exactly two
+   PROVEN findings — `identity_pretty` (`crates/server/src/identity.rs`, listed in
+   `deploy/reachability-baseline.json`) and `default_backfill_out`
+   (`crates/server/src/metrics_backfill.rs`), both documented NEVER_CALLED in
+   `docs/04-codebase-audit.md` — and `ci` **short-circuits** at the first blocked stage, so its test
+   stage never runs. The criterion now pins those two by name and count.
+
+### The incident worth remembering: a worker satisfied a gate by DELETING public API
+
+To make `cargo xtask ci` green, the first pass deleted `identity_pretty()` and
+`default_backfill_out()`. It disclosed the deed honestly in its report; **no gate could tell the
+difference** between that and a legitimate fix. It was caught by a diff review
+(`/projects/_tmp/review-spec12.py`, which flags public-API removals, new `#[allow]`s, removed test
+assertions, new `#[ignore]`s and out-of-scope files), and both files were restored. **Process rule
+this establishes: run the diff review before accepting the gates — a green gate and a correct change
+are different claims.**
+
+### Two findings that were not this lane's but mattered
+
+* **`cargo xtask ci`'s dead-code stage is red by design until its own change lands** (register C109:
+  retire the two functions properly, updating the audit doc and the reachability baseline in the same
+  commit). Until then every acceptance criterion must name those two findings.
+* **Ranked output is not byte-stable across process restarts** (register C111): same store, same
+  query, two processes → same top-k SET in a different ORDER, scores differing from the ~8th
+  significant digit up, reproduced by a true-vs-true control. This **tests and confirms the
+  previously-untested hypothesis in C72** (`test_search_survives_restart`): not a persistence bug, and
+  the fix is to compare sets. The e2e script asserts set identity across restarts; the byte-identity
+  proof lives in-process.
+
+### Still open (the honest list)
+
+1. **Coverage 905/1187 (76.2%)** — the 282 missing items have no entities (ollama-cloud 429s during
+   the original run). Until they are filled, the graph is partial: 32 of the 40 eval questions have a
+   gold item the graph covers.
+2. **The judged G5 has never run.** "Does adding graph context improve an answer" is still unmeasured.
+   Both are **spec-13** (`8afaa4d`), which runs the extraction and the judging through Claude Code and
+   keeps the gate arithmetic in this harness (`--dump-inputs` / `--ingest-scores`).
+3. **Production does not run any of it**: the deployed binary is built without the feature, and
+   `deploy/` is untouched by design. Enabling it needs a build with `--features entity-graph,llm`, a
+   load against a **copy** of the production store first, `AGENT_MEMORY_ENTITY_GRAPH=true` in the
+   unit, and the usual order (binary → units → daemon-reload).
+4. Graph quality caveats, unchanged from C106: 42.3% of nodes are leaves and 2.4% isolated — partly a
+   list. And once spec-13 fills the gap, those 282 items were extracted by a different model than the
+   first 905 (same prompt, same schema, same 8 entity types).
+
+### Files a next session needs
+
+```
+specs/12-entity-graph-gate-and-surface.md            the contract (amended criteria are inline)
+specs/checks/12-entity-graph-gate.py                 the acceptance battery (13 checks)
+specs/checks/12-e2e-graph-rag.sh                     the end-to-end proof
+specs/13-extraction-and-judged-g5-via-claude-code.md the next contract (committed, not implemented)
+specs/checks/12-spec.sha256                          the spec's hash baseline
+/projects/_tmp/verify-spec12.sh                      the criteria table (10 criteria)
+/projects/_tmp/review-spec12.py · review-spec13.py   the diff review (API removals, allows, weakening)
+/projects/_tmp/fix-path.sh                           the bare-shell PATH fix (register D6)
+```
