@@ -478,6 +478,9 @@ pub fn sibling_seed(
 pub struct HarmReport {
     pub total: usize,
     pub raw_hits: usize,
+    /// Restores that failed during the leave-one-out round trip. Non-zero means the
+    /// sweep measured a graph that was losing items, so the numbers are NOT valid.
+    pub restore_failures: usize,
     /// Items the fused list found that the raw list did not.
     pub gained: usize,
     /// Items the raw list found that the fused list did not.
@@ -493,6 +496,13 @@ impl HarmReport {
         } else {
             Some(self.gained as f64 / self.lost as f64)
         }
+    }
+
+    /// Whether the run is usable at all: every round-trip restore must have
+    /// succeeded. A run with a failed restore describes a graph that was silently
+    /// losing corpus items, so its ratio is meaningless however good it looks.
+    pub fn is_valid(&self) -> bool {
+        self.restore_failures == 0
     }
 }
 
@@ -583,8 +593,17 @@ pub fn fused_harm_arm(
 
         // Restore the item so the next iteration measures the same graph state
         // (only in Incremental; ExactRebuild never mutated the shared graph).
-        if mode == SweepMode::Incremental {
-            shared.index_item(&item.content, &item.metadata.tags);
+        //
+        // The restore's result is COUNTED, not dropped: a failed re-index would
+        // leave the shared graph missing this item for every later iteration, and
+        // the harm numbers would silently describe a graph that no longer contains
+        // the corpus. `restore_failures > 0` invalidates the run.
+        if mode == SweepMode::Incremental
+            && shared
+                .index_item(&item.content, &item.metadata.tags)
+                .is_err()
+        {
+            rep.restore_failures += 1;
         }
     }
 

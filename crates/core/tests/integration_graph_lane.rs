@@ -1217,3 +1217,42 @@ fn the_anchor_excluded_arm_is_measurable_and_can_differ_from_raw() {
         "anchor-in-expansion cannot exceed the raw arm's hits"
     );
 }
+
+/// G2 validity: a sweep whose leave-one-out RESTORE failed describes a graph that
+/// was silently losing items, so its ratio is meaningless however good it looks.
+/// The counter must exist, start clean, and gate the verdict.
+#[test]
+fn the_harm_report_carries_its_own_validity() {
+    let items = paired_corpus();
+    let dir = tmp("harm-validity");
+    let ft = index_corpus(&items, &dir);
+    let harm = fused_harm_arm(
+        &items,
+        &ft,
+        1,
+        DEFAULT_EXPANSION_LIMIT,
+        DEFAULT_LANE_K,
+        62,
+        SweepMode::Incremental,
+    );
+
+    assert!(
+        harm.is_valid(),
+        "a clean run must report validity; restore_failures={}",
+        harm.restore_failures
+    );
+    // The default (no measurement) is also valid -- validity is about the round
+    // trip, not about having run.
+    let empty = HarmReport::default();
+    assert!(empty.is_valid());
+    assert_eq!(empty.restore_failures, 0);
+    // And the counter is genuinely live: corrupting it must flip the verdict.
+    let broken = HarmReport {
+        restore_failures: 1,
+        ..HarmReport::default()
+    };
+    assert!(
+        !broken.is_valid(),
+        "a failed restore must invalidate the run"
+    );
+}
