@@ -1113,3 +1113,219 @@ fn remove_item_index_entries(
 
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// The entity graph (spec-12). These live here rather than in
+// `entity_graph_io.rs` because `RedbStore`'s database handle is private:
+// reaching it from another module would mean widening that field's visibility
+// for no benefit outside this feature. The types and the cache reader stay in
+// `entity_graph_io`; only the store-facing half is here.
+//
+// Everything below is behind the `entity-graph` feature, so the default build
+// compiles none of it and existing behaviour is unchanged.
+// ---------------------------------------------------------------------------
+#[cfg(feature = "entity-graph")]
+impl RedbStore {
+    /// Materialise the entity graph, REPLACING whatever was there.
+    ///
+    /// Idempotent by construction: every graph table is cleared inside the same
+    /// write transaction that refills it, so re-running as extraction
+    /// progresses cannot double-count, and an interrupted write cannot leave a
+    /// half-graph. Returns the counts read back in that same transaction.
+    pub fn replace_entity_graph(
+        &self,
+        entities: &[crate::entity_graph::EntityRecord],
+        relations: &[crate::entity_graph::RelationRecord],
+    ) -> Result<crate::entity_graph_io::GraphCounts> {
+        use crate::entity_graph::RelationRecord;
+        use crate::entity_graph::normalise;
+        use crate::store::schema;
+
+        let wtx = self.db.begin_write()?;
+        let mut counts = crate::entity_graph_io::GraphCounts::default();
+        {
+            let mut et = wtx.open_table(schema::ENTITY)?;
+            et.retain(|_, _| false)?;
+            for e in entities {
+                let key = normalise(&e.name);
+                et.insert(key.as_str(), bincode::serialize(e)?.as_slice())?;
+                counts.entities += 1;
+            }
+        }
+        {
+            let mut rt = wtx.open_table(schema::RELATION)?;
+            rt.retain(|_, _| false)?;
+            for r in relations {
+                let id = RelationRecord::edge_id(&r.source, &r.target, &r.description);
+                rt.insert(id.as_str(), bincode::serialize(r)?.as_slice())?;
+                counts.relations += 1;
+            }
+        }
+        {
+            let mut ib = wtx.open_multimap_table(schema::ENTITY_BY_ITEM)?;
+            for e in entities {
+                let key = normalise(&e.name);
+                for item in &e.items {
+                    ib.insert(item.as_str(), key.as_str())?;
+                }
+            }
+        }
+        {
+            let mut re = wtx.open_multimap_table(schema::RELATION_BY_ENTITY)?;
+            for r in relations {
+                let id = RelationRecord::edge_id(&r.source, &r.target, &r.description);
+                re.insert(r.source.as_str(), id.as_str())?;
+                re.insert(r.target.as_str(), id.as_str())?;
+            }
+        }
+        wtx.commit()?;
+        Ok(counts)
+    }
+
+    /// Read the entity graph's size straight from the tables.
+    pub fn entity_graph_counts(&self) -> Result<crate::entity_graph_io::GraphCounts> {
+        use crate::store::schema;
+        let rtx = self.db.begin_read()?;
+        let entities = match rtx.open_table(schema::ENTITY) {
+            Ok(t) => t.len().unwrap_or(0) as usize,
+            Err(_) => 0,
+        };
+        let relations = match rtx.open_table(schema::RELATION) {
+            Ok(t) => t.len().unwrap_or(0) as usize,
+            Err(_) => 0,
+        };
+        Ok(crate::entity_graph_io::GraphCounts {
+            entities,
+            relations,
+        })
+    }
+
+    /// The dual-level reader's data step: from a set of hit items, return the
+    /// entities they mention plus one hop of relations around them.
+    ///
+    /// Deliberately NOT a query rewriter. It returns CONTEXT — typed entities
+    /// with descriptions, and the relations between them — for a caller to add
+    /// to an answer. The lexical lane failed its harm gate by appending terms to
+    /// a BM25 query; nothing here touches the query.
+    ///
+    /// An empty or absent graph returns an empty expansion rather than an error:
+    /// the reader must work with the feature half-built.
+    pub fn expand_entity_graph(
+        &self,
+        item_keys: &[String],
+        hop_limit: usize,
+    ) -> Result<crate::entity_graph_io::Expansion> {
+        use crate::entity_graph::EntityRecord;
+        use crate::entity_graph::RelationRecord;
+        use crate::entity_graph_io::Expansion;
+        use crate::store::schema;
+        use std::collections::HashSet;
+
+        let keys = crate::entity_graph_io::dedup_keys(item_keys);
+        let empty = || Expansion {
+            seed_items: keys.clone(),
+            ..Default::default()
+        };
+
+        let rtx = self.db.begin_read()?;
+
+        // 1. entities mentioned by the hit items.
+        let mut seed: HashSet<String> = HashSet::new();
+        {
+            let ib = match rtx.open_multimap_table(schema::ENTITY_BY_ITEM) {
+                Ok(t) => t,
+                Err(_) => return Ok(empty()),
+            };
+            for k in &keys {
+                if let Ok(vals) = ib.get(k.as_str()) {
+                    for v in vals.flatten() {
+                        seed.insert(v.value().to_string());
+                    }
+                }
+            }
+        }
+        if seed.is_empty() {
+            return Ok(empty());
+        }
+
+        // 2. relations attached to a seed entity, resolved to records. The
+        //    endpoints of those relations are the one hop.
+        let mut relations: Vec<RelationRecord> = Vec::new();
+        let mut endpoints: HashSet<String> = HashSet::new();
+        {
+            let rt = match rtx.open_table(schema::RELATION) {
+                Ok(t) => t,
+                Err(_) => return Ok(empty()),
+            };
+            let re = match rtx.open_multimap_table(schema::RELATION_BY_ENTITY) {
+                Ok(t) => t,
+                Err(_) => return Ok(empty()),
+            };
+            let mut seen_ids: HashSet<String> = HashSet::new();
+            for e in &seed {
+                if let Ok(vals) = re.get(e.as_str()) {
+                    for v in vals.flatten().take(hop_limit) {
+                        let id = v.value().to_string();
+                        if !seen_ids.insert(id.clone()) {
+                            continue;
+                        }
+                        if let Ok(Some(bytes)) = rt.get(id.as_str()) {
+                            let rel: RelationRecord = bincode::deserialize(bytes.value())?;
+                            endpoints.insert(rel.source.clone());
+                            endpoints.insert(rel.target.clone());
+                            relations.push(rel);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. resolve seed + endpoints to records, dropping (and counting)
+        //    entities with no description: a hop that adds no knowledge is not
+        //    worth taking, and silently keeping it is how the lexical lane's
+        //    numbers looked meaningful while adding nothing.
+        let mut wanted: HashSet<String> = seed.clone();
+        wanted.extend(endpoints.iter().cloned());
+        let mut entities: Vec<EntityRecord> = Vec::new();
+        let mut undescribed_skipped = 0usize;
+        {
+            let et = match rtx.open_table(schema::ENTITY) {
+                Ok(t) => t,
+                Err(_) => return Ok(empty()),
+            };
+            for k in &wanted {
+                if let Ok(Some(bytes)) = et.get(k.as_str()) {
+                    let rec: EntityRecord = bincode::deserialize(bytes.value())?;
+                    if rec.is_described() {
+                        entities.push(rec);
+                    } else {
+                        undescribed_skipped += 1;
+                    }
+                }
+            }
+        }
+
+        // Deterministic ordering: most-connected entities first, then name; for
+        // relations, strongest first, then source. Determinism matters because
+        // two runs over the same store must produce the same answer.
+        entities.sort_by(|a, b| {
+            b.relation_degree
+                .cmp(&a.relation_degree)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        relations.sort_by(|a, b| {
+            b.strength
+                .partial_cmp(&a.strength)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.source.cmp(&b.source))
+                .then_with(|| a.target.cmp(&b.target))
+        });
+
+        Ok(Expansion {
+            entities,
+            relations,
+            seed_items: keys,
+            undescribed_skipped,
+        })
+    }
+}

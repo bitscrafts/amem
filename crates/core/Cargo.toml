@@ -108,3 +108,9 @@ required-features = ["entity-graph", "llm"]
 name = "entity_extract_corpus"
 path = "examples/entity_extract_corpus.rs"
 required-features = ["entity-graph", "llm"]
+
+# Entity-graph loader: cache JSONL -> ENTITY/RELATION tables. Skips by default.
+[[example]]
+name = "entity_load"
+path = "examples/entity_load.rs"
+required-features = ["entity-graph", "llm"]
