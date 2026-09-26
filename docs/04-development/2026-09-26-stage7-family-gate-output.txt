@@ -1,0 +1,71 @@
+corpus: 1187 items
+sweep mode: Incremental (fast, round trip known to drift -- see graph_roundtrip)
+
+=== PAIRED masked-seed protocol (fixes 1-3) ===
+  paired population (measured in BOTH arms) : 1187
+  skipped (no seed or no null candidate)    : 0
+  raw BM25 hit on the seed alone            : 0
+  raw BM25 MISS (= the paired denominator)  : 1187
+  RAW  arm recovered                        : 108
+  NULL arm recovered (same items!)          : 11
+  RAW  rate                                 : 9.10%
+  NULL rate                                 : 0.93%
+  difference                                : 8.17 points
+  McNemar discordant pairs raw-only=107 null-only=10
+
+  fix 3 -- ANCHOR-IN-EXPANSION:
+    raw-arm hits                            : 108
+    of those, anchor was in the expansion   : 106
+
+  THE DECISIVE ARM -- anchor (the item's OWN concept) REMOVED:
+    population                               : 1187
+    recovered                                : 26
+    rate                                     : 2.19%   <- compare with NULL 0.93%; if no better, there is NO bridge
+
+    share                                   : 98.1%   <- near 100% means the rate measures SEED SELECTION, not bridging
+
+=== fix 4. SIBLING-seeded protocol (relevance from OUTSIDE the graph) ===
+  items with an eligible sibling seed : 881 of 1187 (74.2%)
+  (seed band: 2 <= df <= 59; activity families excluded; NO adjacency required)
+
+  --- the HONEST test: relevance defined OUTSIDE the graph ---
+    paired population          : 881
+    skipped                    : 306
+    raw BM25 HITS (sibling seed): 0  (0.00%)
+    RAW MISS                   : 881
+    GRAPH recovered on misses  : 21
+    NULL  recovered on misses  : 6
+    GRAPH rate                 : 2.38%
+    NULL  rate                 : 0.68%
+    difference                 : 1.70 points
+
+=== fix 5. FUSED harm arm: SKIPPED (pass --harm; O(n^2) full rebuild per item) ===
+
+=== fix 5. FUSED harm arm (what G2 needs) ===
+  population (unmasked seeds, df >= 2) : 0
+  raw hits                             : 0
+  GAINED (fused found, raw did not)    : 0
+  LOST   (raw found, fused did not)    : 0
+  gain/loss ratio                      : UNDEFINED -- nothing lost (best case)
+
+=== stage 7. FAMILY recall gate at k=20 (relevance from key_family, NOT the graph) ===
+  population (eligible items)  : 823
+  skipped (ineligible)         : 364
+  families contributing        : 66
+  restore failures             : 0  (must be 0)
+  raw  recall (seed alone)     : 0  (0.00%)
+  lane recall (seed+expansion) : 35  (4.25%)
+  null recall (seed+matched)   : 12  (1.46%)
+  MARGIN over NULL             : 2.79 points   (gate: >= 10.0)
+  VERDICT: FAIL
+
+=== stage 7. FAMILY recall gate at k=10 (relevance from key_family, NOT the graph) ===
+  population (eligible items)  : 823
+  skipped (ineligible)         : 364
+  families contributing        : 66
+  restore failures             : 0  (must be 0)
+  raw  recall (seed alone)     : 0  (0.00%)
+  lane recall (seed+expansion) : 18  (2.19%)
+  null recall (seed+matched)   : 4  (0.49%)
+  MARGIN over NULL             : 1.70 points   (gate: >= 10.0)
+  VERDICT: FAIL
