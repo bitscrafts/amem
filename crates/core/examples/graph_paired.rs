@@ -14,8 +14,8 @@
 
 use agent_memory_core::graph_lane::{index_corpus, load_corpus};
 use agent_memory_core::graph_lane_paired::{
-    HarmReport, SweepMode, fused_harm_arm, masked_seed_recovery_paired, sibling_seed,
-    sibling_seed_recovery,
+    HarmReport, SweepMode, family_recall, fused_harm_arm, masked_seed_recovery_paired,
+    sibling_seed, sibling_seed_recovery,
 };
 
 fn main() {
@@ -32,7 +32,6 @@ fn main() {
     let exact = argv.iter().any(|a| a == "--exact");
     let want_harm = argv.iter().any(|a| a == "--harm");
     let want_family = argv.iter().any(|a| a == "--family");
-    let _ = want_family; // consumed by the spec-11 family protocol
 
     let items = load_corpus(&std::path::PathBuf::from(&dir));
     let n = items.len();
@@ -213,6 +212,58 @@ fn main() {
         None => println!(
             "  gain/loss ratio                      : UNDEFINED -- nothing lost (best case)"
         ),
+    }
+
+    // ---- stage 7: the THEMATIC (family) recall gate (spec-11) ------------------
+    if want_family {
+        for k in [20usize, 10] {
+            let fam = family_recall(&items, &index, k, 1, 10, hi, mode);
+            println!();
+            println!(
+                "=== stage 7. FAMILY recall gate at k={k} (relevance from key_family, NOT the graph) ==="
+            );
+            println!("  population (eligible items)  : {}", fam.total);
+            println!("  skipped (ineligible)         : {}", fam.skipped);
+            println!("  families contributing        : {}", fam.families);
+            println!(
+                "  restore failures             : {}  (must be 0)",
+                fam.restore_failures
+            );
+            println!(
+                "  raw  recall (seed alone)     : {}  {}",
+                fam.raw_recall_at_k,
+                fam.raw_rate()
+                    .map(|r| format!("({:.2}%)", 100.0 * r))
+                    .unwrap_or("(UNDEFINED)".into())
+            );
+            println!(
+                "  lane recall (seed+expansion) : {}  {}",
+                fam.lane_recall_at_k,
+                fam.lane_rate()
+                    .map(|r| format!("({:.2}%)", 100.0 * r))
+                    .unwrap_or("(UNDEFINED)".into())
+            );
+            println!(
+                "  null recall (seed+matched)   : {}  {}",
+                fam.null_recall_at_k,
+                fam.null_rate()
+                    .map(|r| format!("({:.2}%)", 100.0 * r))
+                    .unwrap_or("(UNDEFINED)".into())
+            );
+            match fam.margin_over_null() {
+                Some(m) => {
+                    println!("  MARGIN over NULL             : {m:.2} points   (gate: >= 10.0)")
+                }
+                None => println!("  MARGIN over NULL             : UNDEFINED (empty population)"),
+            }
+            match fam.passes_gate() {
+                Some(true) => println!("  VERDICT: PASS"),
+                Some(false) => println!("  VERDICT: FAIL"),
+                None => println!("  VERDICT: UNDEFINED -- no population to measure"),
+            }
+        }
+    } else {
+        println!("\n=== stage 7. FAMILY recall gate: SKIPPED (pass --family) ===");
     }
 
     let _ = std::fs::remove_dir_all(&idx_dir);
