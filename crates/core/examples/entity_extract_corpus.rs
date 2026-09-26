@@ -63,7 +63,10 @@ fn main() {
         .cloned()
         .unwrap_or_else(|| "/projects/_tmp/entity-cache.jsonl".into());
     let concurrency: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(4);
-    let limit: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(usize::MAX);
+    let limit: usize = args
+        .get(3)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(usize::MAX);
     let summary_only = args.get(4).map(|s| s == "summary").unwrap_or(false);
 
     // --- resume state: every key already extracted successfully is skipped ---
@@ -83,7 +86,10 @@ fn main() {
 
     println!("=============== FULL-CORPUS ENTITY EXTRACTION ===============");
     println!("  corpus        : {} items ({dir})", items.len());
-    println!("  already cached: {} items ({prev_ok} ok, {prev_err} with errors)", done.len());
+    println!(
+        "  already cached: {} items ({prev_ok} ok, {prev_err} with errors)",
+        done.len()
+    );
     println!("  pending       : {} items", pending.len());
     println!("  concurrency   : {concurrency}");
     println!("  cache         : {cache}");
@@ -96,8 +102,7 @@ fn main() {
     // --- LLM client: ollama CLOUD, key from the environment only ---
     let mut cfg = LlmConfig {
         // BARE host: the client appends "/v1/chat/completions" itself.
-        base_url: std::env::var("SPIKE_BASE_URL")
-            .unwrap_or_else(|_| "https://ollama.com".into()),
+        base_url: std::env::var("SPIKE_BASE_URL").unwrap_or_else(|_| "https://ollama.com".into()),
         model: std::env::var("SPIKE_MODEL").unwrap_or_else(|_| "glm-5.2".into()),
         api_key: None,
         api: LlmApi::Openai,
@@ -238,7 +243,11 @@ fn main() {
 
     let el = t0.elapsed().as_secs_f64();
     println!("\n=============== RUN COMPLETE ===============");
-    println!("  processed : {total} in {:.0}s ({:.1}s/item)", el, el / total.max(1) as f64);
+    println!(
+        "  processed : {total} in {:.0}s ({:.1}s/item)",
+        el,
+        el / total.max(1) as f64
+    );
     println!("  ok        : {}", n_ok.load(Ordering::Relaxed));
     println!("  errors    : {}", n_err.load(Ordering::Relaxed));
     let _ = (prev_ok, prev_err);
@@ -327,8 +336,11 @@ fn summarize(path: &str) {
     println!("  relationships     : {r_total}");
     println!("  distinct entities : {}", desc.len());
     if items > 0 {
-        println!("  avg per item      : {:.1} entities, {:.1} relations",
-                 e_total as f64 / items as f64, r_total as f64 / items as f64);
+        println!(
+            "  avg per item      : {:.1} entities, {:.1} relations",
+            e_total as f64 / items as f64,
+            r_total as f64 / items as f64
+        );
     }
     println!("\n  --- entity types ---");
     let mut bt: Vec<_> = by_type.iter().collect();
@@ -340,10 +352,7 @@ fn summarize(path: &str) {
     let mut dg: Vec<_> = degree.iter().collect();
     dg.sort_by(|a, b| b.1.cmp(a.1));
     for (n, d) in dg.iter().take(20) {
-        let (ty, de) = desc
-            .get(*n)
-            .cloned()
-            .unwrap_or(("?".into(), String::new()));
+        let (ty, de) = desc.get(*n).cloned().unwrap_or(("?".into(), String::new()));
         println!("    [{ty}] {n} — degree {d}");
         if !de.is_empty() {
             println!("        {}", trunc(&de, 110));
