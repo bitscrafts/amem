@@ -114,3 +114,9 @@ required-features = ["entity-graph", "llm"]
 name = "entity_load"
 path = "examples/entity_load.rs"
 required-features = ["entity-graph", "llm"]
+
+# Query the entity graph and print the context it returns. Skips by default.
+[[example]]
+name = "entity_ask"
+path = "examples/entity_ask.rs"
+required-features = ["entity-graph", "llm"]

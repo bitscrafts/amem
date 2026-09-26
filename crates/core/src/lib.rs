@@ -67,6 +67,8 @@ pub mod embedder;
 pub mod entity_graph;
 #[cfg(feature = "entity-graph")]
 pub mod entity_graph_io;
+#[cfg(feature = "entity-graph")]
+pub mod entity_reader;
 pub mod error;
 pub mod eval;
 pub mod fulltext;

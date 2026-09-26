@@ -1182,6 +1182,40 @@ impl RedbStore {
         Ok(counts)
     }
 
+    /// Read the whole entity graph out of the tables.
+    ///
+    /// Used by the reader, which works as a pure function over records so its
+    /// ranking and determinism are testable without a store. For this corpus
+    /// size a full read is far cheaper than a per-query index would be, and it
+    /// keeps the reader free of I/O.
+    pub fn dump_entity_graph(
+        &self,
+    ) -> Result<(
+        Vec<crate::entity_graph::EntityRecord>,
+        Vec<crate::entity_graph::RelationRecord>,
+    )> {
+        use crate::entity_graph::EntityRecord;
+        use crate::entity_graph::RelationRecord;
+        use crate::store::schema;
+
+        let rtx = self.db.begin_read()?;
+        let mut entities: Vec<EntityRecord> = Vec::new();
+        if let Ok(t) = rtx.open_table(schema::ENTITY) {
+            for row in t.iter()? {
+                let (_, v) = row?;
+                entities.push(bincode::deserialize(v.value())?);
+            }
+        }
+        let mut relations: Vec<RelationRecord> = Vec::new();
+        if let Ok(t) = rtx.open_table(schema::RELATION) {
+            for row in t.iter()? {
+                let (_, v) = row?;
+                relations.push(bincode::deserialize(v.value())?);
+            }
+        }
+        Ok((entities, relations))
+    }
+
     /// Read the entity graph's size straight from the tables.
     pub fn entity_graph_counts(&self) -> Result<crate::entity_graph_io::GraphCounts> {
         use crate::store::schema;
