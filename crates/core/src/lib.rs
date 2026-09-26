@@ -64,6 +64,7 @@ pub mod config;
 pub mod conflict;
 pub mod consolidate;
 pub mod embedder;
+pub mod entity_graph;
 pub mod error;
 pub mod eval;
 pub mod fulltext;

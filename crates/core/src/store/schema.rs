@@ -88,3 +88,46 @@ pub const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 /// most items have no row. redb creates a missing table on first open, so this
 /// needs no migration.
 pub const USAGE: TableDefinition<&str, &[u8]> = TableDefinition::new("usage");
+
+// ---------------------------------------------------------------------------
+// The entity graph (spec-12). A DERIVED VIEW OF ITEMS, exactly as the lexical
+// concept graph is: every row traces back to at least one item key, and the
+// whole thing can be rebuilt from `ITEMS` plus the LLM cache.
+//
+// These are SEPARATE tables from the lexical co-occurrence graph (which lives
+// in memory and is behind `concept_graph_enabled`). The two never share state:
+// the lexical graph knows which tokens travel together; this one knows what
+// things ARE and how they relate. Independent flags, independent storage.
+//
+// Why separate tables rather than a field on `Metadata`: items are
+// bincode-serialised whole, so adding a field would make every existing row
+// undeserialisable. redb creates a missing table on first open, so this needs
+// no migration and is safe to deploy with the feature off.
+// ---------------------------------------------------------------------------
+
+/// Canonical entity records: normalised entity key → bincode-serialised
+/// [`crate::entity_graph::EntityRecord`] (name, type, merged description,
+/// degree, and the item keys that mention it).
+///
+/// The key is NORMALISED (lowercased, whitespace-collapsed) so the same entity
+/// mentioned by several items merges into ONE node instead of fragmenting into
+/// near-duplicates — "AMEM", "amem" and "Agent-memory Service" collapse per the
+/// merge rule in `entity_graph`.
+pub const ENTITY: TableDefinition<&str, &[u8]> = TableDefinition::new("entity");
+
+/// Typed, weighted relations between entities: derived edge id →
+/// bincode-serialised [`crate::entity_graph::RelationRecord`]
+/// (source, target, type, description, strength, evidence item keys).
+pub const RELATION: TableDefinition<&str, &[u8]> = TableDefinition::new("relation");
+
+/// Reverse index from an item key to every entity that item mentions, so a
+/// retrieval hit can be expanded without scanning `ENTITY`. Multimap:
+/// item key → normalised entity key.
+pub const ENTITY_BY_ITEM: MultimapTableDefinition<&str, &str> =
+    MultimapTableDefinition::new("entity_by_item");
+
+/// Relation adjacency (multimap): normalised entity key → relation id. Backs
+/// one-hop fan-out from a matched entity, which is what the reader needs and
+/// what a full scan of `RELATION` would make needlessly expensive.
+pub const RELATION_BY_ENTITY: MultimapTableDefinition<&str, &str> =
+    MultimapTableDefinition::new("relation_by_entity");
