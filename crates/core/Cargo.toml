@@ -101,3 +101,10 @@ required-features = ["fastembed-onnx"]
 name = "entity_spike"
 path = "examples/entity_spike.rs"
 required-features = ["entity-graph", "llm"]
+
+# Full-corpus entity extraction (resumable JSONL cache). Requires graphrag-core
+# and the LLM client, so it is skipped by default builds and --all-targets linting.
+[[example]]
+name = "entity_extract_corpus"
+path = "examples/entity_extract_corpus.rs"
+required-features = ["entity-graph", "llm"]
