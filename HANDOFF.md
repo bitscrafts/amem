@@ -1,7 +1,15 @@
 # HANDOFF — amem
 
 **Intervention CLOSED 2026-09-24.** Status: **PRODUCTION READY** (two recorded non-blockers).
-Repo `/projects/amem`. Production **`0.1.0+9e4dc05`**, `dirty=false`.
+Repo `/projects/amem`. Production **`0.1.0+deb7dd4`** (2026-09-27), `dirty=false`.
+
+> **2026-09-27 (later) — DEPLOYED, DISABLED: production serves `0.1.0+deb7dd4` (built with the lane
+> compiled in). The lane is OFF** — no `AGENT_MEMORY_ENTITY_GRAPH` in the unit, and the live route
+> returns 404 naming the flag — because the judged gate failed (+0.44 vs +0.50). Verified after the
+> swap: `live_items 1203` (unchanged), `git_dirty=false`, no journal warnings, and the repo's
+> knowledge-preservation gate PASSED (`unreachable_rate=0.161264 <= 0.17`). Rollback:
+> `~/.local/bin/amem.rollback-deb7dd4-20260927T192832Z`. Analysis:
+> `docs/ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md`.
 
 > **2026-09-27 — THE GRAPH-RAG QUESTION IS ANSWERED: the judged G5 gate FAILED at +0.44 against a
 > pre-registered +0.50 bar, on a repaired population (CLEAN 36/36 judged, coverage 905/1187 →
@@ -613,3 +621,59 @@ specs/checks/13-{extract-brief.md,extract-via-claude.sh,merge-extraction.py,grad
 /projects/_tmp/review-spec13.py                        the diff review
 crates/core/src/grade_gate.rs                          the gate arithmetic (tested)
 ```
+
+---
+
+## 2026-09-27 (later) — DEPLOYED: the lane is in production, DISABLED (`0.1.0+deb7dd4`)
+
+**What is running now:** build `0.1.0+deb7dd4`, built `--features entity-graph,llm`, serving on
+`lnx:7420` over the live store. **The lane is OFF**: the unit carries no
+`AGENT_MEMORY_ENTITY_GRAPH` line, the flag defaults false, and the live route answers
+
+```
+GET /v1/memory/<topic>/graph-context -> 404
+{"error":"the entity-graph route is disabled; set AGENT_MEMORY_ENTITY_GRAPH=true (or --entity-graph true) to enable it"}
+```
+
+**Why disabled, in one line:** the judged gate failed at +0.44 against +0.50 (register C112), so
+wiring it into the query path is exactly what the measurement forbids. This deploy ships the
+capability, not the behaviour. Full analysis: `docs/ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md`.
+
+### Verified, with numbers (not asserted)
+
+| | |
+|---|---|
+| binary | 47,146,792 → **47,389,840 B** (+243,048 B, +0.5%) |
+| service identity after restart | `0.1.0+deb7dd4`, `git_dirty=false`, `live_items 1203` (**identical to the pre-deploy baseline**) |
+| rollback copy | `amem.rollback-deb7dd4-20260927T192832Z` (+18 older binaries on disk) |
+| backup before the swap | `amem-weekly-20260927T191351Z` — manifest-verified, `items=1203` |
+| route, flag off / on | 404 naming the flag / **200 with typed entities + relations** (on copies) |
+| default build (no feature) | route **404** *and* `entity-graph` subcommand `unrecognized` → compiled out, not merely disabled |
+| startup | sub-second, with the answering PID verified to be the started PID |
+| RSS | 212 MB after, vs 213 MB before → no measurable difference |
+| data safety | on a production snapshot: `entity-graph load` left `items_total` **1203 = 1203** (loader touches graph tables only) |
+| lane at production scale | live-store snapshot (1203 items) + existing cache → coverage **1184/1203 (98.4%)** |
+| live read surfaces | search / catalog / tag 200, 10 results per query; MCP handshake OK, **7 tools**; **zero** journal warnings or errors since the restart |
+| knowledge-preservation gate | **PASS** — `unreachable_rate=0.161264 <= 0.17` (total 1203, hit 960, sibling 49, unreachable 194) |
+
+### NOT proven, stated rather than implied
+
+* The lane's behaviour **on the live service** is unproven by construction — it is disabled there;
+  all flag-on evidence comes from copies (a 1203-item production snapshot and the 1187-item eval copy).
+* **No before/after search set comparison was captured** for this deploy. The regression signals that
+  were captured: identical item count, the ranking entry points unmodified, the in-process
+  ranking-identity test, and the reachability gate. Next deploy: snapshot a few query results pre-swap.
+* **Build identity vs HEAD:** the deployed binary was built from `deb7dd4`; HEAD has since moved to a
+  docs-only commit (`e710f59`), so `build_id` will read as "behind" without any code difference. The
+  health check's rule (`build_id` must contain the expected short SHA) stays authoritative: the next
+  **code** deploy is built from HEAD and will report its own id.
+* A pre-existing warning surfaced in the new feature build: `fnv1a_hex` (`consolidate.rs:35`) is dead
+  code under `fastembed-onnx` — warning only, not deploy-blocking, unrelated to this lane.
+
+### Enabling the lane later (only with a NEW gate registered first)
+
+`Environment=AGENT_MEMORY_ENTITY_GRAPH=true` → `daemon-reload` → `restart` →
+`amem entity-graph load --data-dir ~/.local/share/amem/data/rest <cache>` (proven not to modify
+`ITEMS`) → `status` (expect ≈98% of items covered) → verify the route. The prerequisite is not a
+step: the existing gate already failed, so any change proposed on top of this lane needs its own
+pre-registered measurement.
