@@ -10,6 +10,7 @@ link, don't duplicate.
 | **install or operate** the service | [`ops/USING-AMEM.md`](ops/USING-AMEM.md) |
 | **call it from a new container** | [`ops/USING-AMEM-FROM-A-NEW-CONTAINER.md`](ops/USING-AMEM-FROM-A-NEW-CONTAINER.md) |
 | know **what is running now** | [`ops/SINGLE-PROCESS-TOPOLOGY.md`](ops/SINGLE-PROCESS-TOPOLOGY.md) |
+| know **what the entity-graph lane deploy changed** (and that it is OFF) | [`ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md`](ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md) |
 | know **what the LLM costs / what is metered** | [`ops/OLLAMA-CLOUD-COST-AND-LIMITS.md`](ops/OLLAMA-CLOUD-COST-AND-LIMITS.md) |
 | avoid the **known traps** when deploying | [`ops/single-process-deploy-caveats.md`](ops/single-process-deploy-caveats.md) |
 | understand **what was retired and why** | [`ops/RETIRED-two-process-topology.md`](ops/RETIRED-two-process-topology.md) |
@@ -39,6 +40,7 @@ write/read/consolidation flows, redb schema), [`../HANDOFF.md`](../HANDOFF.md)
 | [`ops/MEASUREMENT-HARNESS.md`](ops/MEASUREMENT-HARNESS.md) | The no-loss probe, the importance-shuffle control, and their honest limits |
 | [`ops/MEMORY-SYNTHESIS.md`](ops/MEMORY-SYNTHESIS.md) | Items that generalise other items: why a synthesis is an ordinary tagged item, the one permitted write path, and the division of labour between code and the model |
 | [`ops/CONCEPT-GRAPH.md`](ops/CONCEPT-GRAPH.md) | The concept graph and the measured verdict that it earns no retrieval lane |
+| [`ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md`](ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md) | Shipping the entity-graph lane **disabled**: what changed (build, +243 KB), what was verified (routes, flags, RSS, startup, data safety on a production snapshot, the no-loss gate), what is NOT proven, and the exact enablement steps |
 | [`ops/OLLAMA-CLOUD-COST-AND-LIMITS.md`](ops/OLLAMA-CLOUD-COST-AND-LIMITS.md) | **Cost vs quota vs per-model metering** — how to tell whether a model counts against the allowance (`limits.*.models`), why the `-cloud` suffix is not the criterion, and how `think` can silently return empty verdicts |
 
 ## 04-development/ — analysis and developer notes
