@@ -67,12 +67,9 @@ silently stopped firing it. Measured sequence (2026-09-27):
 | 20:26–20:28 | **my own long-running session fired the hook ZERO times** — the `[agent-memory insights …]` blocks stopped appearing in tool results, and the ledger had no line from it |
 | 20:28 | a FRESH session (`hermes chat -q …`, session `20260927_202810_e00a87`) fired it once: `chars=2589 graph=yes` |
 
-**The rule this establishes:** an edited hook is **skipped in sessions that were already running**
-when the file changed (their process holds the allowlist state from startup), and takes effect in
-**new** sessions immediately. Refreshing the allowlist does not retroactively revive the running one;
-the session must be restarted. So when a hook change has to be verifiable, do not trust the doctor and
-do not trust "it worked before" — check a *new* session, and keep a firing ledger that distinguishes
-"never invoked" from "invoked and injected nothing".
+**The rule this establishes:** an edited hook is **silently skipped while its approval record is stale** — the runtime gates on the recorded mtime, and `doctor` keeps saying the hook is allowlisted. Refreshing the record *does* restore firing, **in the same session**: a correction to a first pass that concluded a restart was required (it read the drop in blocks during the stale window as a permanent per-process state, and the ledger's task-less lines as unrelated). The same long-lived session that received nothing during the window has since carried the graph block again, with its `[entity-graph context …]` section and the verdict header visibly present in its own context — so no restart was needed, and none was performed.
+
+So when a hook change has to be verifiable: do not trust the doctor alone, do not trust "it worked before", and do not conclude "never fires" from an absence of output — establish *which* it is with the ledger, and use a **new** session to get a clean, task-tagged first firing.
 
 That is why the hook now writes two best-effort logs, both bounded and both silent on failure:
 
