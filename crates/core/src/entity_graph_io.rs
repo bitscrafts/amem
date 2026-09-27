@@ -15,6 +15,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::entity_graph::{EntityRecord, GraphBuilder, GraphStats, RelationRecord};
+use crate::types::MemoryItem;
 
 /// One line of the extraction cache, as written by the extractor example.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -162,6 +163,101 @@ impl EntityGraphStatus {
     }
 }
 
+/// Entity types tuned for an agent-memory corpus (spec-13 R1). Single source of
+/// truth for `examples/entity_extract_corpus.rs`'s run AND dump modes, so they
+/// can never drift apart. Do NOT change these values — a changed list would
+/// make newly-extracted items incomparable with the 905 already extracted.
+pub const EXTRACTION_ENTITY_TYPES: &[&str] = &[
+    "CONCEPT",
+    "TOOL",
+    "PROJECT",
+    "TECHNOLOGY",
+    "PERSON",
+    "ORGANIZATION",
+    "FILE",
+    "METRIC",
+];
+
+/// Cap on how much of an item is sent (spec-13 R1). Truncation is recorded in
+/// the cache so it is never silently invisible. Do NOT change this value.
+pub const EXTRACTION_MAX_CHARS: usize = 6000;
+
+/// The literal system message sent with every extraction call.
+pub const EXTRACTION_SYSTEM_MESSAGE: &str = "You are a precise information extraction engine. \
+                                              Return ONLY valid JSON matching the requested schema.";
+
+/// One dumped prompt (spec-13 R1): everything an extraction call would have
+/// sent, with zero LLM calls made to produce it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DumpRecord {
+    pub key: String,
+    pub system: String,
+    pub prompt: String,
+    pub truncated: bool,
+}
+
+/// Truncate `content` to `max_chars`, reporting whether truncation happened.
+/// Character-counted (not byte-counted), matching the extractor's run mode.
+pub fn truncate_for_extraction(content: &str, max_chars: usize) -> (String, bool) {
+    let count = content.chars().count();
+    if count > max_chars {
+        (content.chars().take(max_chars).collect(), true)
+    } else {
+        (content.to_string(), false)
+    }
+}
+
+/// Build the dump record for one item — byte-identical to the prompt the run
+/// mode would send for the same item (spec-13 N2: dump is pure).
+pub fn build_dump_record(
+    builder: &graphrag_core::entity::prompts::PromptBuilder,
+    key: &str,
+    content: &str,
+) -> DumpRecord {
+    let (body, truncated) = truncate_for_extraction(content, EXTRACTION_MAX_CHARS);
+    DumpRecord {
+        key: key.to_string(),
+        system: EXTRACTION_SYSTEM_MESSAGE.to_string(),
+        prompt: builder.build_extraction_prompt(&body),
+        truncated,
+    }
+}
+
+/// Keys already extracted SUCCESSFULLY — the resumability skip set (spec-13
+/// R1), shared by the extractor's run and dump modes so "pending" means the
+/// same thing in both. Mirrors `entity_extract_corpus`'s own `read_cache`
+/// skip rule: a record with `error` set is left OUT, so it is retried/dumped.
+pub fn ok_keys(cache: &Path) -> HashSet<String> {
+    let mut set = HashSet::new();
+    let f = match std::fs::File::open(cache) {
+        Ok(f) => f,
+        Err(_) => return set,
+    };
+    for line in BufReader::new(f).lines().map_while(Result::ok) {
+        if let Ok(r) = serde_json::from_str::<CacheRecord>(&line)
+            && r.error.is_none()
+        {
+            set.insert(r.key);
+        }
+    }
+    set
+}
+
+/// Corpus items with no successful cache record yet, in corpus order, capped
+/// at `limit`. The one definition of "pending" shared by run and dump modes.
+pub fn pending_items(
+    items: &[MemoryItem],
+    done: &HashSet<String>,
+    limit: usize,
+) -> Vec<MemoryItem> {
+    items
+        .iter()
+        .filter(|i| !done.contains(&i.key))
+        .take(limit)
+        .cloned()
+        .collect()
+}
+
 /// Deduplicate a key list, preserving order.
 pub fn dedup_keys(keys: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
@@ -195,5 +291,134 @@ mod tests {
             ..Default::default()
         };
         assert!((s.coverage_pct() - 75.0).abs() < 1e-9);
+    }
+
+    /// T6.1 (spec-13): the measured real state (905 of 1187 covered) must
+    /// print `76.2%`, never rounded up to `100%` and never a bare count.
+    #[test]
+    fn coverage_is_reported_not_rounded() {
+        let s = EntityGraphStatus {
+            items_with_entity: 905,
+            items_total: 1187,
+            ..Default::default()
+        };
+        let formatted = format!("{:.1}", s.coverage_pct());
+        assert_eq!(
+            formatted, "76.2",
+            "905/1187 must format to 76.2, not 100 or a bare count"
+        );
+        assert_ne!(formatted, "100.0");
+    }
+
+    fn item(key: &str, content: &str) -> MemoryItem {
+        MemoryItem {
+            key: key.to_string(),
+            content: content.to_string(),
+            metadata: crate::types::Metadata {
+                topic: "t".to_string(),
+                related_topics: vec![],
+                tags: vec![],
+                scope: crate::types::MemoryScope::Topic("t".to_string()),
+                timestamp: chrono::Utc::now(),
+                importance: 0.5,
+            },
+        }
+    }
+
+    /// T1.1: a cache with 2 successful + 1 errored item dumps exactly the
+    /// errored one -- `ok_keys` must skip only truly-successful records, and
+    /// `pending_items` must filter against exactly that set.
+    #[test]
+    fn dump_writes_pending_prompts_and_calls_no_llm() {
+        let dir = std::env::temp_dir().join(format!("eg-dump-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = dir.join("cache.jsonl");
+        std::fs::write(
+            &cache,
+            concat!(
+                r#"{"key":"a","entities":[],"relationships":[]}"#,
+                "\n",
+                r#"{"key":"b","entities":[],"relationships":[]}"#,
+                "\n",
+                r#"{"key":"c","error":"boom"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        let items = vec![
+            item("a", "content a"),
+            item("b", "content b"),
+            item("c", "content c"),
+        ];
+        let done = ok_keys(&cache);
+        assert_eq!(done.len(), 2, "only a and b succeeded");
+        let pending = pending_items(&items, &done, usize::MAX);
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].key, "c");
+
+        // Building the dump record needs no LLM client, no key, no network --
+        // this call is the entire proof that dumping spends zero judge/LLM calls.
+        let builder = graphrag_core::entity::prompts::PromptBuilder::new(
+            EXTRACTION_ENTITY_TYPES
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+        );
+        let rec = build_dump_record(&builder, &pending[0].key, &pending[0].content);
+        assert_eq!(rec.key, "c");
+        assert_eq!(rec.system, EXTRACTION_SYSTEM_MESSAGE);
+        assert!(rec.prompt.contains("content c"));
+        assert!(!rec.truncated);
+
+        let _ = std::fs::remove_file(&cache);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn truncate_for_extraction_reports_truncation_honestly() {
+        let (body, truncated) = truncate_for_extraction("abcdef", 3);
+        assert_eq!(body, "abc");
+        assert!(truncated);
+        let (body, truncated) = truncate_for_extraction("ab", 3);
+        assert_eq!(body, "ab");
+        assert!(!truncated);
+    }
+
+    /// Makes "the dump is byte-identical to what run mode sends" falsifiable
+    /// rather than merely inspected: reconstructs the run path's own
+    /// sequence (`truncate_for_extraction` + `EXTRACTION_SYSTEM_MESSAGE` +
+    /// `builder.build_extraction_prompt`) independently of
+    /// `build_dump_record`, for a SHORT item (no truncation) and a LONG one
+    /// (truncated), and asserts the two agree exactly.
+    #[test]
+    fn dump_matches_what_run_mode_sends_for_short_and_long_items() {
+        let builder = graphrag_core::entity::prompts::PromptBuilder::new(
+            EXTRACTION_ENTITY_TYPES
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+        );
+
+        let short_content = "a short item body, well under the cap".to_string();
+        let long_content = "x".repeat(EXTRACTION_MAX_CHARS + 500);
+
+        for (content, expect_truncated) in [(&short_content, false), (&long_content, true)] {
+            let dumped = build_dump_record(&builder, "k", content);
+
+            // The run path's own sequence (entity_extract_corpus.rs's run
+            // mode), reconstructed here independently of build_dump_record.
+            let (run_body, run_truncated) = truncate_for_extraction(content, EXTRACTION_MAX_CHARS);
+            let run_prompt = builder.build_extraction_prompt(&run_body);
+            let run_system = EXTRACTION_SYSTEM_MESSAGE;
+
+            assert_eq!(dumped.truncated, expect_truncated);
+            assert_eq!(dumped.truncated, run_truncated);
+            assert_eq!(dumped.system, run_system);
+            assert_eq!(
+                dumped.prompt, run_prompt,
+                "prompt must be byte-identical to what run mode sends"
+            );
+        }
     }
 }

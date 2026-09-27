@@ -47,17 +47,33 @@
 //!
 //! Usage:
 //!   entity_grade <data_dir> <questions.jsonl> [n] [--dry]
+//!   entity_grade <data_dir> <questions.jsonl> [n] --dump-inputs <out.jsonl>
+//!   entity_grade <data_dir> <questions.jsonl> [n] --ingest-scores <scores.jsonl>
 //!
 //! `--dry` does everything except call the judges: it reports the question set,
 //! the retrieval hit rate on gold, and the context sizes, so the harness can be
 //! sanity-checked without spending a judge call. The judge cost is the only part
 //! that cannot be inspected for free, so it is separated.
+//!
+//! `--dump-inputs` (spec-13 R4) writes the exact materials each arm would
+//! receive, per question, with zero judge calls -- so an external judge (the
+//! Claude Code CLI, when the usual provider is out of quota) can be driven
+//! from a file instead of this binary calling a client directly.
+//!
+//! `--ingest-scores` (spec-13 R4) reads back `{"id","base","graph","swap"}`
+//! lines produced by that external judge, resolves them through `swap`
+//! (`agent_memory_core::grade_gate`), and prints the population table, the
+//! CONFOUNDED (all-judged) block, and the CLEAN gate with its verdict -- the
+//! same numbers the FULL run would have printed, computed in the one tested
+//! place the gate arithmetic lives.
 
 use std::collections::HashMap;
+use std::io::Write;
 
 use agent_memory_core::entity_graph::{EntityRecord, normalise};
 use agent_memory_core::entity_reader::{ReaderConfig, context_for_query};
 use agent_memory_core::fulltext::FulltextIndex;
+use agent_memory_core::grade_gate::{self, RetrievalContext, ScoreLine};
 use agent_memory_core::graph_lane::load_corpus;
 use agent_memory_core::llm::{LlmApi, LlmConfig, OllamaClient};
 use agent_memory_core::store::RedbStore;
@@ -95,6 +111,18 @@ fn main() {
         .unwrap_or_else(|| "/projects/_tmp/eval-questions.jsonl".into());
     let n: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(40);
     let dry = args.iter().any(|a| a == "--dry");
+    // spec-13 R4: `--dump-inputs <out.jsonl>` and `--ingest-scores <scores.jsonl>`.
+    // Both are zero-judge-call modes; neither constructs an `LlmConfig`/client.
+    let dump_inputs_path: Option<String> = args
+        .iter()
+        .position(|a| a == "--dump-inputs")
+        .and_then(|i| args.get(i + 1))
+        .cloned();
+    let ingest_scores_path: Option<String> = args
+        .iter()
+        .position(|a| a == "--ingest-scores")
+        .and_then(|i| args.get(i + 1))
+        .cloned();
     let top_k: usize = 5;
 
     println!("=============== GRADED-ANSWER EVAL (G5) ===============");
@@ -294,6 +322,35 @@ fn main() {
         );
     }
 
+    // CLEAN per question: gold retrieved in top-k AND graph-covered, keyed by
+    // the same 0-based index both `--dump-inputs` and `--ingest-scores` use as
+    // `id`. Computed here (zero judge calls) so all three modes -- FULL,
+    // dump-inputs, ingest-scores -- agree on which questions are CLEAN.
+    let is_clean_map: HashMap<usize, bool> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (i, r.gold_rank.is_some() && r.graph_covered))
+        .collect();
+
+    let ctx = RetrievalContext {
+        top_k,
+        index: &index,
+        items_by_key: &by_key,
+        entities: &entities,
+        relations: &relations,
+        covered_items: &covered_items,
+    };
+
+    if let Some(path) = dump_inputs_path {
+        run_dump_inputs(&path, &questions, n, &ctx);
+        return;
+    }
+
+    if let Some(path) = ingest_scores_path {
+        let rc = run_ingest_scores(&path, &is_clean_map);
+        std::process::exit(rc);
+    }
+
     if dry {
         println!("\n  DRY RUN -- stopping before judge calls.");
         println!("  Answering the judged question needs an LLM judge; rerun without --dry,");
@@ -330,15 +387,6 @@ fn main() {
     let client = OllamaClient::new(cfg).expect("llm");
     let rt = tokio::runtime::Runtime::new().expect("rt");
 
-    // CLEAN per question: gold retrieved in top-k AND graph-covered. Indices
-    // line up 1:1 with `questions.iter().take(n)` below -- `rows` was built
-    // from the same slice in the same order, one row per question, with no
-    // filtering.
-    let is_clean: Vec<bool> = rows
-        .iter()
-        .map(|r| r.gold_rank.is_some() && r.graph_covered)
-        .collect();
-
     let mut base_scores: Vec<f64> = Vec::new();
     let mut graph_scores: Vec<f64> = Vec::new();
     let mut graph_wins = 0usize;
@@ -352,20 +400,14 @@ fn main() {
     let mut clean_ties = 0usize;
 
     for (i, q) in questions.iter().take(n).enumerate() {
-        let Some(gold) = by_key.get(&q.gold_key) else {
+        // Built by the SAME function `--dump-inputs` uses, so the FULL run and
+        // the dumped materials are provably identical, not just promised to be.
+        let Some(m) = grade_gate::build_question_materials(i, &q.question, &q.gold_key, &ctx)
+        else {
             continue;
         };
-        let hits = index.search(&q.question, top_k).unwrap_or_default();
-
-        // Identical retrieved material for both arms.
-        let mut base_material = String::new();
-        for (k, _) in &hits {
-            if let Some(it) = by_key.get(k) {
-                base_material.push_str(&format!("\n[item {k}]\n{}\n", trunc(&it.content, 1200)));
-            }
-        }
-        let ctx = context_for_query(&q.question, &entities, &relations, ReaderConfig::default());
-        let graph_material = format!("{base_material}\n\nGRAPH CONTEXT:\n{}", ctx.render());
+        let base_material = m.base_material.clone();
+        let graph_material = m.graph_material.clone();
 
         // ANSWER each arm with the same model, then judge. Answering and judging
         // share the model only because this is a local evaluation; the judge
@@ -394,7 +436,7 @@ fn main() {
         let judge_user = format!(
             "QUESTION: {}\n\nREFERENCE (the source item):\n{}\n\nANSWER A:\n{}\n\nANSWER B:\n{}",
             q.question,
-            trunc(&gold.content, 1500),
+            m.gold,
             trunc(first.1, 1500),
             trunc(second.1, 1500)
         );
@@ -428,7 +470,7 @@ fn main() {
         } else {
             ties += 1;
         }
-        if is_clean.get(i).copied().unwrap_or(false) {
+        if is_clean_map.get(&i).copied().unwrap_or(false) {
             clean_base_scores.push(s_base);
             clean_graph_scores.push(s_graph);
             if s_graph > s_base {
@@ -445,7 +487,7 @@ fn main() {
             total,
             s_graph - s_base,
             if swap { " (order swapped)" } else { "" },
-            if is_clean.get(i).copied().unwrap_or(false) {
+            if is_clean_map.get(&i).copied().unwrap_or(false) {
                 ""
             } else {
                 " (confounded: not CLEAN)"
@@ -517,4 +559,112 @@ fn trunc(s: &str, n: usize) -> String {
     } else {
         t
     }
+}
+
+/// R4: `--dump-inputs <out.jsonl>` -- one line per question, built by the
+/// EXACT SAME function the FULL run uses. Zero judge calls; no client is even
+/// constructed on this path.
+fn run_dump_inputs(path: &str, questions: &[Question], n: usize, ctx: &RetrievalContext) {
+    let mut out = std::fs::File::create(path).expect("create dump-inputs output");
+    let mut written = 0usize;
+    for (i, q) in questions.iter().take(n).enumerate() {
+        if let Some(m) = grade_gate::build_question_materials(i, &q.question, &q.gold_key, ctx) {
+            let line = serde_json::to_string(&m).expect("serialize dump-inputs line");
+            writeln!(out, "{line}").expect("write dump-inputs line");
+            written += 1;
+        }
+    }
+    out.flush().expect("flush dump-inputs output");
+    println!("\ndump_inputs_written\t{written}");
+    println!("dump_inputs_out\t{path}");
+}
+
+/// R4: `--ingest-scores <scores.jsonl>` -- reads back the judged scores,
+/// applies the swap mapping (`agent_memory_core::grade_gate`, T4.1), and
+/// prints the same population/CONFOUNDED/CLEAN/VERDICT blocks the FULL run
+/// prints. Zero judge calls. Returns the process exit code (non-zero if fewer
+/// than half the CLEAN questions were judged).
+fn run_ingest_scores(path: &str, is_clean_map: &HashMap<usize, bool>) -> i32 {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("FATAL: cannot read scores file {path:?}: {e}");
+            return 2;
+        }
+    };
+    let lines: Vec<ScoreLine> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    println!("\nscores_read\t{}", lines.len());
+
+    let report = grade_gate::ingest_scores(&lines, is_clean_map);
+
+    println!("\n  --- raw scores (resolved through swap) ---");
+    for line in &lines {
+        let (b, g) = line.resolved();
+        let clean = is_clean_map.get(&line.id).copied().unwrap_or(false);
+        println!(
+            "  [{}] base={b:.1} graph={g:.1}  delta={:+.1}{}{}",
+            line.id,
+            g - b,
+            if line.swap { " (order swapped)" } else { "" },
+            if clean {
+                ""
+            } else {
+                " (confounded: not CLEAN)"
+            }
+        );
+    }
+
+    println!("\n  === G5 (ALL JUDGED -- CONFOUNDED, includes non-CLEAN questions) ===");
+    println!("    judged questions : {}", report.confounded.judged);
+    println!("    mean(base)       : {:.2}", report.confounded.mean_base);
+    println!("    mean(graph)      : {:.2}", report.confounded.mean_graph);
+    println!("    GAIN             : {:+.2}", report.confounded.gain);
+    println!(
+        "    win/loss/tie     : {}/{}/{}",
+        report.confounded.wlt.graph_wins,
+        report.confounded.wlt.base_wins,
+        report.confounded.wlt.ties
+    );
+    println!(
+        "    this number includes questions whose gold item was not retrieved and/or had\n\
+         \x20   no graph coverage -- the graph could not possibly have helped those. It is\n\
+         \x20   reported for transparency only; it is NOT the gate."
+    );
+
+    println!("\n  === G5 (CLEAN -- the gate) ===");
+    println!("    CLEAN population       : {}", report.clean_total);
+    println!("    clean judged questions : {}", report.clean.judged);
+    println!("    mean(base)             : {:.2}", report.clean.mean_base);
+    println!(
+        "    mean(graph)            : {:.2}",
+        report.clean.mean_graph
+    );
+    println!("    GAIN                   : {:+.2}", report.clean.gain);
+    println!("    bar                    : >= +{G5_MIN_GAIN}");
+    println!(
+        "    win/loss/tie           : {}/{}/{}",
+        report.clean.wlt.graph_wins, report.clean.wlt.base_wins, report.clean.wlt.ties
+    );
+    println!(
+        "    VERDICT                : {}",
+        grade_gate::verdict(&report.clean)
+    );
+
+    println!("\n  NOTE: a FAIL here does not contradict G4. G4 measured whether the");
+    println!("  graph HOLDS new information. G5 measures whether ADDING it improves");
+    println!("  an answer. Both can be true, and that outcome means: do not wire it");
+    println!("  into the query path.");
+
+    if !report.enough_clean_judged() {
+        eprintln!(
+            "\nFATAL: fewer than half the CLEAN questions were judged ({}/{})",
+            report.clean.judged, report.clean_total
+        );
+        return 1;
+    }
+    0
 }

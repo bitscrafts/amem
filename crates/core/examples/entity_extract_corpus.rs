@@ -15,28 +15,14 @@ use std::io::{BufRead, BufReader, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use agent_memory_core::entity_graph_io::{
+    EXTRACTION_ENTITY_TYPES as ENTITY_TYPES, EXTRACTION_MAX_CHARS as MAX_CHARS,
+    EXTRACTION_SYSTEM_MESSAGE, build_dump_record, ok_keys, pending_items, truncate_for_extraction,
+};
 use agent_memory_core::graph_lane::load_corpus;
 use agent_memory_core::llm::{LlmApi, LlmConfig, OllamaClient};
 use graphrag_core::entity::prompts::{EntityData, PromptBuilder, RelationshipData};
 use serde::{Deserialize, Serialize};
-
-/// Entity types tuned for an agent-memory corpus. This is the knob that decides
-/// whether the output is useful, so it is a deliberate list rather than
-/// GraphRAG's generic default.
-const ENTITY_TYPES: &[&str] = &[
-    "CONCEPT",
-    "TOOL",
-    "PROJECT",
-    "TECHNOLOGY",
-    "PERSON",
-    "ORGANIZATION",
-    "FILE",
-    "METRIC",
-];
-
-/// Cap on how much of an item is sent (items can be large activity ledgers).
-/// Truncation is recorded in the cache so it is never silently invisible.
-const MAX_CHARS: usize = 6000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct Rec {
@@ -62,6 +48,23 @@ fn main() {
         .get(1)
         .cloned()
         .unwrap_or_else(|| "/projects/_tmp/entity-cache.jsonl".into());
+
+    // R1 (spec-13): `<data_dir> <cache.jsonl> dump <out.jsonl> [limit]` -- zero
+    // LLM calls, no API key required. Checked BEFORE the run mode's numeric
+    // `concurrency` parse so the run mode's own argument handling is untouched.
+    if args.get(2).map(|s| s == "dump").unwrap_or(false) {
+        let out_path = args.get(3).cloned().unwrap_or_else(|| {
+            eprintln!("FATAL: dump mode needs <out.jsonl> (arg 4)");
+            std::process::exit(2);
+        });
+        let dump_limit: usize = args
+            .get(4)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(usize::MAX);
+        run_dump(&dir, &cache, &out_path, dump_limit);
+        return;
+    }
+
     let concurrency: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(4);
     let limit: usize = args
         .get(3)
@@ -166,15 +169,9 @@ fn main() {
                             None => break,
                         }
                     };
-                    let body: String = if item.content.chars().count() > MAX_CHARS {
-                        item.content.chars().take(MAX_CHARS).collect()
-                    } else {
-                        item.content.clone()
-                    };
-                    let truncated = body.chars().count() < item.content.chars().count();
+                    let (body, truncated) = truncate_for_extraction(&item.content, MAX_CHARS);
                     let prompt = b.build_extraction_prompt(&body);
-                    let system = "You are a precise information extraction engine. \
-                                  Return ONLY valid JSON matching the requested schema.";
+                    let system = EXTRACTION_SYSTEM_MESSAGE;
 
                     let rec = match c.complete_json(system, &prompt).await {
                         Ok(Some(v)) => match serde_json::from_value::<ParsedOut>(v) {
@@ -252,6 +249,27 @@ fn main() {
     println!("  errors    : {}", n_err.load(Ordering::Relaxed));
     let _ = (prev_ok, prev_err);
     summarize(&cache);
+}
+
+/// R1 (spec-13): write the exact prompts the run mode would have sent for
+/// every pending item, with ZERO LLM calls -- no client is even constructed.
+fn run_dump(dir: &str, cache: &str, out_path: &str, limit: usize) {
+    let items = load_corpus(&std::path::PathBuf::from(dir));
+    let done = ok_keys(std::path::Path::new(cache));
+    let pending = pending_items(&items, &done, limit);
+
+    let builder = PromptBuilder::new(ENTITY_TYPES.iter().map(|s| s.to_string()).collect());
+    let mut out = std::fs::File::create(out_path).expect("create dump output");
+    for item in &pending {
+        let rec = build_dump_record(&builder, &item.key, &item.content);
+        let line = serde_json::to_string(&rec).expect("serialize dump record");
+        writeln!(out, "{line}").expect("write dump line");
+    }
+    out.flush().expect("flush dump output");
+
+    println!("pending\t{}", pending.len());
+    println!("dumped\t{}", pending.len());
+    println!("out\t{out_path}");
 }
 
 /// Minimal shape mirroring graphrag-core's `ExtractionOutput`.

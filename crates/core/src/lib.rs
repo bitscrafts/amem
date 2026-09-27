@@ -72,6 +72,8 @@ pub mod entity_reader;
 pub mod error;
 pub mod eval;
 pub mod fulltext;
+#[cfg(feature = "entity-graph")]
+pub mod grade_gate;
 pub mod graph;
 pub mod graph_lane;
 pub mod graph_lane_paired;

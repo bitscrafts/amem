@@ -205,8 +205,20 @@ extraction prompt or `MAX_CHARS`, does not touch ranking, the reader's matching 
 - [ ] `cargo build --release --example entity_extract_corpus --example entity_grade --features entity-graph,llm` — exit 0
 - [ ] `./target/release/examples/entity_extract_corpus /projects/_tmp/c48-corpus /projects/_tmp/entity-cache.jsonl dump /projects/_tmp/eg/pending-prompts.jsonl` — prints `dumped 282` (or the exact pending count) **with no API key set**
 - [ ] `bash specs/checks/13-extract-via-claude.sh` — exits 0 with every batch verified; `wc -l /projects/_tmp/eg/out/*.jsonl` sums to the pending count
-- [ ] `uv run specs/checks/13-merge-extraction.py` — prints 0 rejections and 0 unresolved, and the cache then holds **1187** records with **0** errors
-- [ ] `./target/release/amem entity-graph load /projects/_tmp/c48-corpus /projects/_tmp/entity-cache.jsonl` then `./target/release/amem entity-graph status --data-dir /projects/_tmp/c48-corpus` — prints coverage `1187/1187 (100.0%)`
+- [ ] `uv run specs/checks/13-merge-extraction.py` — prints `unresolved 0` and `truncated_batches 0`, and
+      every rejection is the benign `key already has a successful record in the cache` (a re-run); the cache
+      then holds **1187 successful records** and nothing pending. NOTE the merge's `cache_record_count` counts
+      LINES, including the historical `error` records (measured 2026-09-27: 1538 = 1187 successful + 351 error
+      lines), so it is NOT the number to assert — `pending 0` is.
+- [ ] `./target/release/amem entity-graph load --data-dir /projects/_tmp/c48-corpus /projects/_tmp/entity-cache.jsonl`
+      then `./target/release/amem entity-graph status --data-dir /projects/_tmp/c48-corpus` — prints the load's
+      `verified true` and coverage **`1184/1187 (99.7%)`**, the measured maximum. ARG ORDER: `load` takes
+      `--data-dir <DIR> <CACHE>`; passing the dir positionally fails with `unexpected argument ... found` and
+      leaves you reading the STALE store (this happened, and looked like a loader bug). AMENDED 2026-09-27 from a
+      literal `1187/1187 (100.0%)`, which is unreachable: exactly three items have a SUCCESSFUL extraction record
+      whose entity list is empty — `t-dongle-c5/ops/script-cli-test`, `workspace/secret/secret-value`,
+      `workspace/skills/session-explorer-howto` — so 1184 is the honest ceiling, and no item is missing because of
+      a failure (all 351 historical `error` lines are keys that now have a successful record).
 - [ ] `./target/release/examples/entity_grade /projects/_tmp/c48-corpus /projects/_tmp/eval-questions.jsonl 40 --dump-inputs /projects/_tmp/eg/g5-inputs.jsonl` — 40 lines, **no judge call**
 - [ ] `bash specs/checks/13-grade-via-claude.sh` — 40/40 questions scored, raw table printed, and the harness prints the population table + the CLEAN gate with its **VERDICT** (pass or fail — both are acceptable outcomes; what is not acceptable is no verdict)
 - [ ] `grep -c "ollama\|nvidia\|copilot" specs/checks/13-extract-via-claude.sh specs/checks/13-grade-via-claude.sh` — prints `0` for each (the drivers use the Claude Code CLI only)
