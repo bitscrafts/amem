@@ -41,6 +41,7 @@ write/read/consolidation flows, redb schema), [`../HANDOFF.md`](../HANDOFF.md)
 | [`ops/MEMORY-SYNTHESIS.md`](ops/MEMORY-SYNTHESIS.md) | Items that generalise other items: why a synthesis is an ordinary tagged item, the one permitted write path, and the division of labour between code and the model |
 | [`ops/CONCEPT-GRAPH.md`](ops/CONCEPT-GRAPH.md) | The concept graph and the measured verdict that it earns no retrieval lane |
 | [`ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md`](ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md) | Shipping the entity-graph lane **disabled**: what changed (build, +243 KB), what was verified (routes, flags, RSS, startup, data safety on a production snapshot, the no-loss gate), what is NOT proven, and the exact enablement steps |
+| [`ops/HERMES-GRAPH-CONTEXT-HOOK.md`](ops/HERMES-GRAPH-CONTEXT-HOOK.md) | The Hermes `pre_llm_call` hook that injects graph context into every model call: what it injects (with the verdict in the block), measured cost, the kill switch and fail-open behaviour, the allowlist trap (an edited hook is skipped in running sessions), and the firing ledger that proves it fires |
 | [`ops/OLLAMA-CLOUD-COST-AND-LIMITS.md`](ops/OLLAMA-CLOUD-COST-AND-LIMITS.md) | **Cost vs quota vs per-model metering** — how to tell whether a model counts against the allowance (`limits.*.models`), why the `-cloud` suffix is not the criterion, and how `think` can silently return empty verdicts |
 
 ## 04-development/ — analysis and developer notes

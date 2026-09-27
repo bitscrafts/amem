@@ -113,13 +113,75 @@ Service healthy afterwards (`0.1.0+deb7dd4`, 1203 items).
 
 1. `Environment=AGENT_MEMORY_ENTITY_GRAPH=true` in `~/.local/share/systemd/user/amem.service`
 2. `systemctl --user daemon-reload && systemctl --user restart amem.service`
-3. Materialise the graph in the live store:
-   `~/.local/bin/amem entity-graph load --data-dir ~/.local/share/amem/data/rest <cache.jsonl>`
-   (proven not to modify `ITEMS`), then confirm with
-   `~/.local/bin/amem entity-graph status --data-dir …` — expect `items_with_entity` ≈ 98% of items
+3. Materialise the graph in the live store — **IN A MAINTENANCE WINDOW, with the service STOPPED.**
+
+   **WHY THE STOP IS NOT OPTIONAL (measured 2026-09-27, `/projects/_tmp/single-writer-proof.txt`):**
+   the store is redb, which is **single-writer** and takes an exclusive lock for writing, and the load
+   is a WRITE (it materialises the graph tables). With the service running it fails immediately:
+
+   ```
+   $ amem entity-graph load --data-dir … <cache>
+   FATAL: cannot open store at "…": storage (redb) database error:
+          Database already open. Cannot acquire lock.            (exit=2, nothing written)
+   ```
+
+   The same command against the same store with nobody holding it: `written_entities 8627`,
+   `verified true`, `exit=0`. The loader builds the whole graph in memory before it opens the store,
+   so the failure is safe but useless — it will simply never work while the service is up. There is no
+   REST/MCP route that materialises the graph (the load is a CLI subcommand of the shipped binary by
+   design, C85), so the operator path is the CLI and the CLI needs the lock.
+
+   ```bash
+   curl -s http://127.0.0.1:7420/v1/health   # record items BEFORE
+   systemctl --user stop amem.service
+   ~/.local/bin/amem entity-graph load --data-dir ~/.local/share/amem/data/rest <cache.jsonl>
+   ~/.local/bin/amem entity-graph status --data-dir ~/.local/share/amem/data/rest
+   systemctl --user start amem.service        # ALWAYS — put it in a trap if scripted
+   curl -s http://127.0.0.1:7420/v1/health   # items AFTER must be >= BEFORE
+   ```
+
+   Take a **verified backup immediately before** (`~/.local/bin/amem-backup.sh`), and script the stop
+   with a `trap` that restarts the service even if the load fails: a script exiting early must never
+   be the reason amem is offline. Expect `items_with_entity` ≈ 98% of `items_total` (the residue is
+   items the extractor found no entities in) and **`items_total` unchanged** — the loader writes only
+   the graph tables, verified on a snapshot (1203 = 1203) and on live (1211 = 1211).
+
+   **The lock is EXCLUSIVE, not merely "no second writer" — even a READ-ONLY CLI cannot open the live
+   store** (measured 2026-09-27, same error, exit 2):
+
+   ```
+   $ ~/.local/bin/amem entity-graph status --data-dir ~/.local/share/amem/data/rest
+   FATAL: cannot open store at "…/data/rest": storage (redb) database error:
+          Database already open. Cannot acquire lock.        (exit=2)
+   $ curl --get --data-urlencode "q=concept graph" http://127.0.0.1:7420/v1/memory/workspace/graph-context
+   {"query":"concept graph","graph":"ok","entities":[…]}      (HTTP 200)
+   ```
+
+   So while the service runs, **the service IS the access path** (REST/MCP) and no CLI can inspect the
+   store — which is also why the repo's own tooling (backup, no-loss gate, every test in this project)
+   copies the store to a scratch dir first (`deploy/no-loss-gate.sh:26`).
+
+   ### The consequence that matters more than the lock: the graph is a SNAPSHOT, not a live index
+
+   New items written by the service after a load are **absent from the graph** and nothing refreshes
+   it, because the entity graph has no in-service write path (unlike the concept graph, which indexes
+   each item inside its own write transaction). Measured drift: **1211 items at load time → 1217
+   fifteen minutes later**, coverage falling from 97.8% as the corpus grows. A context block served to
+   every query therefore describes an increasingly stale graph. Fixes, cheapest first:
+
+   1. a scheduled maintenance window (stop → load → start) inside the existing nightly backup cron;
+   2. **the real fix**: an in-service maintenance path — the service already holds the lock, so a
+      guarded handler can load/refresh the graph with no downtime — plus a freshness field in
+      `/v1/health` (`items_with_entity` vs `items_total`) so the drift is visible instead of inferred.
+      This is a new spec-sized change, not a tweak, and it is the prerequisite for treating this lane
+      as production infrastructure rather than an experiment.
 4. Verify: `GET /v1/memory/<topic>/graph-context?q=…` returns `"graph":"ok"` with entities.
 5. **Prerequisite that is not a step:** a *new* gate — registered before its first run — for whatever
    change is being proposed, because the existing gate already failed at +0.44.
+
+> **Applied once, 2026-09-27** (explicit user directive, verdict known): the flag is ON in production,
+> the graph is materialised (coverage 1184/1211, 97.8%), and the injected context in every model call
+> carries the verdict in its own header. Reversal is one line — see `docs/ops/HERMES-GRAPH-CONTEXT-HOOK.md`.
 
 ## 7. Evidence index
 
