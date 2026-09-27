@@ -3,6 +3,13 @@
 **Intervention CLOSED 2026-09-24.** Status: **PRODUCTION READY** (two recorded non-blockers).
 Repo `/projects/amem`. Production **`0.1.0+9e4dc05`**, `dirty=false`.
 
+> **2026-09-27 — THE GRAPH-RAG QUESTION IS ANSWERED: the judged G5 gate FAILED at +0.44 against a
+> pre-registered +0.50 bar, on a repaired population (CLEAN 36/36 judged, coverage 905/1187 →
+> 1184/1187).** The graph holds information retrieval lacks (G4 71.1%), but adding it to an answer
+> does not improve the answer by the margin that would justify a per-query call: 8 wins, 2 losses,
+> 26 ties. **Do not wire the lane into the query path** — it stays as a measured artifact behind its
+> default-off flag. Commit `c38ffc2`; full section at the end of this file, register C112–C114.
+
 > **2026-09-26 — READ THIS FIRST for the entity-graph lane: spec-12 LANDED (`55c3a82`), and the lane
 > is now reachable but still OFF in production.** It has its own gate (`cargo xtask test`), an honest
 > judge denominator (the G5 gate is computed on CLEAN = gold retrieved AND graph-covered), and an
@@ -512,4 +519,97 @@ specs/checks/12-spec.sha256                          the spec's hash baseline
 /projects/_tmp/verify-spec12.sh                      the criteria table (10 criteria)
 /projects/_tmp/review-spec12.py · review-spec13.py   the diff review (API removals, allows, weakening)
 /projects/_tmp/fix-path.sh                           the bare-shell PATH fix (register D6)
+```
+
+---
+
+## 2026-09-27 — spec-13 LANDED and the G5 VERDICT IS IN: **FAIL at +0.44 against a +0.50 bar** (`c38ffc2`)
+
+### The answer the whole experiment was built to produce
+
+```
+G5 (CLEAN -- the gate)      36/36 judged   (was 29/40 before the fill; that number was unusable)
+  mean(base)  8.25      mean(graph)  8.69      GAIN  +0.44      bar >= +0.50
+  win/loss/tie  8/2/26                        VERDICT: FAIL
+G5 (all judged, CONFOUNDED) GAIN +0.17        reported for transparency only, NOT the gate
+```
+
+**The graph HOLDS information retrieval alone lacks — G4 passed at 71.1% — and that is a necessary
+condition, met. But ADDING that context to an answer improves it by +0.44 on a 0–10 scale: eight
+wins against two losses and twenty-six ties, below the +0.50 bar that was registered BEFORE the run.
+The bar was not moved after seeing the number. Conclusion: DO NOT WIRE THIS LANE INTO THE QUERY
+PATH.** The lane stays reachable behind its own default-OFF flag as a measured artifact with a
+negative result — which is a result, and the honest end of the line the original idea was on.
+
+Two details that matter more than the headline:
+* **The 26 ties are the story.** On most questions the graph context neither helps nor hurts; the
+  signal is eight wins against two losses, and one of those losses is −6.0, i.e. the extra context
+  actively misled the answerer. A context mechanism that is mostly inert and occasionally harmful is
+  not worth a per-query call.
+* **A mid-run preview on 19 of 36 CLEAN questions read +0.63 PASS.** The full population read
+  +0.44 FAIL. Half a population is not a population; the preview was labelled provisional, which is
+  the only reason it is not recorded anywhere as a result.
+
+### Why the number is trustworthy now, when it was not before
+
+Coverage was **905/1187 (76.2%)**, which made the gate speak about a population it had no right to:
+the gold item of 8 of the 40 questions was among the **282 items with no extraction at all** (they
+died on ollama-cloud HTTP 429). So the graph could not possibly have helped those questions, and
+they were excluded from CLEAN — but the *fix* would have added them, which is precisely the
+population you are trying to measure. spec-13 closed that:
+
+| | before | after |
+|---|---|---|
+| coverage | 905/1187 (76.2%) | **1184/1187 (99.7%)** |
+| gold item graph-covered | 32/40 | **40/40** |
+| CLEAN (retrieved AND covered) — the gate population | 29/40 | **36/40** |
+| graph context added per query | 10,504 chars / 12.0 entities / 3.5 relations | 12,076 chars / 12.0 entities / 4.0 relations |
+
+The remaining 3 items are not failures: exactly three have a **successful** extraction whose entity
+list is empty — `t-dongle-c5/ops/script-cli-test`, `workspace/secret/secret-value`,
+`workspace/skills/session-explorer-howto` — so 1184 is the honest ceiling. All 351 historical
+`error` cache lines are keys that now have a successful record.
+
+### How the fill ran (no other provider is reachable from it)
+
+`dump` wrote the exact prompts run mode would send for the 282 pending items (no API key, no client
+constructed) → `13-extract-via-claude.sh` fed them to the **Claude Code CLI** in batches of 5,
+verifying each batch's line count and JSON before accepting it, one retry, idempotent and resumable
+→ `13-merge-extraction.py` validated every record against the loader's schema and refused a
+truncated batch WHOLE rather than cherry-picking its valid-looking lines → load → coverage. Result:
+**57/57 batches, 282 records, 0 failed**; merge accepted 177, unresolved 0, truncated 0; entities
+7571 → 8627, relations 12519 → 14335, read-back verified.
+
+The judged run: three fresh CLI calls per question (answer-from-base, answer-from-graph, then a
+blind A/B scoring call whose order the DRIVER chooses and records, so the model never learns which
+arm is which and never sees both materials in one call), with the swap resolution and all gate
+arithmetic in **one tested Rust place** (`crates/core/src/grade_gate.rs`).
+
+### Three of my own instruments were wrong, and running them is what showed it
+
+1. The spec demanded coverage `1187/1187 (100.0%)` — unreachable (see the three items above). Now
+   pins the measured maximum 1184 and names them, so an item *disappearing* still fails.
+2. `amem entity-graph load` takes `--data-dir <DIR> <CACHE>`; passing the directory positionally
+   fails with `unexpected argument ... found`, and the `status` that follows then faithfully reports
+   the **stale** store — which looks exactly like a loader bug and cost a full diagnosis cycle.
+3. The judging driver's `--max-turns` was a literal 3: the first full run **silently lost three
+   questions** (q13/q22/q29) to `error_max_turns`, shrinking the judged population. Raised to 12 and
+   made settable.
+
+### Not in production, and now for a reason
+
+`deploy/` is untouched and the flag stays default-off. Before this session the reason was "G5 has
+never run". Now the reason is the verdict itself.
+
+### Files a next session needs
+
+```
+specs/13-extraction-and-judged-g5-via-claude-code.md   the contract (with the three amendments inline)
+specs/checks/13-{extract-brief.md,extract-via-claude.sh,merge-extraction.py,grade-via-claude.sh,.py}
+/projects/_tmp/eg/orchestrator-grade-run2.txt          the judged run + the gate (the evidence)
+/projects/_tmp/eg/scores.jsonl                         the 40 scored questions (append-only)
+/projects/_tmp/verify-spec13.sh                        the criteria table
+/projects/_tmp/spec13-post-fill.sh                     merge -> build -> load -> coverage -> inputs
+/projects/_tmp/review-spec13.py                        the diff review
+crates/core/src/grade_gate.rs                          the gate arithmetic (tested)
 ```
