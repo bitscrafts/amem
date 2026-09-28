@@ -135,7 +135,8 @@ night prints `consolidation ok`); the non-JSON-on-200 branch still deletes its o
 layer; MCP-triggered consolidations likely bypass `ApiError`; `memory.rs:1636-1641` errors *after* Steps 1–5
 commit, so a partially successful night reports 500 and loses its report; and the criterion-gameability note —
 `discard_part()` hides the `rm -f "$part"` literal the criterion greps for. Full verdict:
-`/projects/_tmp/amem-research/opus-review-result-20260928T031449Z.json`.
+`/projects/_tmp/amem-research/opus-review-result-20260928T031449Z.md` (and the run metadata
+`.../opus-review-20260928T031449Z.json`).
 
 ### 4.4 The 05:10 UTC capture (scheduled)
 
@@ -225,7 +226,7 @@ including a 451-character Chinese reply. Tool to re-run on any future sighting:
 | the report (filed) | `docs/04-development/2026-09-27-amem-whole-codebase-review-and-improvement-report.md` |
 | the report (raw + provenance) | `/projects/_tmp/amem-research/opus-report-plan-20260928T021937Z.md`, `opus-report-*.json` |
 | the brief + inventory | `/projects/_tmp/amem-research/brief-opus-improvement-report.md`, `codebase-inventory.txt` |
-| the re-review verdict | `/projects/_tmp/amem-research/opus-review-result-20260928T031449Z.json` (+ `.md`) |
+| the re-review verdict | `/projects/_tmp/amem-research/opus-review-result-20260928T031449Z.md` (+ the run metadata `opus-review-20260928T031449Z.json`) |
 | spec-14 evidence | `/projects/_tmp/spec-run/spec-14/` (phase logs, worker json, `install-consolidate-cron-20260928T030040Z.txt`) |
 | spec-15/16 evidence | `/projects/_tmp/spec-run/spec-15/`, `/projects/_tmp/spec-run/spec-16/` |
 | production baseline | `/projects/_tmp/deploy-baseline-20260927T191349Z.txt`, `deploy-entitygraph-20260927T192756Z.txt`, `noloss-postdeploy-20260927T193342Z.txt` |
