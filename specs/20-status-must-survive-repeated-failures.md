@@ -91,7 +91,7 @@ cannot distinguish tonight from last week — `ok-control` and `stale-ok` catch 
 ## Exit Criteria
 
 - [ ] `cd /projects/amem && bash specs/checks/20-status-survives-repeat-failures.sh` — all seven cases pass
-- [ ] `cd /projects/amem && grep -c 'archived=' deploy/cron/amem-daily-status.sh` — prints at least `1` (R1: the counter line participates in the backwards scan)
+- [ ] `! grep -q 'LAST=$(tail -1' deploy/cron/amem-daily-status.sh` — the status no longer judges only the final line (R1); the old form is what made an `INFO:` prune line look like a good night
 - [ ] `cd /projects/amem && bash -n deploy/cron/amem-daily-status.sh && bash -n deploy/cron/amem-consolidate-cron.sh` [guard] — both syntax OK
 - [ ] `cd /projects/amem && [ "$(git diff --name-only -- crates/ | wc -l)" = "0" ]` [guard] — no Rust touched (N2)
 - [ ] `! git -C /projects/amem diff --name-only | grep -qE '^(deploy/cron/amem-backup\.sh|deploy/systemd/)'` [guard] — nothing else in the deploy surface changed
