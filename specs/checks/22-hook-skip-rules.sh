@@ -176,6 +176,12 @@ write_empty_graph_body() {
   printf '%s' '{"graph":"empty","entities":[],"relations":[]}' >"$WORK/graph_body"
 }
 
+normalize_raw() {  # trim only: keep the suffix byte-exact (it is compared case-insensitively downstream)
+  local t="$1"
+  t="${t#"${t%%[![:space:]]*}"}"
+  printf '%s' "${t%"${t##*[![:space:]]}"}"
+}
+
 reset_stub() {
   echo 200 >"$WORK/search_status"
   echo 200 >"$WORK/graph_status"
@@ -203,34 +209,69 @@ last_access_line() {
   tail -n1 "$FAKE_HOME/.hermes/state/amem-access.log" 2>/dev/null
 }
 
-# --- fixture halves ------------------------------------------------------
+# --- fixture: the prompts, AND the suffix Hermes appends before sending -----------------
+# THE POINT OF THIS CASE (spec-22 re-review, 2026-09-28): the earlier version of this check fed the
+# SOURCE CONSTANTS, so it passed while the live path injected -- because Hermes appends a fixed
+# tool-restriction sentence to every review prompt before sending it (background_review.py:1540-1545),
+# and the matcher used exact equality. A check's input must be the message the live path DELIVERS.
 FIXTURE_CONTENT="$(cat "$FIXTURE")"
 case "$FIXTURE_CONTENT" in
   *"===PROMPT==="*) : ;;
   *) fail "fixture: expected the delimiter ===PROMPT=== in $FIXTURE, found none" ;;
 esac
-PROMPT1="${FIXTURE_CONTENT%%===PROMPT===*}"
-PROMPT2="${FIXTURE_CONTENT#*===PROMPT===}"
+case "$FIXTURE_CONTENT" in
+  *"===SUFFIX==="*) : ;;
+  *) fail "fixture: expected the delimiter ===SUFFIX=== (Hermes' appended tool-restriction sentence)" ;;
+esac
+SUFFIX="$(normalize_raw "${FIXTURE_CONTENT##*===SUFFIX===}")"
+BODY="${FIXTURE_CONTENT%%===SUFFIX===*}"
+PROMPTS=()
+_rem="$BODY"
+while :; do
+  case "$_rem" in
+    *"===PROMPT==="*) PROMPTS+=("${_rem%%===PROMPT===*}"); _rem="${_rem#*===PROMPT===}" ;;
+    *) PROMPTS+=("$_rem"); break ;;
+  esac
+done
+PROMPT_COUNT=0
+for p in "${PROMPTS[@]}"; do [ -n "$(printf '%s' "$p" | tr -d '[:space:]')" ] && PROMPT_COUNT=$((PROMPT_COUNT+1)); done
+[ "$PROMPT_COUNT" -ge 3 ] || fail "fixture: expected the three review prompts (skill, memory, combined), found $PROMPT_COUNT"
 
-echo "=== case real-prompt (R1): captured fixture halves -> NO injection, skipped=housekeeping ==="
-for label_prompt in "skill-review:$PROMPT1" "memory-review:$PROMPT2"; do
-  label="${label_prompt%%:*}"
-  prompt="${label_prompt#*:}"
+echo "=== case real-prompt (R1): the message Hermes DELIVERS (prompt + its appended suffix) -> NO injection ==="
+n=0
+for prompt in "${PROMPTS[@]}"; do
+  [ -z "$(printf '%s' "$prompt" | tr -d '[:space:]')" ] && continue
+  n=$((n+1))
+  # the form Hermes actually sends: the prompt, a blank line, then the tool-restriction sentence
+  delivered="$(printf '%s\n\n%s' "$(printf '%s' "$prompt" | sed -e 's/[[:space:]]*$//')" "$SUFFIX")"
   reset_stub
   rm -f "$FAKE_HOME/.hermes/state/amem-access.log"
-  OUT="$(run_hook "$prompt")"
+  OUT="$(run_hook "$delivered")"
   if [ -n "$OUT" ]; then
-    fail "real-prompt ($label): expected empty stdout, got: $OUT"
+    fail "real-prompt #$n: expected empty stdout for the delivered message, got: $OUT"
   fi
   SC="$(count_of search_count)"
   if [ "$SC" -ne 0 ]; then
-    fail "real-prompt ($label): search stub was hit ($SC times), expected zero"
+    fail "real-prompt #$n: search stub hit ($SC times), expected zero"
   fi
   LOGLINE="$(last_access_line)"
   case "$LOGLINE" in
     *"skipped=housekeeping"*) : ;;
-    *) fail "real-prompt ($label): access log line missing skipped=housekeeping: $LOGLINE" ;;
+    *) fail "real-prompt #$n: access log line missing skipped=housekeeping: $LOGLINE" ;;
   esac
+done
+
+echo "=== case real-prompt-bare (R1): the same prompts with NO suffix (a future Hermes build) -> NO injection ==="
+n=0
+for prompt in "${PROMPTS[@]}"; do
+  [ -z "$(printf '%s' "$prompt" | tr -d '[:space:]')" ] && continue
+  n=$((n+1))
+  reset_stub
+  rm -f "$FAKE_HOME/.hermes/state/amem-access.log"
+  OUT="$(run_hook "$prompt")"
+  [ -n "$OUT" ] && fail "real-prompt-bare #$n: expected empty stdout, got: $OUT"
+  SC="$(count_of search_count)"
+  [ "$SC" -ne 0 ] && fail "real-prompt-bare #$n: search stub hit ($SC times), expected zero"
 done
 
 echo

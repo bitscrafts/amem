@@ -179,9 +179,22 @@ normalize_text() {
 }
 
 HOUSEKEEPING_FIXTURES=()
+HOUSEKEEPING_SUFFIX=""
 if [ -r "$HOUSEKEEPING_FIXTURE" ]; then
   FIXTURE_CONTENT="$(cat "$HOUSEKEEPING_FIXTURE" 2>/dev/null)"
   if [ -n "$FIXTURE_CONTENT" ]; then
+    # HERMES' APPENDED SUFFIX (measured 2026-09-28, spec-22 re-review): Hermes appends a fixed
+    # tool-restriction sentence to EVERY review prompt before sending it
+    # (background_review.py:1540-1545). Matching the bare constant by equality therefore never fires
+    # on the real message -- and a check that feeds the constant passes anyway. The suffix lives in
+    # its own block here so it can be asserted, and the matcher accepts prompt or prompt+suffix.
+    case "$FIXTURE_CONTENT" in
+      *"===SUFFIX==="*)
+        HOUSEKEEPING_SUFFIX="$(normalize_text "${FIXTURE_CONTENT##*===SUFFIX===}")"
+        FIXTURE_CONTENT="${FIXTURE_CONTENT%%===SUFFIX===*}"
+        ;;
+      *) HOUSEKEEPING_SUFFIX="" ;;
+    esac
     _remaining="$FIXTURE_CONTENT"
     while :; do
       case "$_remaining" in
@@ -208,9 +221,17 @@ is_housekeeping() {
   for p in "${HOUSEKEEPING_EXACT[@]}"; do
     [ "$norm" = "$p" ] && return 0
   done
-  local fp
+  local fp fpn wanted
   for fp in "${HOUSEKEEPING_FIXTURES[@]}"; do
-    [ -n "$fp" ] && [ "$norm" = "$(normalize_text "$fp")" ] && return 0
+    [ -z "$fp" ] && continue
+    fpn="$(normalize_text "$fp")"
+    [ -z "$fpn" ] && continue
+    [ "$norm" = "$fpn" ] && return 0
+    # the form Hermes actually sends: the prompt, then its tool-restriction suffix
+    if [ -n "$HOUSEKEEPING_SUFFIX" ]; then
+      wanted="$fpn"$'\n\n'"$HOUSEKEEPING_SUFFIX"
+      [ "$norm" = "$wanted" ] && return 0
+    fi
   done
   return 1
 }
