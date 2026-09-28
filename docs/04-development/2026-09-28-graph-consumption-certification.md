@@ -90,3 +90,23 @@ produced (overlap, delta 0-5).
   duplicates the items. Recorded as INCONCLUSIVE, never as a pass.
 - **The graph lane in retrieval (spec-24): landed and verified** — it selects items, does no harm, and
   gained 7. That is the *consumable* form, and pointing the hook at it is the next concrete step.
+
+## 7. A trap worth recording: "a key appears in the ON arm" is NOT consumption
+
+Two hand-readings of the two-arm output nearly flipped this verdict to CONSUMED, and both were wrong —
+each for a different reason. Both are now encoded in `specs/checks/25-analyse-certification.sh`.
+
+- **Trap A — citing ≠ having.** The ON arm cited `synthesis/workspace/d1/concept_graph` and the OFF arm did
+  not. That *looks* like the graph supplied it. It did not: that key is the **first of the three items both
+  arms received**. The test's own rule already covered this ("if BOTH arms cite them -> INCONCLUSIVE") but
+  citing one arm's *silence* as evidence is the error — a model may cite or omit an item it was given.
+  **Non-determinism is not consumption.** A verdict requires the key to be *unavailable* to the OFF arm.
+
+- **Trap B — substring ≠ source.** The needle appeared in the graph block's JSON too, which looked like
+  "present in both, therefore not graph-only". Matching a string anywhere in a payload is not the same as
+  it being *obtainable* there in a usable form.
+
+The correct test, automated in the analysis script, is a three-step conjunction that neither hand-reading
+performed: (1) build the graph-only key set = entity keys **minus** the shared items; (2) intersect it with
+what each arm actually cited; (3) only a non-empty (1) ∩ (2) for ON and empty for OFF is CONSUMED.
+For this question the graph-only set is **empty**, which is the defect — not the test.
