@@ -84,7 +84,7 @@ sections, an acceptance test **plus its control**, exit criteria that must fail 
 | spec | purpose | state | evidence |
 |------|---------|-------|----------|
 | `14-cron-consolidation-failures-must-be-visible.md` | log every ≥500 in the single error funnel; preserve the failed response body instead of deleting it | **DONE** — verified 8/8, committed `5764334`, **installed on lnx** | see §5 |
-| `15-injected-block-carries-memories-not-headlines.md` | 600-char items, graph capped at 25% of the budget, no injection on housekeeping turns (with the near-miss control) | verifying | hook live; ledger shows `item_chars=1998 graph_chars=600` |
+| `15-injected-block-carries-memories-not-headlines.md` | 600-char items, graph capped at 25% of the budget, no injection on housekeeping turns (with the near-miss control) | **DONE** — verified 8/8, committed `f7b977c` | §4.5 |
 | `16-repo-must-reproduce-production.md` | the deploy must build the features production runs; the unit must carry the flag; the stale claims fixed | **DONE** — verified 7/7, committed `18598c0` | §5 |
 | `17-rejudge-g5-in-both-orders-before-deciding-the-graph-lane.md` | re-judge the 40 G5 materials in **both** orders to measure the judge's slot bias before any product decision | scaffold — it is a measurement, not code | — |
 | `18-recall-pool-topic-scope-and-bookkeeping-hygiene.md` | the 41% visibility problem and the bookkeeping crowding the top-3 | scaffold — needs the topic-scope decision | — |
@@ -137,6 +137,35 @@ commit, so a partially successful night reports 500 and loses its report; and th
 `discard_part()` hides the `rm -f "$part"` literal the criterion greps for. Full verdict:
 `/projects/_tmp/amem-research/opus-review-result-20260928T031449Z.md` (and the run metadata
 `.../opus-review-20260928T031449Z.json`).
+
+
+### 4.5 spec-15 — the injected block carries memories, not headlines (`f7b977c`)
+
+The hook told the model **140 characters per item** while the graph block took ~70% of the budget: retrieval
+found the right items and the injection threw the content away.
+
+- items render up to **600 characters**, word-boundary truncated (never a mid-word headline cut);
+- the **graph block is capped at 600**, so it can no longer crowd out the items it exists to point at;
+- **housekeeping turns** (Hermes' own background review, liveness probes) are skipped by **whole-message
+  equality, never substring** — the control is the near-miss *"review the conversation above and tell me what I
+  missed"*, a real request that must still be injected. The spec named the dangerous failure mode explicitly: not
+  under-injection, but a loose matcher that swallows real turns;
+- the access ledger gained `item_chars=`/`graph_chars=`, so the split is **visible per call** instead of
+  inferred. Live line: `items=3 graph=6e/7r item_chars=1998 graph_chars=600 chars=2972 186ms`.
+
+**Verified 8/8**, including one real session at a **900 s** budget — measured, not guessed: the hook costs
+77–186 ms, but a fresh session on the degraded chain runs past 420 s (register C119/C123), so the original 300 s
+budget failed a correct change and looked like a code fault.
+
+**A reproducibility gap closed with it**: the hook is production behaviour — it decides what the model is told on
+every turn — and until now it had **no diff anywhere**, living only in `~/.hermes/hooks/`. It is now tracked at
+`deploy/hermes/agent-memory-pre.sh`, byte-identical to the live file (sha `1a730c83f13260f8`), with
+`deploy/hermes/README.md` documenting the copy → `cmp` → checksum → **refresh the allowlist** → verify-from-ledger
+procedure.
+
+**Check script**: `specs/checks/15-hook-injection-shape.sh` — 7 cases (item length + its control, graph cap,
+housekeeping with 6 allowlisted vs 6 real prompts, the near-miss control, the log split, and a fail-open 500)
+driven against a **stub** server with `HOME` redirected to a scratch tree, so no real state is touched.
 
 ### 4.4 The 05:10 UTC capture (scheduled)
 

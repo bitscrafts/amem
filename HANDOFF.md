@@ -15,8 +15,10 @@
 > **installed on lnx** before the 05:00 UTC run, after a drift check proving the host copy equalled the
 > repo blob. spec-16 (`18598c0`) — the deploy names its features explicitly, so a routine deploy can no
 > longer silently remove the entity-graph lane, and two stale "lane is OFF" claims in HANDOFF/INDEX
-> were corrected with dated updates. spec-15 (the injected block) is verifying; spec-19 (F1's alerting
-> half) is gated and queued; specs 17 and 18 are scaffolds awaiting a decision.
+> were corrected with dated updates. spec-15 (the injected block) **landed** (`f7b977c`): 600-character items, a
+> graph cap so it stops crowding out the items, housekeeping skips by whole-message equality (with the near-miss
+> control), and the hook is now **tracked in `deploy/hermes/`** instead of existing only in `~/.hermes/hooks/`.
+> spec-19 (F1's alerting half) is dispatched; specs 17 and 18 are scaffolds awaiting a decision.
 >
 > **Re-reviewed:** the same reviewer session resumed for spec-14 → verdict **F1 partially closed**:
 > the body preservation is confirmed deployed and sufficient, but **nothing alerts** when the job
