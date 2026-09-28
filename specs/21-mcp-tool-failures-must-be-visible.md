@@ -5,7 +5,7 @@
   JSON-RPC result carrying `{"error": …}`, and logs nothing. An agent (which is how consolidation is normally
   triggered) cannot tell a failure from a result, and no operator can either — the second silent-failure channel
   after the one spec-14 closed for HTTP.
-- **Status**: SPECIFIED — not yet dispatched · *(lifecycle: SPECIFIED → IN PROGRESS → IMPLEMENTED — awaiting review → RE-REVIEWED → DONE)*
+- **Status**: DONE — committed 20260928T051714Z · *(lifecycle: SPECIFIED → IN PROGRESS → IMPLEMENTED — awaiting review → RE-REVIEWED → DONE)*
 - **Source**: the verification review's defect 2 (`/projects/_tmp/amem-research/opus-review-result-20260928T043210Z.md`), register row C126.
 - **Depends-on**: none (independent of specs 14–20).
 
@@ -81,7 +81,7 @@ per-handler logs are what the spec requires.
 
 ## Exit Criteria
 
-- [ ] `cd /projects/amem && cargo test -p agent-memory-mcp tool_error_visibility 2>&1 | grep -qE '^test result: ok\. [1-9]'` — the four cases RUN and pass (the bare `cargo test <filter>` form exits 0 even when the filter matches NOTHING, which is how this criterion first 'passed' before the work existed)
+- [ ] `cd /projects/amem && cargo test -p agent-memory-mcp --test tool_error_visibility 2>&1 | grep -qE '^test result: ok\. [1-9]'` — the four cases in that test FILE run and pass. Two traps avoided here: a bare `cargo test <name-filter>` exits 0 even when it matches NOTHING (how the first form 'passed' pre-implementation), and a name filter only resolves if the tests are named after the file — `--test <file>` is the reliable form
 - [ ] `cd /projects/amem && grep -c 'MCP tool error' crates/mcp/src/tools.rs` — prints at least `6` (R1: one per handler)
 - [ ] `cd /projects/amem && grep -c 'tracing::error' crates/mcp/src/tools.rs` — prints at least `6` (R1)
 - [ ] `cd /projects/amem && cargo test -p agent-memory-mcp` [guard] — the existing MCP suite passes unmodified (N1)

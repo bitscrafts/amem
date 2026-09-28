@@ -469,7 +469,10 @@ impl AgentMemoryTools {
             .await
         {
             Ok(()) => serde_json::json!({"stored": true, "key": input.key}).to_string(),
-            Err(e) => serde_json::json!({"error": e.to_string()}).to_string(),
+            Err(e) => {
+                tracing::error!(tool = "store_insight", error = %e, "amem MCP tool error");
+                serde_json::json!({"error": e.to_string()}).to_string()
+            }
         }
     }
 
@@ -539,7 +542,10 @@ impl AgentMemoryTools {
                 serde_json::to_string(&arr)
                     .unwrap_or_else(|e| serde_json::json!({"error": e.to_string()}).to_string())
             }
-            Err(e) => serde_json::json!({"error": e.to_string()}).to_string(),
+            Err(e) => {
+                tracing::error!(tool = "search_memory", error = %e, "amem MCP tool error");
+                serde_json::json!({"error": e.to_string()}).to_string()
+            }
         }
     }
 
@@ -586,7 +592,10 @@ impl AgentMemoryTools {
                 serde_json::to_string(&arr)
                     .unwrap_or_else(|e| serde_json::json!({"error": e.to_string()}).to_string())
             }
-            Err(e) => serde_json::json!({"error": e.to_string()}).to_string(),
+            Err(e) => {
+                tracing::error!(tool = "retrieve_by_tag", error = %e, "amem MCP tool error");
+                serde_json::json!({"error": e.to_string()}).to_string()
+            }
         }
     }
 
@@ -626,7 +635,10 @@ impl AgentMemoryTools {
         match self.memory.catalog(&input.topic).await {
             Ok(entries) => serde_json::to_string(&entries)
                 .unwrap_or_else(|e| serde_json::json!({"error": e.to_string()}).to_string()),
-            Err(e) => serde_json::json!({"error": e.to_string()}).to_string(),
+            Err(e) => {
+                tracing::error!(tool = "catalog_memory", error = %e, "amem MCP tool error");
+                serde_json::json!({"error": e.to_string()}).to_string()
+            }
         }
     }
 
@@ -711,7 +723,10 @@ impl AgentMemoryTools {
                 "outcome": outcome.as_str()
             })
             .to_string(),
-            Err(e) => serde_json::json!({"error": e.to_string()}).to_string(),
+            Err(e) => {
+                tracing::error!(tool = "upsert_insight", error = %e, "amem MCP tool error");
+                serde_json::json!({"error": e.to_string()}).to_string()
+            }
         }
     }
 
@@ -757,7 +772,10 @@ impl AgentMemoryTools {
         match self.memory.consolidate(opts).await {
             Ok(report) => serde_json::to_string(&report)
                 .unwrap_or_else(|e| serde_json::json!({"error": e.to_string()}).to_string()),
-            Err(e) => serde_json::json!({"error": e.to_string()}).to_string(),
+            Err(e) => {
+                tracing::error!(tool = "consolidate_memory", error = %e, "amem MCP tool error");
+                serde_json::json!({"error": e.to_string()}).to_string()
+            }
         }
     }
 
