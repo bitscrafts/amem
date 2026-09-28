@@ -1,0 +1,92 @@
+# Graph insights — CONSUMPTION certification (2026-09-28)
+
+**Question asked:** are graph insights *consumed* by Hermes (or pi / Claude), or only injected?
+
+**Answer: INJECTION is certified. CONSUMPTION is NOT certifiable today — and the measurement says exactly
+why. The graph block is truncated at its 600-character cap and, in 46% of firings, carries ZERO relations,
+so what reaches the model is largely entity NAMES that the three injected items already contain.**
+
+A lane that repeats what is already in the prompt cannot change an answer. That is the mechanism behind the
+G5 score of +0.44 that never crossed the +0.50 bar — and it is a defect with a fix, not a verdict on graphs.
+
+## 1. What each consumer can even reach (measured in the tree, 2026-09-28)
+
+| consumer | graph path | can it request graph data? |
+|---|---|---|
+| **Hermes** | pre-LLM-call hook (`~/.hermes/hooks/agent-memory-pre.sh`) injects a graph block | Yes, passively — injection only |
+| **pi** | the `agent-memory` *skill* (HTTP), no MCP; the skill has ZERO graph mentions | **No** — pi cannot ask for the graph |
+| **Claude Code** | no amem registration, no MCP, no hook | **No path at all** |
+
+The MCP surface (`crates/mcp/src/tools.rs`) exposes store / search / tag / catalog / upsert / consolidate /
+health — **no graph tool**. So pi and Claude cannot consume graph insights even in principle today.
+
+## 2. The two-arm consumption test (apparatus verified, result honest)
+
+`specs/checks/25-certify-graph-consumption.sh` runs a real agent session twice, differing only in
+`AGENT_MEMORY_GRAPH_IN_CONTEXT` (1 = block injected, 0 = no block), on a question whose answer needs a
+*relationship* rather than a lookup. The OFF arm is the **control**: if both arms answer correctly, the
+graph was not what supplied the answer.
+
+- **Apparatus control** (`25-control-arms-differ.sh`): PASS — ON = 2659 B *with* the graph block, OFF = 1733 B
+  without; a real 926-byte delta. The arms genuinely differ, so the test is not vacuous.
+- **Result:** both arms cited the SAME item key
+  (`amem/findings/concept-graph-remeasured-then-disabled-2026-09-25`).
+- **Verdict by the rule frozen before reading the numbers: INCONCLUSIVE — not a pass.** The graph was
+  injected, but it was not what supplied the answer. The test was correctly built and the honest reading of
+  its result is "cannot discriminate", not "consumption proven".
+
+## 3. Why it cannot discriminate — the measured cause (80 real hook firings)
+
+From `~/.hermes/state/amem-access.log`, every firing records `graph=<entities>e/<relations>r`:
+
+| measurement | value |
+|---|---|
+| firings carrying a graph block | **71/80 (89%)** — injection is reliable |
+| firings with entities but **ZERO relations** | **37/80 (46%)** — the relational payload is absent |
+| firings where the block hits the **600-char cap** | **71/80 (89%)** — relations are cut off |
+| mean entities when present | 6.0 |
+| mean relations when present | 1.8 |
+| mean total injected | 2686 chars (graph share ≤ 600) |
+
+**The arithmetic of the defect:** 6 entities × ~100 chars of name+description ≈ the 600-char cap. The block
+is therefore filled by entity *names and descriptions* — and those names are the same items already sitting
+in the top-3 injected items. The relations (the part that carries information the items do not) are what gets
+truncated away. The lane is squeezed into precisely the redundancy it was meant to remove.
+
+A second, independent check agrees: over 6 representative queries, `graph-context` returned **0 entities for
+4 of them**, and where it did return entities they were mostly **the same keys** the top-3 search had already
+produced (overlap, delta 0-5).
+
+## 4. Defects this identifies (each with a fix)
+
+1. **The 600-char cap is spent on the wrong thing.** Entities are listed first; relations are starved. Fix:
+   lead with the *relations* (they carry the novel bit), and only name the entities the relations reference.
+   The cap should bound relations, not entity prose.
+2. **46% of firings carry no relations at all** — for those queries the lane contributes nothing but names.
+   Fix: when a query yields relations for none of the matched entities, inject nothing rather than a block of
+   entity names that duplicate the items. (An empty lane is honest; a redundant lane costs tokens and adds
+   noise to the very prompt it is meant to improve.)
+3. **pi and Claude have no graph path.** The graph cannot be consumed by the implementer agents at all. Fix:
+   expose the graph lane (spec-24's route now exists) as an MCP tool, and add graph awareness to pi's
+   `agent-memory` skill.
+4. **The graph-context route is not the retrieval lane.** spec-24 added `GET /graph-lane`, which *selects
+   items* — the consumable form. The hook still injects the old `graph-context` describe-only block. Fix:
+   point the hook at the retrieval lane, so what is injected is *items the graph found*, not entity names.
+
+## 5. Re-certification procedure (after the fixes)
+
+1. `bash specs/checks/25-control-arms-differ.sh` — arms must differ (apparatus).
+2. `bash specs/checks/25-certify-graph-consumption.sh "" hermes` — the ON arm must cite a graph-sourced key
+   the OFF arm does not, on a query where the graph-only delta is non-zero.
+3. Assert `graph=<n>e/<m>r` in the access log has **m > 0** for the test query, and that the block is not
+   truncated before its relations.
+4. Only then is **CONSUMPTION CERTIFIED**. Until then the honest statement is: *injected, not consumed, and
+   the cause is measured.*
+
+## 6. Honest summary
+
+- **Injection: CERTIFIED.** 89% of real firings carry a graph block; the ledger and access log record it.
+- **Consumption: NOT CERTIFIED.** Tested properly, the test could not discriminate — because the block
+  duplicates the items. Recorded as INCONCLUSIVE, never as a pass.
+- **The graph lane in retrieval (spec-24): landed and verified** — it selects items, does no harm, and
+  gained 7. That is the *consumable* form, and pointing the hook at it is the next concrete step.
