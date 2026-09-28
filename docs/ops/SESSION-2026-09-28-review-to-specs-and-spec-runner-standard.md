@@ -250,6 +250,11 @@ The review's remaining findings are queued as their own work, not folded away:
 the run's own start-up), so it necessarily used spec-14's INFO-after-ERROR ordering. The capture job was moved to
 **05:45** and now polls until the run finishes — a capture firing mid-run reports a false "no body".
 
+
+### 4.10 The 05:00 run: it succeeded, so the fix was not exercised
+
+The first consolidation under the corrected cron finished at **2026-09-28T05:03:31Z** with a full counter line and **no ERROR**: `rescored=398 … archived=45 merged=38 call_failures=0 llm_calls=111 synth_written=4 archive_overwrites=0`. Zero preserved bodies, zero server-side API-error lines. So the two-night 500 streak **did not extend to a third night**, the protective fix has never been exercised by a real failure (it is proven only by its check and the reviewer's 11-night loop), and `archive_overwrites=0` is the first counter-measurement showing the C77 knowledge-loss path did not fire and that synthesis had a clean night. Register C128.
+
 ### 4.4 The 05:10 UTC capture (scheduled)
 
 Cron job `23bcb41846db` (one-shot, **script-only — no LLM**, so the degraded chain cannot touch it) runs
