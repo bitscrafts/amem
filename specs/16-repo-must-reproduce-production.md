@@ -106,9 +106,9 @@ fail; revert the unit's env line and watch case `unit-env` fail.
 - [ ] `cd /projects/amem && grep -n -- '--features' deploy/deploy-amem.sh` — shows `--features "$FEATURES"` on the build line
 - [ ] `cd /projects/amem && grep -c 'AGENT_MEMORY_ENTITY_GRAPH=true' deploy/systemd/amem.service` — prints `1`
 - [ ] `cd /projects/amem && grep -c 'entity-graph lane is OFF\\|ENTITY_GRAPH=false\\|the lane is disabled' HANDOFF.md docs/INDEX.md` — prints `0`
-- [ ] `cd /projects/amem && cargo xtask lint && cargo xtask fmt` — both `verdict OK`
-- [ ] `cd /projects/amem && cargo build --release --bin amem --features entity-graph,llm` — builds
-- [ ] `! git -C /projects/amem diff --name-only | grep -qE '^crates/'` — no Rust source touched (N1)
+- [ ] `cd /projects/amem && cargo xtask lint && cargo xtask fmt` — both `verdict OK` [guard]
+- [ ] `cd /projects/amem && cargo build --release --bin amem --features entity-graph,llm` — builds [guard]
+- [ ] `! git -C /projects/amem diff --name-only | grep -qE '^crates/'` — no Rust source touched (N1) [guard]
 
 **Criterion rules:** the first backticked span is the command. Every criterion **fails on the pre-implementation
 tree** (orchestrator verified: the `--features` grep prints nothing, the unit grep prints 0, the guard script
