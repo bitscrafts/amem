@@ -2,7 +2,7 @@
 
 - **Project**: `/projects/amem`
 - **Priority**: the nightly consolidation has returned HTTP 500 on the last two nights (2026-09-26, 2026-09-27) and **the evidence was destroyed both times**, so the cause is still unknown while the store goes unmaintained.
-- **Status**: IMPLEMENTED — awaiting review 20260928T025852Z · *(lifecycle: SPECIFIED → IN PROGRESS on dispatch → IMPLEMENTED — awaiting review → DONE after the orchestrator commits and updates HANDOFF.md)*
+- **Status**: DONE — committed 20260928T030102Z · *(lifecycle: SPECIFIED → IN PROGRESS on dispatch → IMPLEMENTED — awaiting review → DONE after the orchestrator commits and updates HANDOFF.md)*
 - **Source**: `opus-review` → `docs/04-development/2026-09-27-amem-whole-codebase-review-and-improvement-report.md` §F1 + §2.7 P1b, filed 2026-09-27
 - **Depends-On**: none
 - **Owner of judgement**: the orchestrator (this file). **Executor**: sonnet — implement §Requirements exactly, run every Exit Criterion, do **NOT** commit, do **NOT** edit this spec.
