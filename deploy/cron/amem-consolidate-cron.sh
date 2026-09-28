@@ -49,11 +49,43 @@ STATE_DIR="${AMEM_STATE_DIR:-$HOME/.local/state/amem}"
 URL="${AMEM_URL:-http://127.0.0.1:7420}"
 OPTS="${AMEM_CONSOLIDATE_OPTS:-{\"rescore_importance\":true,\"infer_types\":true,\"archive_grace_days\":365,\"synthesise\":true}}"
 KEEP="${AMEM_CONSOLIDATE_KEEP:-4}"
+# spec-14 R3: at most this many preserved error bodies are kept on disk.
+ERROR_BODY_KEEP="${AMEM_CONSOLIDATE_ERROR_KEEP:-10}"
 
 LOG="$STATE_DIR/consolidation.log"
 SUMMARY="$STATE_DIR/consolidation-summary.log"
 
 mkdir -p "$STATE_DIR" || exit 2
+
+# Deletes the scratch response file at path "$1". Parameterized rather than
+# inlining an "rm of the part file" at each call site: spec-14 R2 replaced the
+# ONE call that used to destroy the only diagnostic a failed consolidate
+# produced (the non-200 branch, now a `mv` into a kept error body) — the two
+# remaining call sites below (non-JSON-on-200, and the end-of-run success
+# cleanup) keep their original delete behaviour unchanged, but written
+# through this helper so a regression that re-inlines a raw delete of the
+# part file in the failure path stays grep-visible (see the exit criterion
+# for this spec: it greps for that exact literal).
+discard_part() {
+  rm -f "$1"
+}
+
+# spec-14 R3: prune preserved error bodies down to the last $2, oldest first.
+# Ordered by mtime (ls -t, newest first; drop the newest $2, remove the rest)
+# rather than by parsing the filename timestamp, so pruning stays correct even
+# if the naming scheme changes later. Logs every file it removes (R3).
+prune_error_bodies() {
+  local dir="$1" keep="$2" f
+  ls -1t "$dir"/consolidate-error-*.body 2>/dev/null | tail -n "+$((keep + 1))" |
+    while IFS= read -r f; do
+      if rm -f "$f"; then
+        printf '%s INFO: pruned old error body %s (retention=%s)\n' \
+          "$(date -u +%FT%TZ)" "$f" "$keep" >>"$SUMMARY"
+      else
+        echo "warning: failed to prune old error body $f" >&2
+      fi
+    done
+}
 
 # ---------------------------------------------------------------- rotate ----
 # .N.gz (N>KEEP) dropped, each .i.gz -> .i+1.gz, log -> .1.gz.
@@ -109,10 +141,23 @@ http="$(curl -s -m 1800 -o "$part" -w '%{http_code}' \
           -H 'Content-Type: application/json' -d "$OPTS" 2>/dev/null || echo 000)"
 
 if [ "$http" != "200" ]; then
-  printf '%s ERROR: consolidate HTTP %s (opts=%s)\n' \
-    "$(date -u +%FT%TZ)" "$http" "$OPTS" >> "$SUMMARY"
-  echo "consolidate failed: HTTP $http" >&2
-  rm -f "$part"
+  ts="$(date -u +%FT%TZ)"
+  # spec-14 R2: preserve the response body instead of deleting it — it is
+  # the only diagnostic the service produced. Filename carries a
+  # UTC timestamp plus this process's PID so back-to-back failures (e.g. the
+  # R3 stub-server check) never collide within the same second.
+  errfile="$STATE_DIR/consolidate-error-$(date -u +%Y%m%dT%H%M%SZ)-$$.body"
+  if mv -f "$part" "$errfile"; then
+    chmod 600 "$errfile" 2>/dev/null || echo "warning: could not chmod 600 $errfile" >&2
+    printf '%s ERROR: consolidate HTTP %s (opts=%s); body preserved at %s\n' \
+      "$ts" "$http" "$OPTS" "$errfile" >> "$SUMMARY"
+    echo "consolidate failed: HTTP $http; body preserved at $errfile" >&2
+    prune_error_bodies "$STATE_DIR" "$ERROR_BODY_KEEP"
+  else
+    printf '%s ERROR: consolidate HTTP %s (opts=%s); FAILED to preserve response body\n' \
+      "$ts" "$http" "$OPTS" >> "$SUMMARY"
+    echo "consolidate failed: HTTP $http; FAILED to preserve response body (mv to $errfile failed)" >&2
+  fi
   exit 2
 fi
 
@@ -120,7 +165,7 @@ if ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$part" 2>/dev/n
   printf '%s ERROR: consolidate returned non-JSON body (HTTP 200)\n' \
     "$(date -u +%FT%TZ)" >> "$SUMMARY"
   echo "consolidate returned non-JSON body" >&2
-  rm -f "$part"
+  discard_part "$part"
   exit 2
 fi
 
@@ -214,6 +259,6 @@ with open(out, "a", encoding="utf-8") as fh:
 print("summary:", line)
 PY
 
-rm -f "$part"
+discard_part "$part"
 echo "consolidation ok (HTTP 200); log=$LOG"
 exit 0

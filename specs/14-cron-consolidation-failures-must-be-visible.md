@@ -2,7 +2,7 @@
 
 - **Project**: `/projects/amem`
 - **Priority**: the nightly consolidation has returned HTTP 500 on the last two nights (2026-09-26, 2026-09-27) and **the evidence was destroyed both times**, so the cause is still unknown while the store goes unmaintained.
-- **Status**: SPECIFIED — not yet dispatched · *(lifecycle: SPECIFIED → IN PROGRESS on dispatch → IMPLEMENTED — awaiting review → DONE after the orchestrator commits and updates HANDOFF.md)*
+- **Status**: IMPLEMENTED — awaiting review 20260928T025852Z · *(lifecycle: SPECIFIED → IN PROGRESS on dispatch → IMPLEMENTED — awaiting review → DONE after the orchestrator commits and updates HANDOFF.md)*
 - **Source**: `opus-review` → `docs/04-development/2026-09-27-amem-whole-codebase-review-and-improvement-report.md` §F1 + §2.7 P1b, filed 2026-09-27
 - **Depends-On**: none
 - **Owner of judgement**: the orchestrator (this file). **Executor**: sonnet — implement §Requirements exactly, run every Exit Criterion, do **NOT** commit, do **NOT** edit this spec.
@@ -103,14 +103,21 @@ exercises) and watch the logging test fail; revert the `mv` in the cron branch a
 
 ## Exit Criteria
 
-- [ ] `cd /projects/amem && cargo xtask lint` — `verdict OK findings=0`
-- [ ] `cd /projects/amem && cargo xtask fmt` — `verdict OK`
-- [ ] `cd /projects/amem && cargo xtask test` — the suite, with the three new tests present and passing
+- [ ] `cd /projects/amem && cargo xtask lint` — `verdict OK findings=0` [guard]
+- [ ] `cd /projects/amem && cargo xtask fmt` — `verdict OK` [guard]
+- [ ] `cd /projects/amem && cargo xtask test` — the suite, with the three new tests present and passing [guard]
 - [ ] `cd /projects/amem && bash specs/checks/14-cron-keeps-error-body.sh` — all three cases pass (500 keeps the body; 200 does not; prune to 10)
-- [ ] `cd /projects/amem && grep -c 'rm -f "$part"' deploy/cron/amem-consolidate-cron.sh` — prints `0` (the body is no longer deleted)
-- [ ] `cd /projects/amem && grep -nE 'tracing::error!|error!\\(' crates/server/src/error.rs` — at least one hit inside `into_response`
-- [ ] `cd /projects/amem && cargo build --release --features entity-graph,llm --bin amem` — builds (N1: the feature set production uses still compiles)
-- [ ] `! git -C /projects/amem diff --name-only | grep -qE '^crates/core/'` — core untouched (N1)
+- [ ] `cd /projects/amem && ! grep -q 'rm -f "$part"' deploy/cron/amem-consolidate-cron.sh` — no raw delete of the response file in the failure path (the body is preserved, not destroyed)
+- [ ] `cd /projects/amem && grep -cF 'tracing::error!' crates/server/src/error.rs` — prints `1`: the ≥500 log lives in the single funnel `ApiError::into_response`
+- [ ] `cd /projects/amem && cargo build --release --features entity-graph,llm --bin amem` — builds (N1: the feature set production uses still compiles) [guard]
+- [ ] `! git -C /projects/amem diff --name-only | grep -qE '^crates/core/'` — core untouched (N1) [guard]
+
+**Criterion repair (orchestrator, 2026-09-28).** The first `verify` run failed on criteria 5 and 6 — and both were
+**defects in this spec, not in the implementation**. (5) was a bare `grep -c`, which exits 1 when the count is 0,
+i.e. it failed exactly when the fix worked; (6) used `error!\(`, an invalid ERE that makes grep abort with
+`Unmatched ( or \(`. Both are now negative/`-F` forms. Worth recording: the standard `check` gate (acceptance
+criteria must fail pre-implementation) WOULD have flagged (5) as a SUSPECT — this spec predated that gate, which is
+precisely the cost of dispatching before the standard runner existed.
 
 **Criterion rules:** the **first backticked span is the command**; every criterion above was run against the
 pre-implementation tree by the orchestrator and **fails there** (the logging test does not exist, the grep for
