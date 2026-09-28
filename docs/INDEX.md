@@ -66,3 +66,5 @@ write/read/consolidation flows, redb schema), [`../HANDOFF.md`](../HANDOFF.md)
   tried?".
 - **New ops doc** → `ops/`; **new analysis** → `04-development/`; then add a row
   to the tables above.
+
+| [`docs/04-development/2026-09-27-amem-whole-codebase-review-and-improvement-report.md`](docs/04-development/2026-09-27-amem-whole-codebase-review-and-improvement-report.md) | Review report (2026-09-27-amem-whole-codebase-review-and-improvement-report) |
