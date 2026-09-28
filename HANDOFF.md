@@ -18,7 +18,11 @@
 > were corrected with dated updates. spec-15 (the injected block) **landed** (`f7b977c`): 600-character items, a
 > graph cap so it stops crowding out the items, housekeeping skips by whole-message equality (with the near-miss
 > control), and the hook is now **tracked in `deploy/hermes/`** instead of existing only in `~/.hermes/hooks/`.
-> spec-19 (F1's alerting half) is dispatched; specs 17 and 18 are scaffolds awaiting a decision.
+> **spec-19 landed** (`19bc865`) — F1 is now **CLOSED**: the daily status reports `FAILED — 23h ago; HTTP 500`
+> instead of `ok` for a night that failed, proven in a real run, and installed into the Hermes cron script dir.
+> **The binary was deployed** from clean HEAD: production serves **`0.1.0+19bc865`**, so the spec-14 server-side
+> ≥500 log is live for the first time (the deployed artifact contains it — verified with `strings`). specs 17
+> and 18 remain scaffolds awaiting a decision.
 >
 > **Re-reviewed:** the same reviewer session resumed for spec-14 → verdict **F1 partially closed**:
 > the body preservation is confirmed deployed and sufficient, but **nothing alerts** when the job

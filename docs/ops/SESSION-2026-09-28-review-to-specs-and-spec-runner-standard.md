@@ -88,7 +88,7 @@ sections, an acceptance test **plus its control**, exit criteria that must fail 
 | `16-repo-must-reproduce-production.md` | the deploy must build the features production runs; the unit must carry the flag; the stale claims fixed | **DONE** — verified 7/7, committed `18598c0` | §5 |
 | `17-rejudge-g5-in-both-orders-before-deciding-the-graph-lane.md` | re-judge the 40 G5 materials in **both** orders to measure the judge's slot bias before any product decision | scaffold — it is a measurement, not code | — |
 | `18-recall-pool-topic-scope-and-bookkeeping-hygiene.md` | the 41% visibility problem and the bookkeeping crowding the top-3 | scaffold — needs the topic-scope decision | — |
-| `19-status-must-not-call-a-failed-night-ok.md` | F1's alerting half: report FAILED with the code when the last summary line is an error; name the newest preserved body; make `STATE`/`DATA` env-overridable so the check is hermetic | gated PASSED (lints 0), queued | — |
+| `19-status-must-not-call-a-failed-night-ok.md` | F1's alerting half: report FAILED with the code when the last summary line is an error; name the newest preserved body; make `STATE`/`DATA` env-overridable so the check is hermetic | **DONE** — verified 6/6, committed `19bc865`, installed, proven in a real run | §4.6 |
 
 Check scripts: `specs/checks/14-cron-keeps-error-body.sh` (stub server: 500 keeps the body, 200 does not, prune
 keeps 10), `specs/checks/15-hook-injection-shape.sh` + `15-payload.json` (orchestrator-owned fixture),
@@ -166,6 +166,52 @@ procedure.
 **Check script**: `specs/checks/15-hook-injection-shape.sh` — 7 cases (item length + its control, graph cap,
 housekeeping with 6 allowlisted vs 6 real prompts, the near-miss control, the log split, and a fail-open 500)
 driven against a **stub** server with `HOME` redirected to a scratch tree, so no real state is touched.
+
+
+### 4.6 spec-19 — the status no longer calls a failed night "ok" (`19bc865`), and the deploy that carries it all
+
+The daily status judged the last run by the summary file's **mtime alone**, so an ERROR night printed
+`consolidation ok — 3h ago` — the opposite of what a status line is for.
+
+- The consolidation line now inspects the **last line**: on `^<ts> ERROR:` it reports
+  `FAILED — <age> ago; HTTP <code>; body preserved at <newest .body>`; otherwise the original
+  `OK`/`MISSED` + counters path runs **byte-identically** (N3 — it must not become an alarm that always fires).
+- `STATE`/`DATA` accept `AMEM_STATE_DIR`/`AMEM_DATA_DIR`, so the check is hermetic instead of faking `$HOME`.
+- The check stubs `ssh` on `PATH` so the script's real remote-side body runs locally: failed / ok (control) /
+  newer body / override with a non-existent `HOME` / regress.
+- **Proven in a real run, not just a check**: the live script prints
+  `amem/cron: consolidation FAILED — 23h ago; HTTP 500` where the old logic printed `ok`.
+
+Installed at `/root/.hermes/scripts/amem-daily-status.sh` (sha `7590df003c92c968`, backup
+`.bak-20260928T042542Z`) after a drift check proved the live copy equalled the repo blob at HEAD~1. **Where it
+runs, learned here**: it is *not* a host file and has *no systemd unit* — it is executed by the **Hermes cron job
+`daily-status-brief`** (`0 5 * * *`) and ssh'es to the host for its data, which is also why it appears in
+`deploy/drift-manifest.json` for the host directory.
+
+### 4.7 The deploy (`0.1.0+19bc865`)
+
+Built from clean HEAD through the repo's own `deploy-amem.sh` (which spec-16 had just fixed to name its features),
+then verified **through the service, not the uploaded file**:
+
+| check | result |
+|---|---|
+| serving | **`0.1.0+19bc865`**, `git_dirty=false`, `live_items 1256` |
+| spec-14's log call in the artifact | `strings ~/.local/bin/amem \| grep -c 'amem API error response'` → **1** |
+| routes | `/v1/health` 200 · `/v1/memory/workspace/search` 200 · `/v1/memory/workspace/graph-context` 200 |
+| consolidation cron | repo sha == host sha (`df899405a56a7da3`) — no drift |
+| hook | firing with the new split: `items=3 graph=6e/3r item_chars=1943 graph_chars=600 chars=2917` |
+
+**Because the build names its features now, this deploy put the spec-14 ≥500 log into production for the first
+time** — tonight's consolidation failure will be logged *and* its body preserved, rather than the body being the
+only record.
+
+### 4.8 The verification review (test mode)
+
+Dispatched to claude+opus, **resumed on the reviewer's own session** so it re-analyses against the findings it
+originally wrote, in a **new mode**: `REVIEW_MODE=test` → `--permission-mode bypassPermissions`, so the reviewer
+**runs** the checks and adversarial cases instead of reading them. Plan mode remains the read-only default, and
+the runner now prints whether the tree stayed clean after the run — read-only compliance is provable, not
+trusted. Brief: `/projects/_tmp/amem-research/verify-review-specs-14-15-16-19.md`.
 
 ### 4.4 The 05:10 UTC capture (scheduled)
 
