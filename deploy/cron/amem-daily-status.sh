@@ -29,8 +29,8 @@ ssh -o ConnectTimeout=25 -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
   || echo "AMEM !! host unreachable ($HOST) — consolidation/backup status UNKNOWN"
 set -uo pipefail
 MODE="${MODE:-compact}"
-STATE=$HOME/.local/state/amem
-DATA=$HOME/.local/share/amem
+STATE="${AMEM_STATE_DIR:-$HOME/.local/state/amem}"
+DATA="${AMEM_DATA_DIR:-$HOME/.local/share/amem}"
 NOW=$(date +%s)
 TZNAME=$(date +%Z)
 
@@ -49,10 +49,22 @@ SUM="$STATE/consolidation-summary.log"
 if [ -s "$SUM" ]; then
   LAST=$(tail -1 "$SUM")
   MT=$(stat -c %Y "$SUM" 2>/dev/null || echo 0)
-  V=$(verdict "$MT")
-  A=$(num "$LAST" archived); M=$(num "$LAST" merged); CF=$(num "$LAST" call_failures)
-  printf 'amem/cron: consolidation %s — %s ago; archived=%s merged=%s call_failures=%s\n' \
-    "$V" "$(age_of "$MT")" "${A:-?}" "${M:-?}" "${CF:-?}"
+  # spec-19 R1: the last line, not mtime, decides failure — a stale-but-OK
+  # night must stay OK/MISSED (N3), and a fresh ERROR night must not read OK.
+  if printf '%s' "$LAST" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z ERROR:'; then
+    CODE=$(printf '%s' "$LAST" | grep -oE 'HTTP [0-9]+' | head -1)
+    # spec-19 R2: name the newest preserved body, so the reader does not hunt.
+    BODY=$(ls -1t "$STATE"/consolidate-error-*.body 2>/dev/null | head -1)
+    MSG="amem/cron: consolidation FAILED — $(age_of "$MT") ago"
+    [ -n "$CODE" ] && MSG="$MSG; $CODE"
+    [ -n "$BODY" ] && MSG="$MSG; body preserved at $BODY"
+    printf '%s\n' "$MSG"
+  else
+    V=$(verdict "$MT")
+    A=$(num "$LAST" archived); M=$(num "$LAST" merged); CF=$(num "$LAST" call_failures)
+    printf 'amem/cron: consolidation %s — %s ago; archived=%s merged=%s call_failures=%s\n' \
+      "$V" "$(age_of "$MT")" "${A:-?}" "${M:-?}" "${CF:-?}"
+  fi
 else
   echo "amem/cron: consolidation !! NO summary log — has never completed"
 fi

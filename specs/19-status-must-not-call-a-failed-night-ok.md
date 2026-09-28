@@ -3,7 +3,7 @@
 - **Project**: `/projects/amem`
 - **Priority**: the re-review's highest-ranked next step after spec-14: the diagnostic is now preserved, but
   nothing *tells anyone*, so a failed night still reads as a good one.
-- **Status**: SPECIFIED — not yet dispatched · *(lifecycle: SPECIFIED → IN PROGRESS → IMPLEMENTED — awaiting
+- **Status**: DONE — committed 20260928T042513Z · *(lifecycle: SPECIFIED → IN PROGRESS → IMPLEMENTED — awaiting
   review → RE-REVIEWED → DONE)*
 - **Source**: `docs/04-development/2026-09-27-amem-whole-codebase-review-and-improvement-report.md` §F1, and the
   re-review verdict of 2026-09-28 (`/projects/_tmp/amem-research/opus-review-20260928T031449Z.json`), which
