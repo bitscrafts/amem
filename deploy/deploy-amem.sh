@@ -15,7 +15,11 @@ SHA=$(git rev-parse --short HEAD)
 echo "=== deploying $SHA ==="
 
 echo "--- 1. build the RIGHT target (--bin amem) ---"
-cargo build --release -p agent-memory-server --bin amem 2>&1 | grep -E "^error" -A4 | head -8 || true
+# Named and explicit, not "whatever the default is" — production runs
+# entity-graph,llm (docs/ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md); a
+# default-features build silently omits both (spec-16 / register C117).
+FEATURES="${FEATURES:-entity-graph,llm}"
+cargo build --release -p agent-memory-server --bin amem --features "$FEATURES" 2>&1 | grep -E "^error" -A4 | head -8 || true
 BIN=target/release/amem
 [ -x "$BIN" ] || { echo "!! $BIN does not exist"; exit 1; }
 LOCAL=$(sha256sum "$BIN" | cut -c1-16)

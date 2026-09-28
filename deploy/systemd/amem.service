@@ -63,6 +63,22 @@ Environment=FASTEMBED_CACHE_DIR=%h/.local/share/amem/data/models
 # figures above are the measured ones.
 Environment=AGENT_MEMORY_CONCEPT_GRAPH=false
 
+# The ENTITY graph (a distinct lane from the concept graph above — typed
+# entities/relations extracted per item, spec-12/13, not lexical
+# co-occurrence). Enabled 2026-09-27 by explicit user directive, with the
+# gate's verdict already known: the judged answer-quality gate (G5) FAILED
+# at +0.44 on a 0-10 scale against the +0.50 bar registered before the run
+# (register C112) — eight wins, two losses, twenty-six ties. Turning it on
+# anyway ships a measured-negative lane into the query path; that is a
+# deliberate, recorded exception to the gate, not silent drift. Full record:
+# docs/ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md §6.
+#
+# Kill switch: set this to `false` (NOT `0` — clap rejects that, see the
+# AGENT_MEMORY_CONCEPT_GRAPH trap above) and restart; the route 404s again
+# and nothing about the stored items changes. Full reversal, including the
+# injected-context hook on the Hermes side: docs/ops/HERMES-GRAPH-CONTEXT-HOOK.md.
+Environment=AGENT_MEMORY_ENTITY_GRAPH=true
+
 # The LLM credential. The key deliberately does NOT live in llm-config.json
 # inside the data dir (register C25) — it sits in a mode-0600 file OUTSIDE the
 # store so no backup or copy of "the data" can duplicate it. Without this line

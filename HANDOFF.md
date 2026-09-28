@@ -3,13 +3,14 @@
 **Intervention CLOSED 2026-09-24.** Status: **PRODUCTION READY** (two recorded non-blockers).
 Repo `/projects/amem`. Production **`0.1.0+deb7dd4`** (2026-09-27), `dirty=false`.
 
-> **2026-09-27 (later) — DEPLOYED, DISABLED: production serves `0.1.0+deb7dd4` (built with the lane
-> compiled in). The lane is OFF** — no `AGENT_MEMORY_ENTITY_GRAPH` in the unit, and the live route
-> returns 404 naming the flag — because the judged gate failed (+0.44 vs +0.50). Verified after the
-> swap: `live_items 1203` (unchanged), `git_dirty=false`, no journal warnings, and the repo's
-> knowledge-preservation gate PASSED (`unreachable_rate=0.161264 <= 0.17`). Rollback:
-> `~/.local/bin/amem.rollback-deb7dd4-20260927T192832Z`. Analysis:
-> `docs/ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md`.
+> **2026-09-27 (later still) — ENABLED IN PRODUCTION: `AGENT_MEMORY_ENTITY_GRAPH=true` is live** on
+> `0.1.0+deb7dd4`. The judged gate FAILED (+0.44 vs the +0.50 bar, register C112) — this deploy
+> shipped the capability disabled, and the flag was flipped on the same day by explicit user
+> directive, verdict already known. The graph is materialised (coverage 1184/1211, 97.8%) and the
+> injected context carries the verdict in its own header. Reversal is one line:
+> `docs/ops/HERMES-GRAPH-CONTEXT-HOOK.md`. Full deploy record + enablement steps:
+> `docs/ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md`. Rollback binary:
+> `~/.local/bin/amem.rollback-deb7dd4-20260927T192832Z`.
 
 > **2026-09-27 — THE GRAPH-RAG QUESTION IS ANSWERED: the judged G5 gate FAILED at +0.44 against a
 > pre-registered +0.50 bar, on a repaired population (CLEAN 36/36 judged, coverage 905/1187 →
@@ -624,11 +625,14 @@ crates/core/src/grade_gate.rs                          the gate arithmetic (test
 
 ---
 
-## 2026-09-27 (later) — DEPLOYED: the lane is in production, DISABLED (`0.1.0+deb7dd4`)
+## 2026-09-27 (later) — DEPLOYED: the lane is in production, initially DISABLED (`0.1.0+deb7dd4`)
 
-**What is running now:** build `0.1.0+deb7dd4`, built `--features entity-graph,llm`, serving on
-`lnx:7420` over the live store. **The lane is OFF**: the unit carries no
-`AGENT_MEMORY_ENTITY_GRAPH` line, the flag defaults false, and the live route answers
+**Superseded the same day — see the update at the end of this section.** What follows describes the
+state at the moment of this deploy, before the flag was flipped on.
+
+**What shipped:** build `0.1.0+deb7dd4`, built `--features entity-graph,llm`, serving on
+`lnx:7420` over the live store. **The lane shipped OFF**: the unit carried no
+`AGENT_MEMORY_ENTITY_GRAPH` line, the flag defaulted false, and the live route answered
 
 ```
 GET /v1/memory/<topic>/graph-context -> 404
@@ -677,3 +681,14 @@ capability, not the behaviour. Full analysis: `docs/ops/DEPLOY-ENTITY-GRAPH-LANE
 `ITEMS`) → `status` (expect ≈98% of items covered) → verify the route. The prerequisite is not a
 step: the existing gate already failed, so any change proposed on top of this lane needs its own
 pre-registered measurement.
+
+### Update, 2026-09-27 (later still) — the lane above was ENABLED the same day
+
+Per explicit user directive, with the verdict already known (G5 FAILED at +0.44 against the +0.50
+bar), `AGENT_MEMORY_ENTITY_GRAPH=true` was set in the live unit and the graph was materialised in a
+maintenance window (service stopped, loaded, restarted — the store is single-writer). Coverage
+`1184/1211` (97.8%). The route now serves real typed-entity context on every query, and the
+injected context in every model call carries this verdict in its own header. **This is the current
+production state** — the "shipped disabled" narrative above describes the deploy moment, not now.
+Reversal is one line: `docs/ops/HERMES-GRAPH-CONTEXT-HOOK.md`. Recorded in full:
+`docs/ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md` §6.

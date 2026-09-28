@@ -10,7 +10,7 @@ link, don't duplicate.
 | **install or operate** the service | [`ops/USING-AMEM.md`](ops/USING-AMEM.md) |
 | **call it from a new container** | [`ops/USING-AMEM-FROM-A-NEW-CONTAINER.md`](ops/USING-AMEM-FROM-A-NEW-CONTAINER.md) |
 | know **what is running now** | [`ops/SINGLE-PROCESS-TOPOLOGY.md`](ops/SINGLE-PROCESS-TOPOLOGY.md) |
-| know **what the entity-graph lane deploy changed** (and that it is OFF) | [`ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md`](ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md) |
+| know **what the entity-graph lane deploy changed** (shipped disabled, then ENABLED in production the same day — §6) | [`ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md`](ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md) |
 | know **what the LLM costs / what is metered** | [`ops/OLLAMA-CLOUD-COST-AND-LIMITS.md`](ops/OLLAMA-CLOUD-COST-AND-LIMITS.md) |
 | avoid the **known traps** when deploying | [`ops/single-process-deploy-caveats.md`](ops/single-process-deploy-caveats.md) |
 | understand **what was retired and why** | [`ops/RETIRED-two-process-topology.md`](ops/RETIRED-two-process-topology.md) |

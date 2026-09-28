@@ -2,7 +2,7 @@
 
 - **Project**: `/projects/amem`
 - **Priority**: a routine deploy from this repo would silently **remove the entity-graph lane from production** — the deploy builds default features and the repo's unit omits the flag that production sets.
-- **Status**: SPECIFIED — not yet dispatched · *(lifecycle: SPECIFIED → IN PROGRESS on dispatch → IMPLEMENTED — awaiting review → DONE after the orchestrator commits and updates HANDOFF.md)*
+- **Status**: DONE — committed 20260928T033055Z · *(lifecycle: SPECIFIED → IN PROGRESS on dispatch → IMPLEMENTED — awaiting review → DONE after the orchestrator commits and updates HANDOFF.md)*
 - **Source**: `opus-review` → `docs/04-development/2026-09-27-amem-whole-codebase-review-and-improvement-report.md` §F6, filed 2026-09-27
 - **Depends-On**: none
 - **Owner of judgement**: the orchestrator (this file). **Executor**: sonnet — implement §Requirements exactly, run every Exit Criterion, do **NOT** commit, do **NOT** edit this spec, do **NOT** deploy.
@@ -105,10 +105,12 @@ fail; revert the unit's env line and watch case `unit-env` fail.
 - [ ] `cd /projects/amem && bash specs/checks/16-deploy-reproduces-production.sh` — all cases pass (acceptance)
 - [ ] `cd /projects/amem && grep -n -- '--features' deploy/deploy-amem.sh` — shows `--features "$FEATURES"` on the build line
 - [ ] `cd /projects/amem && grep -c 'AGENT_MEMORY_ENTITY_GRAPH=true' deploy/systemd/amem.service` — prints `1`
-- [ ] `cd /projects/amem && grep -c 'entity-graph lane is OFF\\|ENTITY_GRAPH=false\\|the lane is disabled' HANDOFF.md docs/INDEX.md` — prints `0`
+- [ ] `cd /projects/amem && ! grep -qE 'entity-graph lane is OFF|ENTITY_GRAPH=false|the lane is disabled' HANDOFF.md docs/INDEX.md` — no stale "lane is OFF" claim survives (negative form: a bare `grep -c` prints 0 and exits 1 exactly when the fix worked, and a `\\|` in the pattern matched nothing at all)
 - [ ] `cd /projects/amem && cargo xtask lint && cargo xtask fmt` — both `verdict OK` [guard]
 - [ ] `cd /projects/amem && cargo build --release --bin amem --features entity-graph,llm` — builds [guard]
 - [ ] `! git -C /projects/amem diff --name-only | grep -qE '^crates/'` — no Rust source touched (N1) [guard]
+
+**Criterion repair (orchestrator, 2026-09-28).** Criterion 4 was a bare `grep -c`, which exits 1 when the count is 0 — i.e. it failed precisely when the fix was correct (and the pattern's `\\|` matched nothing anyway). It is now the negative form. This is the **third** instance of the same defect class in this batch (specs 14, 15, 16), so the class is now blocked at the gate: `check-spec.sh` lints a criterion containing `grep -c` or `wc -l` and the pre-dispatch gate refuses to dispatch while any lint is outstanding.
 
 **Criterion rules:** the first backticked span is the command. Every criterion **fails on the pre-implementation
 tree** (orchestrator verified: the `--features` grep prints nothing, the unit grep prints 0, the guard script
