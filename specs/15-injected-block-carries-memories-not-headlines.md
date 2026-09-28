@@ -121,10 +121,12 @@ R1/R1-CONTROL, the clamp line for R2 — each revert must make exactly its own t
 - [ ] `bash -n ~/.hermes/hooks/agent-memory-pre.sh` — syntax clean [guard]
 - [ ] `grep -c 'ITEM_CHARS=600' ~/.hermes/hooks/agent-memory-pre.sh` — prints `1`
 - [ ] `grep -c 'GRAPH_CHARS=600' ~/.hermes/hooks/agent-memory-pre.sh` — prints `1`
-- [ ] `grep -c '0:140' ~/.hermes/hooks/agent-memory-pre.sh` — prints `0` (the headline truncation is gone)
+- [ ] `! grep -q '0:140' ~/.hermes/hooks/agent-memory-pre.sh` — the old 140-character truncation is gone (this is the negative form: a positive grep for the OLD text would 'pass' before the work and prove nothing)
 - [ ] `AGENT_MEMORY_GRAPH_IN_CONTEXT=0 bash ~/.hermes/hooks/agent-memory-pre.sh < specs/checks/15-payload.json` — a valid `{"context": …}` with **no** `[entity-graph context` in it (R5/N1 control) [guard]
 - [ ] `timeout 300 hermes chat -q "what did we decide about the entity graph lane?" -v --accept-hooks --max-turns 1 2>&1 | grep -cE '\[amem\].*item_chars='` — prints `1` with an `item_chars=` split **in a freshly started session** (C118: a running session may still be skipped), and the printed line shows `item_chars=` > 0
 - [ ] `! git -C /projects/amem status --porcelain | grep -qE '^ M crates/'` — no Rust file touched (N4) [guard]
+
+**Fixture ownership (orchestrator, 2026-09-28).** `specs/checks/15-payload.json` is test INPUT and was created by the orchestrator before dispatch, not by the implementer: the kill-switch control reads it, and a [guard] criterion that depends on a file the work itself creates can never hold pre-implementation — the standard `check` gate caught exactly that here.
 
 **Criterion rules:** the first backticked span is the command. The `0:140` grep and the `ITEM_CHARS` greps
 **fail on the pre-implementation tree** (orchestrator verified: no `ITEM_CHARS`, `0:140` present → prints 1).

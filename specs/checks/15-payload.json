@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "pre_llm_call",
+  "extra": {
+    "user_message": "what did we decide about the entity graph lane?",
+    "task_id": "fixture-task",
+    "turn_id": "fixture-turn-1",
+    "is_first_turn": "true"
+  }
+}
