@@ -2,6 +2,21 @@
 
 **Intervention CLOSED 2026-09-24.** Status: **PRODUCTION READY** (two recorded non-blockers).
 
+> **2026-09-28 — INTERVENTION CLOSED: 8 specs, 2 deploys, and two defects found by review rather than by my
+> own gates.** Landed and verified: **14** (the ≥500 log + the cron preserving the failed response body),
+> **15** (600-char items, a capped graph block, the hook under version control in `deploy/hermes/`),
+> **16** (the deploy names its features; the unit records the failed gate and the kill switch),
+> **19** (the status reports a failed night — proven in a real run), **20** (the alert survives repeated
+> failures; its check drives the REAL cron for eleven failures), **21** (MCP tool failures log with their tool
+> name; the shape deliberately unchanged), **22** (the hook's skip rules match the REAL captured prompts; every
+> skip is recorded). Deferred with reasons: **17** (a measurement: re-judge G5 in both orders) and **18** (the
+> recall pool — needs the topic-scope decision). **Production serves `0.1.0+19bc865`** from clean HEAD with the
+> lane features, which put the server-side ≥500 log live for the first time. **Tonight's 05:00 consolidation
+> SUCCEEDED**, so the protective path was never exercised — recorded as such, not as a fix confirmed.
+> **Pending**: the batched claude+opus re-review of 20/21/22 (cron `e0aa35a825fb`, 07:45 UTC). One decision is
+> the user's: the default model chain (a fresh session takes over seven minutes; the memory hook costs 77–186 ms).
+> Full record: `docs/ops/SESSION-2026-09-28-review-to-specs-and-spec-runner-standard.md` §11.
+
 > **2026-09-28 — A FRONTIER REVIEW OF THE WHOLE REPO, ITS SPECS, AND A STANDARDISED SPEC RUNNER.** The
 > review (Claude Code + Opus 5.5, plan mode, 51 turns, $10.30) is filed at
 > `docs/04-development/2026-09-27-amem-whole-codebase-review-and-improvement-report.md` (12,717 words,

@@ -375,3 +375,40 @@ tail -3 ~/.hermes/state/amem-hook-firings.log
 Next steps in order: spec-15 verify → commit; spec-19 dispatch → verify → commit; the 05:10 capture lands by
 itself; then the decisions in §8 — starting with the model chain, because a seven-minute cold start is the
 everyday experience.
+
+---
+
+## 11. Close-out (2026-09-28)
+
+**Landed**: specs **14, 15, 16, 19, 20, 21, 22** — each dispatched through the standard runner, verified against
+its exit criteria, committed, and (where it is production behaviour) installed after a drift check. **Deferred
+with reasons**: spec 17 (a measurement — re-judge G5 in both orders, because the judge showed a 10-of-13
+second-slot bias) and spec 18 (the recall pool — 41% topic visibility plus bookkeeping crowding the top-3; needs
+the topic-scope decision, which is the user's).
+
+**Production**: `0.1.0+19bc865`, `dirty=false`, built from clean HEAD with `--features entity-graph,llm` (spec-16),
+which put the ≥500 log live for the first time. The consolidation cron and the daily-status script are both the
+corrected versions, each installed after a drift check proving the target was the failing version.
+
+**The 05:00 run succeeded** (C128): the protective path was therefore never exercised in production — it is proven
+only by its check and by the reviewer's 11-night loop. `archive_overwrites=0` is the first counter-measurement on
+the C77 loss path.
+
+**What the reviews caught that the gates did not** — the single most useful outcome of the arc:
+
+| # | defect | found by | fixed by |
+|---|---|---|---|
+| 1 | the alert went **silent after ten failures** (prune `INFO:` lines landed after the ERROR line; the status judged `tail -1`) | the verification review's 11-night loop | spec-20 |
+| 2 | the hook's **skip rules did not mean what the commit said** (opening-words equality that could never fire; a blanket ≤2-word rule skipping real questions) | the verification review | spec-22 |
+| 3 | **MCP tool failures were invisible** (a successful result carrying `{"error":…}`, nothing logged) | the verification review | spec-21 |
+| 4 | the report's own **ten corrected premises**, including a hook cost of ~1000 ms against the 0.09 s documented | the review | this record |
+
+**The lesson now in the `spec-author` skill**: *a check that re-enacts a neighbouring system in a few lines tests
+your understanding of that system, not the system.* Twice in one day a check passed while the live path was broken
+— the hand-written summary lines (which hid defect 1) and the fixture newline that `sed` cannot strip (which hid
+defect 2's real-world case, and which my own first fix repeated).
+
+**Pending**: the batched re-review of 20/21/22 (cron `e0aa35a825fb`, 07:45 UTC, after the Anthropic window resets
+at 07:39:59 — it probes first and refuses to spend on a closed window). The three small check-quality defects
+(check 16 passing without touching production; check 14 crashing under revert; a `call_failures=7` line reading
+OK) remain open and are each a few lines.
