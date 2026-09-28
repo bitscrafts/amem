@@ -81,12 +81,15 @@ per-handler logs are what the spec requires.
 
 ## Exit Criteria
 
-- [ ] `cd /projects/amem && cargo test -p agent-memory-mcp tool_error_visibility` — every case passes
+- [ ] `cd /projects/amem && cargo test -p agent-memory-mcp tool_error_visibility 2>&1 | grep -qE '^test result: ok\. [1-9]'` — the four cases RUN and pass (the bare `cargo test <filter>` form exits 0 even when the filter matches NOTHING, which is how this criterion first 'passed' before the work existed)
 - [ ] `cd /projects/amem && grep -c 'MCP tool error' crates/mcp/src/tools.rs` — prints at least `6` (R1: one per handler)
 - [ ] `cd /projects/amem && grep -c 'tracing::error' crates/mcp/src/tools.rs` — prints at least `6` (R1)
 - [ ] `cd /projects/amem && cargo test -p agent-memory-mcp` [guard] — the existing MCP suite passes unmodified (N1)
 - [ ] `cd /projects/amem && cargo xtask lint && cargo xtask fmt` [guard] — both `verdict OK`
 - [ ] `cd /projects/amem && [ "$(git diff --name-only | grep -c 'crates/server/\|deploy/')" = "0" ]` [guard] — the HTTP path and the deploy surface are untouched
+
+
+**Criterion repair (orchestrator, 2026-09-28).** The first form was `cargo test -p agent-memory-mcp tool_error_visibility` — a cargo filter that matches no test still exits 0, so it PASSED pre-implementation and the pre-dispatch gate flagged it SUSPECT. It now requires `test result: ok. N` with **N≥1**, the anti-vacuity rule this repo already records (`cargo xtask test -- --test __no_such_test__` exits 1).
 
 **Criterion rules:** the first backticked span is the command. Acceptance criteria fail on the
 pre-implementation tree (the test file does not exist; there is no log call, so the greps print 0). `[guard]`
