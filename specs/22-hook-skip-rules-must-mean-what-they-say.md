@@ -3,7 +3,7 @@
 - **Project**: `/projects/amem` (+ the hook it tracks at `deploy/hermes/agent-memory-pre.sh`)
 - **Priority**: two rules in the hook do **not** do what the commit and the comments claim: one can never fire,
   and the other skips real questions. The commit `f7b977c` is therefore inaccurate, which is its own defect.
-- **Status**: SPECIFIED — not yet dispatched · *(lifecycle: SPECIFIED → IN PROGRESS → IMPLEMENTED — awaiting review → RE-REVIEWED → DONE)*
+- **Status**: DONE — committed 20260928T053146Z · *(lifecycle: SPECIFIED → IN PROGRESS → IMPLEMENTED — awaiting review → RE-REVIEWED → DONE)*
 - **Source**: the verification review's defects 3 and 4 (`/projects/_tmp/amem-research/opus-review-result-20260928T043210Z.md`), register row C126.
 - **Depends-on**: spec-15 (`f7b977c`) — this corrects it.
 

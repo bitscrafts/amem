@@ -51,6 +51,16 @@ note() {  # note <items> <ents> <rels> <item_chars> <graph_chars> <chars> <query
   { mkdir -p "$(dirname "$AMEM_ACCESS_LOG")"; printf '%s\n' "$line" >> "$AMEM_ACCESS_LOG"; } 2>/dev/null || true
   printf '[amem] items=%s graph=%se/%sr item_chars=%s graph_chars=%s chars=%s %sms q=%s\n' "${1}" "${2}" "${3}" "${4}" "${5}" "${6}" "${ms}" "$(printf '%s' "${7}" | tr -d '\n' | cut -c1-50)" >&2 2>/dev/null || true
 }
+# skip_note (R3, spec-22): a skip is an access too -- without this line "the hook decided
+# there was nothing worth injecting" and "the runtime never invoked the hook" were both
+# silent, and looked identical from the ledger alone. Same two channels as note() above.
+skip_note() {  # skip_note <reason> <query>
+  local ms line
+  ms=$(( ( $(date +%s%N) - T0_NS ) / 1000000 ))
+  line="$(date -u +%Y-%m-%dT%H:%M:%SZ)  skipped=${1}  chars=0  ${ms}ms  q=\"$(printf '%s' "${2}" | tr -d '\n' | cut -c1-70)\""
+  { mkdir -p "$(dirname "$AMEM_ACCESS_LOG")"; printf '%s\n' "$line" >> "$AMEM_ACCESS_LOG"; } 2>/dev/null || true
+  printf '[amem] skipped=%s chars=0 %sms q=%s\n' "${1}" "${ms}" "$(printf '%s' "${2}" | tr -d '\n' | cut -c1-50)" >&2 2>/dev/null || true
+}
 # UNCONDITIONAL trace of every invocation (2026-09-27) — placed BEFORE any early exit so that
 # "the runtime never invoked the hook" is distinguishable from "the hook ran and decided to inject
 # nothing". Best-effort and silent on failure.
@@ -90,7 +100,7 @@ IS_FIRST="$(printf '%s' "$INPUT" | jq -r '.extra.is_first_turn // .is_first_turn
 # Only run on the pre_llm_call event (defensive).
 [ "$EVENT" != "pre_llm_call" ] && exit 0
 
-# --- HOUSEKEEPING ALLOWLIST (R3, spec-15) -----------------------------------
+# --- HOUSEKEEPING ALLOWLIST (R1/R2/R4, spec-22; was spec-15 R3) -------------
 # Hermes fires pre_llm_call on ITS OWN housekeeping turns too (background
 # memory/skill review, liveness probes) -- turns with no task content to
 # search for. Injecting a context block into those wastes the search+graph
@@ -98,19 +108,54 @@ IS_FIRST="$(printf '%s' "$INPUT" | jq -r '.extra.is_first_turn // .is_first_turn
 #
 # WHOLE-MESSAGE, case-insensitive EQUALITY only -- never substring/prefix.
 # The dangerous version of this feature is not "nothing gets injected", it is
-# "a loose matcher that also swallows real user turns" (R3-CONTROL): the
-# fixture "review the conversation above and tell me what I missed" is a
+# "a loose matcher that also swallows real user turns" (R2-CONTROL): the
+# message "review the conversation above and tell me what I missed" is a
 # real request that happens to START with the same words as Hermes' own
-# "Review the conversation above and update the skill library..." background
-# review prompt (hermes-agent/agent/background_review.py), and MUST still be
-# injected. Equality on the whole message (not startswith/grep) is what
-# tells the two apart.
-#   - "review the conversation above" / "update the skill library": Hermes'
-#     background-review housekeeping turns.
-#   - "say only ok" / "pong": liveness/smoke-test turns with no task content.
-#   - "ledger-check" / "indicator-test*": literal session/test ids used by
-#     this repo's own check scripts, never real user text.
-#   - empty or <=2 tokens: too little text to search meaningfully.
+# background review prompts, and MUST still be injected. Equality on the
+# whole message (not startswith/grep) is what tells the two apart.
+#
+# spec-15 shipped this as ONE exact-match list containing the OPENING WORDS
+# of Hermes' background-review prompt ("review the conversation above" /
+# "update the skill library") plus a blanket "<=2 tokens" fallback. Neither
+# did what the commit claimed (verification review, register C126):
+#   - the opening-words entries can never equal the REAL message, because
+#     Hermes' actual prompt continues for thousands more characters -- so
+#     the hook kept injecting into every background-review turn.
+#   - "<=2 tokens" is not "no task content", it is "short" -- it silently
+#     ate real questions like "foca-rec battery" and "check pidag!" whose
+#     gold answers exist in the store.
+#
+# Fixed here by splitting the two concerns:
+#   - HOUSEKEEPING_EXACT keeps the short literal forms as they are (R1):
+#     liveness/smoke-test phrases and this repo's own check-script session
+#     ids, none of which are real user text, plus the two spec-15 opening-
+#     word phrases -- kept verbatim (not real Hermes text either) only
+#     because specs/checks/15-hook-injection-shape.sh still asserts they are
+#     swallowed as bare synthetic messages; removing them would fail that
+#     guard for no behavioural gain, since real production messages never
+#     equal a 3-4 word fragment.
+#   - HOUSEKEEPING_FIXTURES holds the REAL background-review prompts,
+#     captured verbatim into specs/checks/22-hermes-background-prompt.txt
+#     (multiple prompts in that file are separated by the literal delimiter
+#     "===PROMPT===" -- Hermes fires more than one distinct housekeeping
+#     turn: skill-library review and memory review). Equality against a
+#     captured fixture -- not a hand-written prefix -- means a future prompt
+#     edit fails CLOSED (we start injecting into housekeeping, visibly)
+#     instead of invisibly never matching again.
+#   - The blanket "<=2 tokens" rule is REMOVED (R2). A short message with
+#     real content (e.g. "foca-rec battery") is searched and injected like
+#     any other message.
+#   - Empty/whitespace-only messages are their own skip reason ("empty"),
+#     handled below before is_housekeeping is even called -- see R2.
+#
+# AGENT_MEMORY_HOUSEKEEPING_FIXTURE overrides the fixture path (same pattern
+# as AGENT_MEMORY_MAX_CTX) so checks can point at the repo copy; a real
+# Hermes invocation gets the default, resolved next to this script. A
+# missing/unreadable fixture yields zero fixture entries, so is_housekeeping
+# simply never matches on that branch -- FAIL OPEN (inject), never skip
+# everything (Error handling expectations).
+HOUSEKEEPING_FIXTURE="${AGENT_MEMORY_HOUSEKEEPING_FIXTURE:-$(dirname "$0")/22-hermes-background-prompt.txt}"
+
 HOUSEKEEPING_EXACT=(
   "review the conversation above"
   "update the skill library"
@@ -119,9 +164,33 @@ HOUSEKEEPING_EXACT=(
   "ledger-check"
 )
 
+normalize_text() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
+
+HOUSEKEEPING_FIXTURES=()
+if [ -r "$HOUSEKEEPING_FIXTURE" ]; then
+  FIXTURE_CONTENT="$(cat "$HOUSEKEEPING_FIXTURE" 2>/dev/null)"
+  if [ -n "$FIXTURE_CONTENT" ]; then
+    _remaining="$FIXTURE_CONTENT"
+    while :; do
+      case "$_remaining" in
+        *"===PROMPT==="*)
+          HOUSEKEEPING_FIXTURES+=("${_remaining%%===PROMPT===*}")
+          _remaining="${_remaining#*===PROMPT===}"
+          ;;
+        *)
+          HOUSEKEEPING_FIXTURES+=("$_remaining")
+          break
+          ;;
+      esac
+    done
+  fi
+fi
+
 is_housekeeping() {
   local norm
-  norm="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  norm="$(normalize_text "$1")"
   case "$norm" in
     indicator-test*) return 0 ;;
   esac
@@ -129,13 +198,23 @@ is_housekeeping() {
   for p in "${HOUSEKEEPING_EXACT[@]}"; do
     [ "$norm" = "$p" ] && return 0
   done
-  local ntok
-  ntok=$(printf '%s' "$norm" | wc -w)
-  [ "$ntok" -le 2 ] && return 0
+  local fp
+  for fp in "${HOUSEKEEPING_FIXTURES[@]}"; do
+    [ -n "$fp" ] && [ "$norm" = "$(normalize_text "$fp")" ] && return 0
+  done
   return 1
 }
 
-is_housekeeping "$USER_MSG" && exit 0
+# Empty/whitespace-only message: too little text to search meaningfully, but
+# a DIFFERENT reason than a housekeeping match (R2/R3) -- distinguishable in
+# the ledger as "invoked, found nothing to search" rather than "recognized
+# housekeeping text".
+if [ -z "$(printf '%s' "$USER_MSG" | tr -d '[:space:]')" ]; then
+  skip_note "empty" "$USER_MSG"
+  exit 0
+fi
+
+is_housekeeping "$USER_MSG" && { skip_note "housekeeping" "$USER_MSG"; exit 0; }
 
 # Derive a search query from the user message; fall back to task id.
 QUERY="$USER_MSG"
