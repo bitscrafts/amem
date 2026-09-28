@@ -198,6 +198,22 @@ pub trait MemoryService: Send + Sync {
             "entity_graph_context: this MemoryService has no entity graph".to_string(),
         ))
     }
+
+    /// spec-24: the graph-RAG retrieval lane. See
+    /// [`AgentMemory::graph_lane_retrieve`].
+    ///
+    /// Default reports [`crate::error::Error::Unsupported`], mirroring
+    /// `entity_graph_context`'s default above.
+    #[cfg(feature = "entity-graph")]
+    async fn graph_lane_retrieve(
+        &self,
+        _query: &str,
+        _k: usize,
+    ) -> Result<Vec<crate::graph_retrieval::GraphLaneRetrieved>> {
+        Err(crate::error::Error::Unsupported(
+            "graph_lane_retrieve: this MemoryService has no entity graph".to_string(),
+        ))
+    }
 }
 
 /// Embedded persistent memory service, combining `redb` storage, hybrid
@@ -955,6 +971,57 @@ impl AgentMemory {
             Ok(crate::entity_reader::context_for_query(
                 &query, &entities, &relations, cfg,
             ))
+        })
+    }
+
+    /// spec-24: the graph-RAG retrieval lane. Walks the `.items` field every
+    /// entity already carries (see `crate::graph_retrieval`'s module doc) to
+    /// return ITEMS, not just entity descriptions — the missing edge that
+    /// kept the graph structurally outside ranking (`graph_context.rs`'s own
+    /// module doc). This is a pure ADDITION: it never touches `search.rs` or
+    /// any BM25/vector query, so a caller's base retrieval is unaffected
+    /// whether or not this method is ever invoked (R2).
+    ///
+    /// Fail-open, matching [`entity_graph_context`][Self::entity_graph_context]'s
+    /// precedent: an empty/unloaded graph, a query matching no entity, or an
+    /// entity whose `.items` no longer resolve (archived/evicted keys are
+    /// silently skipped, never surfaced as an error) all return `Ok(vec![])`
+    /// rather than an error — "the graph found nothing here" is data, not a
+    /// failure, and a lane that errors on a sparse graph would break every
+    /// query during a load window.
+    #[cfg(feature = "entity-graph")]
+    pub async fn graph_lane_retrieve(
+        &self,
+        query: &str,
+        k: usize,
+    ) -> Result<Vec<crate::graph_retrieval::GraphLaneRetrieved>> {
+        let query = query.to_string();
+        tokio::task::block_in_place(|| {
+            let (entities, relations) = self.store.dump_entity_graph()?;
+            let candidates = crate::graph_retrieval::graph_lane_items(
+                &query,
+                &entities,
+                &relations,
+                crate::entity_reader::ReaderConfig::default(),
+            );
+
+            let mut retrieved = Vec::with_capacity(candidates.len());
+            for c in candidates {
+                // An entity's `.items` can name a key that has since been
+                // archived or evicted; that candidate is skipped, never an
+                // error (see this method's fail-open contract above).
+                if let Some(item) = self.store.get_item(&c.key)? {
+                    retrieved.push(crate::graph_retrieval::GraphLaneRetrieved {
+                        item,
+                        matched_entities: c.matched_entities,
+                        entity_count: c.entity_count,
+                    });
+                }
+            }
+
+            let mut ranked = crate::graph_retrieval::rank_retrieved(retrieved);
+            ranked.truncate(k);
+            Ok(ranked)
         })
     }
 
@@ -2101,5 +2168,14 @@ impl MemoryService for AgentMemory {
         k: usize,
     ) -> Result<crate::entity_reader::GraphContext> {
         AgentMemory::entity_graph_context(self, query, k).await
+    }
+
+    #[cfg(feature = "entity-graph")]
+    async fn graph_lane_retrieve(
+        &self,
+        query: &str,
+        k: usize,
+    ) -> Result<Vec<crate::graph_retrieval::GraphLaneRetrieved>> {
+        AgentMemory::graph_lane_retrieve(self, query, k).await
     }
 }

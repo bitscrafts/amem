@@ -55,6 +55,12 @@ name = "integration_entity_graph_surface"
 path = "tests/integration_entity_graph_surface.rs"
 required-features = ["entity-graph", "llm"]
 
+# spec-24: the graph-lane route only exists under `entity-graph`, same reason.
+[[test]]
+name = "integration_graph_lane_surface"
+path = "tests/integration_graph_lane_surface.rs"
+required-features = ["entity-graph", "llm"]
+
 [[bin]]
 # Single workspace binary (spec-01 Phase 2, R10): one process serves the REST
 # routes and the MCP router on one port (7420). No second bin target — a

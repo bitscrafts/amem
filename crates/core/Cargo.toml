@@ -133,6 +133,15 @@ name = "entity_grade"
 path = "examples/entity_grade.rs"
 required-features = ["entity-graph", "llm"]
 
+# spec-24 R4: the frozen harm gate. Needs the real embedder (query vectors
+# must land in the same space as the persisted item vectors, same reason as
+# `no_loss_gate`) and the entity graph (`graph_lane_retrieve`). Skips by
+# default.
+[[example]]
+name = "graph_lane_harm_gate"
+path = "examples/graph_lane_harm_gate.rs"
+required-features = ["entity-graph", "fastembed-onnx"]
+
 # Graded-answer eval (G5) and its frozen question generator. Skip by default.
 [[example]]
 name = "entity_questions"

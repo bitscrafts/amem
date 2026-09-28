@@ -5,6 +5,8 @@ pub mod catalog;
 pub mod consolidate;
 #[cfg(feature = "entity-graph")]
 pub mod graph_context;
+#[cfg(feature = "entity-graph")]
+pub mod graph_lane;
 pub mod health;
 pub mod insights;
 pub mod items;
@@ -32,6 +34,11 @@ use crate::state::AppState;
 ///   (spec-12; compiled only with the `entity-graph` feature, and gated at
 ///   runtime by [`crate::state::AppState::entity_graph_enabled`], default
 ///   off — see [`maybe_register_graph_context_route`])
+/// - `GET    /v1/memory/{topic}/graph-lane`        — [`graph_lane::graph_lane`]
+///   (spec-24; same feature gate and runtime flag as `graph-context` — see
+///   [`maybe_register_graph_lane_route`]. A separate surface from `search`:
+///   returns ITEMS the graph's entities were extracted from, never touches
+///   the search/BM25/vector path.)
 /// - `GET    /v1/health`                          — [`health::health`]
 /// - `POST   /mcp`                                — MCP tool surface
 ///   (`agent_memory_mcp::build_router`), same `Arc<dyn MemoryService>`
@@ -96,6 +103,8 @@ pub fn build_router(state: AppState) -> Router {
     // protected route — a no-op in a build without the `entity-graph`
     // feature (see the two `maybe_register_graph_context_route` definitions).
     let router = maybe_register_graph_context_route(router);
+    // spec-24: same pattern, same feature gate, same runtime flag.
+    let router = maybe_register_graph_lane_route(router);
 
     router
         // Apply auth middleware to all routes defined above.
@@ -136,5 +145,18 @@ fn maybe_register_graph_context_route(router: Router<AppState>) -> Router<AppSta
 
 #[cfg(not(feature = "entity-graph"))]
 fn maybe_register_graph_context_route(router: Router<AppState>) -> Router<AppState> {
+    router
+}
+
+/// spec-24: same compile-time seam as [`maybe_register_graph_context_route`],
+/// for `GET /v1/memory/:topic/graph-lane`.
+#[cfg(feature = "entity-graph")]
+fn maybe_register_graph_lane_route(router: Router<AppState>) -> Router<AppState> {
+    use axum::routing::get;
+    router.route("/v1/memory/:topic/graph-lane", get(graph_lane::graph_lane))
+}
+
+#[cfg(not(feature = "entity-graph"))]
+fn maybe_register_graph_lane_route(router: Router<AppState>) -> Router<AppState> {
     router
 }

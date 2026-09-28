@@ -77,6 +77,8 @@ pub mod grade_gate;
 pub mod graph;
 pub mod graph_lane;
 pub mod graph_lane_paired;
+#[cfg(feature = "entity-graph")]
+pub mod graph_retrieval;
 pub mod memory;
 pub mod quantize;
 pub mod search;
