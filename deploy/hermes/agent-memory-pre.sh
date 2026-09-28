@@ -165,7 +165,17 @@ HOUSEKEEPING_EXACT=(
 )
 
 normalize_text() {
-  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+  local s
+  s="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  # Trim with PARAMETER EXPANSION, not sed: sed is line-oriented, so it cannot remove a leading NEWLINE
+  # (the first line is empty, and the newline belongs to it). The fixture format puts exactly such a
+  # newline at the head of every block after the first, which is how the second captured prompt matched
+  # only in that synthetic form while the REAL message was injected (measured 2026-09-28: raw block2
+  # skipped, the same text without the writer's newline injected 2951 bytes). Parameter expansion strips
+  # all leading/trailing whitespace, newlines included, and normalises both sides identically.
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
 }
 
 HOUSEKEEPING_FIXTURES=()

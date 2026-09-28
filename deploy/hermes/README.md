@@ -8,6 +8,8 @@ byte-identical to it.
 |---|---|---|
 | `agent-memory-pre.sh` | `~/.hermes/hooks/agent-memory-pre.sh` | the `pre_llm_call` hook: searches amem and injects `{"context": …}` into **every** model call (the insights block plus the graph block, with the gate's verdict carried in the block itself) |
 
+| `22-hermes-background-prompt.txt` | `~/.hermes/hooks/22-hermes-background-prompt.txt` | the captured REAL Hermes background-review prompts (skill review + memory review, extracted from `agent/background_review.py`). The hook skips a turn only when the whole message equals one of these, so the file must sit BESIDE the hook — the hook resolves it as `dirname "$0"/22-hermes-background-prompt.txt` and fails OPEN (injects) if it is missing. |
+
 ## Why a copy
 
 The hook is production behaviour — it decides what the model is told on every turn — but it was edited in
@@ -19,6 +21,7 @@ block, housekeeping skips) and the only reviewable artefact was the live file. T
 ```bash
 # 1. copy the live file in and verify it is byte-identical
 cp -p ~/.hermes/hooks/agent-memory-pre.sh deploy/hermes/agent-memory-pre.sh
+cp -p ~/.hermes/hooks/22-hermes-background-prompt.txt deploy/hermes/22-hermes-background-prompt.txt
 cmp -s ~/.hermes/hooks/agent-memory-pre.sh deploy/hermes/agent-memory-pre.sh && echo identical
 
 # 2. record the checksum so drift is detectable later
