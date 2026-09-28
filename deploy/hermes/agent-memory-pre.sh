@@ -1,0 +1,329 @@
+#!/usr/bin/env bash
+# agent-memory-pre.sh
+# Hermes shell hook fired on pre_llm_call (before every model call).
+# Searches the external agent-memory service (REST) for insights relevant to
+# the current task and injects them into the prompt via {"context": ...}.
+#
+# Hermes analogue of Claude Code --append-system-prompt. Lives in
+# ~/.hermes/hooks/ (outside the hermes-agent source tree) so it survives
+# upgrades. Declared in ~/.hermes/config.yaml under hooks:.
+#
+# Wire protocol: stdin = JSON payload; stdout = {"context": "..."} to inject.
+# Fail-open: any error -> empty stdout -> contributes nothing.
+#
+# ---------------------------------------------------------------------------
+# 2026-09-27: ENTITY-GRAPH CONTEXT ADDED (user directive: "insert an insight
+# from the graph in all queries"). The block below calls the deployed lane's
+# route (/v1/memory/<topic>/graph-context, spec-12 surface) with the SAME query
+# the search used and appends its typed entities + relations to the injected
+# context.
+#
+# HONESTY REQUIREMENT, KEPT IN THE OUTPUT ITSELF: the judged answer-quality
+# gate for this lane FAILED -- adding its context improved answers by +0.44 on
+# a 0-10 scale against a bar of +0.50 registered before the run (register C112,
+# docs/ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md). Injecting it into every
+# call is therefore a PRODUCT decision made with that number known, not a
+# measured improvement; the injected header says so, and
+# AGENT_MEMORY_GRAPH_IN_CONTEXT=0 turns it off without touching this file.
+#
+# BOUNDED ON PURPOSE: 3s timeout, 1600 chars total, and it fails open (no 200,
+# no JSON, empty graph -> nothing appended). A memory service that is slow or
+# empty must never break or bloat a model call.
+# ---------------------------------------------------------------------------
+
+set -u
+
+# --- MEMORY-ACCESS INDICATOR (2026-09-27) -----------------------------------
+# The shell-hook wire protocol has NO display directive (only block/modify/
+# approve/context/continue), and hook stderr is logged at DEBUG — invisible in
+# the CLI's default quiet mode. So the indicator uses the two channels that DO
+# reach a human: (1) stderr, which the CLI renders on screen under `hermes -v`
+# as "shell hook stderr (...): [amem] ..."; (2) a rolling one-line-per-access
+# log the user can `tail -f`. Every access is recorded, INCLUDING zero hits and
+# outages, because "memory was consulted and found nothing" is exactly the case
+# that used to be invisible.
+T0_NS="$(date +%s%N)"
+AMEM_ACCESS_LOG="${HERMES_AMEM_ACCESS_LOG:-${HOME:-/root}/.hermes/state/amem-access.log}"
+note() {  # note <items> <ents> <rels> <item_chars> <graph_chars> <chars> <query>
+  local ms line
+  ms=$(( ( $(date +%s%N) - T0_NS ) / 1000000 ))
+  line="$(date -u +%Y-%m-%dT%H:%M:%SZ)  items=${1}  graph=${2}e/${3}r  item_chars=${4}  graph_chars=${5}  chars=${6}  ${ms}ms  q=\"$(printf '%s' "${7}" | tr -d '\n' | cut -c1-70)\""
+  { mkdir -p "$(dirname "$AMEM_ACCESS_LOG")"; printf '%s\n' "$line" >> "$AMEM_ACCESS_LOG"; } 2>/dev/null || true
+  printf '[amem] items=%s graph=%se/%sr item_chars=%s graph_chars=%s chars=%s %sms q=%s\n' "${1}" "${2}" "${3}" "${4}" "${5}" "${6}" "${ms}" "$(printf '%s' "${7}" | tr -d '\n' | cut -c1-50)" >&2 2>/dev/null || true
+}
+# UNCONDITIONAL trace of every invocation (2026-09-27) — placed BEFORE any early exit so that
+# "the runtime never invoked the hook" is distinguishable from "the hook ran and decided to inject
+# nothing". Best-effort and silent on failure.
+{ mkdir -p "${HOME:-/root}/.hermes/state" 2>/dev/null
+  INV="${HOME:-/root}/.hermes/state/hook-invocations.log"
+  printf 'invoked %s pid=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" >> "$INV" 2>/dev/null
+  # Bound it: this is a diagnostic ledger, not an archive. Keep the last ~1000 lines.
+  if [ "$(wc -l < "$INV" 2>/dev/null || echo 0)" -gt 1200 ]; then
+    tail -n 1000 "$INV" > "$INV.tmp" 2>/dev/null && mv -f "$INV.tmp" "$INV" 2>/dev/null
+  fi
+} 2>/dev/null || true
+
+MEMORY_URL="${AGENT_MEMORY_URL:-http://10.10.10.217:7420}"
+PROBE_TIMEOUT_S=3   # per attempt
+# MAX_CTX is overridable ONLY so specs/checks/15-hook-injection-shape.sh (R2)
+# can drive the GRAPH_CHARS runtime clamp below without editing this file;
+# every real Hermes invocation gets the unchanged 4000 default.
+MAX_CTX="${AGENT_MEMORY_MAX_CTX:-4000}"   # cap injected context so a runaway service can't bloat the prompt
+GRAPH_IN_CTX="${AGENT_MEMORY_GRAPH_IN_CONTEXT:-1}"   # 1 = inject graph context, 0 = off
+ITEM_CHARS=600   # cap for each item's rendered content (R1, spec-15): word-boundary truncated, never a mid-word headline cut
+GRAPH_CHARS=600   # cap for the graph block alone (R2, spec-15)
+# Runtime clamp (R2): the graph block can never exceed 25% of MAX_CTX, so a
+# smaller MAX_CTX (tests) tightens the graph cap proportionally.
+_GRAPH_CAP=$(( MAX_CTX / 4 ))
+if [ "$_GRAPH_CAP" -lt "$GRAPH_CHARS" ]; then GRAPH_CHARS="$_GRAPH_CAP"; fi
+
+# Read stdin payload
+read -r -d '' INPUT || true
+[ -z "${INPUT:-}" ] && exit 0
+
+EVENT="$(printf '%s' "$INPUT" | jq -r '.hook_event_name // empty')"
+USER_MSG="$(printf '%s' "$INPUT" | jq -r '.extra.user_message // .user_message // empty')"
+TASK_ID="$(printf '%s' "$INPUT" | jq -r '.extra.task_id // .task_id // empty')"
+TURN_ID="$(printf '%s' "$INPUT" | jq -r '.extra.turn_id // .turn_id // empty')"
+IS_FIRST="$(printf '%s' "$INPUT" | jq -r '.extra.is_first_turn // .is_first_turn // empty')"
+
+# Only run on the pre_llm_call event (defensive).
+[ "$EVENT" != "pre_llm_call" ] && exit 0
+
+# --- HOUSEKEEPING ALLOWLIST (R3, spec-15) -----------------------------------
+# Hermes fires pre_llm_call on ITS OWN housekeeping turns too (background
+# memory/skill review, liveness probes) -- turns with no task content to
+# search for. Injecting a context block into those wastes the search+graph
+# calls and the tokens for no benefit.
+#
+# WHOLE-MESSAGE, case-insensitive EQUALITY only -- never substring/prefix.
+# The dangerous version of this feature is not "nothing gets injected", it is
+# "a loose matcher that also swallows real user turns" (R3-CONTROL): the
+# fixture "review the conversation above and tell me what I missed" is a
+# real request that happens to START with the same words as Hermes' own
+# "Review the conversation above and update the skill library..." background
+# review prompt (hermes-agent/agent/background_review.py), and MUST still be
+# injected. Equality on the whole message (not startswith/grep) is what
+# tells the two apart.
+#   - "review the conversation above" / "update the skill library": Hermes'
+#     background-review housekeeping turns.
+#   - "say only ok" / "pong": liveness/smoke-test turns with no task content.
+#   - "ledger-check" / "indicator-test*": literal session/test ids used by
+#     this repo's own check scripts, never real user text.
+#   - empty or <=2 tokens: too little text to search meaningfully.
+HOUSEKEEPING_EXACT=(
+  "review the conversation above"
+  "update the skill library"
+  "say only ok"
+  "pong"
+  "ledger-check"
+)
+
+is_housekeeping() {
+  local norm
+  norm="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  case "$norm" in
+    indicator-test*) return 0 ;;
+  esac
+  local p
+  for p in "${HOUSEKEEPING_EXACT[@]}"; do
+    [ "$norm" = "$p" ] && return 0
+  done
+  local ntok
+  ntok=$(printf '%s' "$norm" | wc -w)
+  [ "$ntok" -le 2 ] && return 0
+  return 1
+}
+
+is_housekeeping "$USER_MSG" && exit 0
+
+# Derive a search query from the user message; fall back to task id.
+QUERY="$USER_MSG"
+[ -z "$QUERY" ] && QUERY="$TASK_ID"
+
+# Nothing to search against -> skip.
+[ -z "$QUERY" ] && exit 0
+
+# --- Record the task's own words for the gate ------------------------------
+# The pre_tool_call gate cannot see the user's message (that is a pre_llm_call
+# field), so it can only search well if the task text is on disk. Write it here,
+# per task, so every tool call in that task searches with the REAL task terms
+# instead of a constant. (User, 2026-09-19: "on every task we must have
+# context!") Best-effort; never blocks.
+if [ -n "$TASK_ID" ]; then
+  GATE_DIR="${HERMES_AMEM_GATE_DIR:-$HOME/.hermes/state/amem-gate}"
+  mkdir -p "$GATE_DIR" 2>/dev/null
+  SAFE_TASK="$(printf '%s' "$TASK_ID" | tr -c 'A-Za-z0-9._-' '_')"
+  printf '%s' "$USER_MSG" > "$GATE_DIR/$SAFE_TASK.query" 2>/dev/null
+fi
+
+# --- Query sanitizer. REQUIRED, not cosmetic. ------------------------------
+# The backend runs a raw full-text (SQLite FTS5) MATCH against the query
+# string. FTS5 treats [ ] ( ) { } " ^ * : - \ and bare punctuation as SYNTAX,
+# so a query containing them makes the endpoint return HTTP 500 — not a
+# connection failure, a server-side error.
+#
+# Verified 2026-09-18 against http://10.10.10.217:7420:
+#     q=[IMPORTANT      -> 500        q=[IMPORTANT (stripped) -> 200
+#     q=---             -> 500        q=some text             -> 200
+#     q=por que (isso)? -> 500        q=por que isso          -> 200
+# A 500 is far more common than a real outage, because pasted text, diffs,
+# shell commands, background-process notices and code snippets are full of
+# these characters.
+#
+# Keep only plain word tokens ([A-Za-z0-9_] of length >= 2), capped in count.
+# Dropping the punctuation loses nothing: the match is lexical anyway.
+sanitize_query() {
+  local raw="$1" max_tokens="${2:-40}"
+  printf '%s' "$raw" | grep -oE '[[:alnum:]_]{2,}' | head -n "$max_tokens" | paste -sd' ' -
+}
+
+# --- SEARCH agent-memory. This call doubles as the health probe. ------------
+# We must tell a REAL OUTAGE (no HTTP response at all -> service unreachable)
+# apart from a QUERY ERROR (HTTP 500 -> service alive, query rejected).
+# Conflating the two produced false "AGENT-MEMORY IS DOWN" halts (2026-09-18),
+# which is worse than useless: it tells the agent to stop and ask the user to
+# restart a container that was healthy the entire time.
+#
+# -s (not -sf!) + -w '%{http_code}' keeps the status code visible even when
+# the body is an error page. `curl -sf` silently discards error bodies and
+# returns empty, which was exactly what made a 500 look like an outage.
+#
+# Progressive fallback: if the sanitized query still 500s, retry with fewer
+# tokens (a narrower query) before giving up — cheaper than losing the search.
+RESP=""
+HTTP_CODE="000"
+ATTEMPTED=0        # guards against crying outage when we never even sent a request
+Q_SAFE=""
+for _attempt in 1 2 3; do
+  case "$_attempt" in
+    1) Q_SAFE="$(sanitize_query "$QUERY" 40)";;
+    2) Q_SAFE="$(sanitize_query "$QUERY" 15)";;
+    3) Q_SAFE="$(sanitize_query "$QUERY" 5)";;
+  esac
+  # Nothing searchable left (e.g. the message was pure punctuation) -> skip.
+  [ -z "$Q_SAFE" ] && break
+  ATTEMPTED=1
+
+  RAW_OUT="$(curl -s -m "$PROBE_TIMEOUT_S" -w '\n%{http_code}' \
+    "$MEMORY_URL/v1/memory/workspace/search" \
+    --get --data-urlencode "q=$Q_SAFE" --data-urlencode "k=3" 2>/dev/null)"
+  HTTP_CODE="${RAW_OUT##*$'\n'}"
+  BODY="${RAW_OUT%$'\n'*}"
+  [ -z "$HTTP_CODE" ] && HTTP_CODE="000"
+
+  if [ "$HTTP_CODE" = "200" ] && [ -n "$BODY" ]; then
+    RESP="$BODY"
+    break
+  fi
+  sleep 1
+done
+
+# (a) GENUINE OUTAGE: we actually sent a request and got no HTTP status at all
+#     — DNS/TCP/connect timeout. Only here do we tell the agent to halt.
+if [ "$ATTEMPTED" = "1" ] && [ "$HTTP_CODE" = "000" ]; then
+  note 0 0 0 0 0 0 "OUTAGE: no HTTP response"
+  printf '{"context": "<AGENT-MEMORY IS UNREACHABLE — %s gave no HTTP response after 3 attempts. DO NOT proceed as if working with memory. HALT and ask the user for consent to restart the agent-memory container on lnx (see ~/.hermes/hooks/agent-memory-restart.sh, which is consent-gated).>"}\n' "$MEMORY_URL"
+  exit 0
+fi
+
+# (b) Service answered but the search returned nothing usable (4xx/5xx after
+#     every fallback). The service is UP — do NOT cry outage and do NOT ask for
+#     a restart. Fail open and stay quiet.
+[ -z "${RESP:-}" ] && { note 0 0 0 0 0 0 "${QUERY:-}"; exit 0; }
+
+# Extract key + up to ITEM_CHARS of content per item (R1), word-boundary
+# truncated with an ellipsis rather than a hard character cut -- a truncated
+# headline with no finding in it is exactly the defect this spec fixes --
+# plus the item's date and kind tag when present (R4) so the model can weigh
+# stale context against current.
+RESULTS="$(printf '%s' "$RESP" | jq -r --argjson n "$ITEM_CHARS" '
+  def wordtrunc(n):
+    . as $s
+    | if ($s | length) <= n then $s
+      else
+        ($s[0:(n - 1)]) as $cut
+        | ($cut | sub("[^\\s]*$"; "") | sub("\\s+$"; "")) as $trimmed
+        | (if ($trimmed | length) > 0 then $trimmed else $cut end) + "…"
+      end;
+  [.results[]? | {
+      key: (.key // "unknown"),
+      snippet: ((.content // "") | wordtrunc($n)),
+      date: ((.metadata.timestamp // "") | if (length >= 10) then .[0:10] else "" end),
+      kind: ([(.metadata.tags // [])[] | select(startswith("type:"))] | first // "")
+  } | (
+      (if (.date != "" or .kind != "") then
+         " [" + .date + (if (.date != "" and .kind != "") then " " else "" end) + .kind + "]"
+       else "" end) as $meta
+      | "  - \(.key)\($meta): \(.snippet)"
+  )] | join("\n")')" || exit 0
+
+[ -z "${RESULTS:-}" ] && exit 0
+
+CTX="[agent-memory insights (from $MEMORY_URL)]
+$RESULTS"
+
+# --- ENTITY-GRAPH CONTEXT (2026-09-27) --------------------------------------
+# Same query, the lane's route. Appended to the same injected block, so every
+# model call sees both the items that matched and the graph's typed context.
+# Fail-open at every step: a non-200, unparseable JSON, `"graph":"empty"`, or
+# an empty entity list contributes NOTHING and never an error message.
+GRAPH_BLOCK=""
+if [ "$GRAPH_IN_CTX" != "0" ] && [ -n "${Q_SAFE:-}" ]; then
+  GRAW="$(curl -s -m "$PROBE_TIMEOUT_S" -w '\n%{http_code}' \
+    "$MEMORY_URL/v1/memory/workspace/graph-context" \
+    --get --data-urlencode "q=$Q_SAFE" --data-urlencode "k=6" 2>/dev/null)"
+  GCODE="${GRAW##*$'\n'}"
+  GBODY="${GRAW%$'\n'*}"
+  if [ "$GCODE" = "200" ] && [ -n "$GBODY" ]; then
+    # counts for the memory-access indicator (best-effort; 0 on any parse failure)
+    N_ENTS="$(printf '%s' "$GBODY" | jq -r '(.entities // []) | length' 2>/dev/null || echo 0)"
+    N_RELS="$(printf '%s' "$GBODY" | jq -r '(.relations // []) | length' 2>/dev/null || echo 0)"
+    GRAPH_BLOCK="$(printf '%s' "$GBODY" | jq -r '
+      if (.graph // "") == "ok" and ((.entities // []) | length) > 0 then
+        ([.entities[]? | "  - [\(.type // "?")] \(.name // "?") — \((.description // "")[0:150])"]
+         + [.relations[]? | "  - relation: \(.source // "?") -> \(.target // "?")  \((.description // "")[0:90])"]
+        ) | join("\n")
+      else empty end' 2>/dev/null)"
+  fi
+fi
+
+if [ -n "${GRAPH_BLOCK:-}" ]; then
+  # Cap the graph block, then append with a header that carries the verdict so
+  # the numbers travel with the context instead of living only in a document.
+  [ "${#GRAPH_BLOCK}" -gt "$GRAPH_CHARS" ] && GRAPH_BLOCK="${GRAPH_BLOCK:0:$GRAPH_CHARS}"
+  CTX="$CTX
+
+[entity-graph context (from $MEMORY_URL) — TYPED CONTEXT, NOT RANKING. The judge measured this lane
+at +0.44 on a 0-10 scale against a +0.50 bar, so treat it as a pointer to what the corpus says about
+these entities, never as a replacement for the items above. Disable: AGENT_MEMORY_GRAPH_IN_CONTEXT=0]
+$GRAPH_BLOCK"
+fi
+
+# Cap length (fail-open: if it's still too long, truncate).
+if [ "${#CTX}" -gt "$MAX_CTX" ]; then
+    CTX="${CTX:0:$MAX_CTX}"
+fi
+
+# Emit context for injection.
+N_ITEMS="$(printf '%s' "$RESULTS" | grep -c '^  - ' || true)"
+N_ENTS="${N_ENTS:-0}"; N_RELS="${N_RELS:-0}"
+note "${N_ITEMS}" "${N_ENTS}" "${N_RELS}" "${#RESULTS}" "${#GRAPH_BLOCK}" "${#CTX}" "${Q_SAFE:-}"
+printf '{"context": %s}\n' "$(jq -n --arg c "$CTX" '$c')"
+
+# --- best-effort firing ledger (2026-09-27) --------------------------------
+# Records that the hook RAN during a real model call, with the size of what it injected and whether
+# the graph block was included. Append-only, one line per firing, never blocks and never fails:
+# `|| true` everywhere, and the whole block is discarded if the dir is not writable. It exists so
+# that "the hook fires in a live session" is evidence on disk rather than an assumption.
+{
+  LEDGER_DIR="${HERMES_AMEM_LEDGER_DIR:-$HOME/.hermes/state}"
+  mkdir -p "$LEDGER_DIR" 2>/dev/null
+  printf '%s\tchars=%s\tgraph=%s\ttask=%s\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${#CTX}" \
+    "$(printf '%s' "$CTX" | grep -q 'entity-graph context' && echo yes || echo no)" \
+    "$(printf '%s' "${TASK_ID:-}" | tr -c 'A-Za-z0-9._-' '_')" \
+    >> "$LEDGER_DIR/amem-hook-firings.log" 2>/dev/null
+} 2>/dev/null || true
+
+exit 0
