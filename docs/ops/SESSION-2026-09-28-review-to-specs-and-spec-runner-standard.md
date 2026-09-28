@@ -213,6 +213,43 @@ originally wrote, in a **new mode**: `REVIEW_MODE=test` → `--permission-mode b
 the runner now prints whether the tree stayed clean after the run — read-only compliance is provable, not
 trusted. Brief: `/projects/_tmp/amem-research/verify-review-specs-14-15-16-19.md`.
 
+
+### 4.9 The verification review, and the fix it forced (spec-20, `3dbba1b`)
+
+The claude+opus verification review (resumed session, **test mode** — it ran the checks, served a copy of the eval
+store on spare ports, forced a real 500 by moving `fulltext/` aside, drove the real hook with Hermes' own
+background-review prompt, and looped the real cron 11 times against a 500 stub) returned **only spec-16 fully
+closed**. Its HIGH finding, which I then confirmed by reading the scripts myself:
+
+> Every failure appends `INFO: pruned old error body …` **after** the ERROR line (`amem-consolidate-cron.sh:155`
+> calls the prune loop at `:77-88`), and the status judges only `tail -1` (`amem-daily-status.sh:50,54`) — so
+> **once ten bodies exist, every later failure prints `consolidation OK`**: the prolonged outage the alert exists
+> to catch. Nights 1–10 read `FAILED … HTTP 500`; night 11 read `OK`.
+
+**spec-20** fixes both halves: the status decides from the most recent **run line** (`^<ts> ERROR:` or a counter
+line), skipping `INFO:` records; and the cron prunes **before** appending the ERROR line so `tail -1` is
+meaningful for every consumer. Its check drives the **real cron script** for eleven consecutive failures — the
+spec forbids hand-writing the summary, because that shortcut is what hid the defect from check 19. Revert
+evidence: 9 assertions fail with the implementation stashed. Both scripts are installed, each after a drift check
+(status → `~/.hermes/scripts/`, where the Hermes cron job runs it; cron → lnx `~/.local/bin/`, where the timer
+runs it).
+
+The review's remaining findings are queued as their own work, not folded away:
+
+| severity | finding |
+|---|---|
+| MEDIUM | **MCP tool failures are invisible** — `consolidate_memory` returns a *successful* result `{"error":…}` with `isError:false` (`crates/mcp/src/tools.rs:760`, same pattern at `:472,542,589,629,714`), so it never reaches `ApiError::into_response` and never logs |
+| MEDIUM | the hook's **housekeeping skip can never fire** — the list holds the opening words while Hermes' real message continues "…and update the skill library" |
+| MEDIUM | the `ntok<=2` rule is **not** the whole-message equality the commit describes; it skips real short questions (144 of 2,591 in 14 days, e.g. `foca-rec battery`, whose gold items rank 1–2) |
+| LOW | check 16 can pass without touching production (it probes `ssh lnx`, which fails here, then compares the repo against a document) |
+| LOW | check 14 crashes with `FIRST_ARR[0]: unbound variable` against the pre-change script |
+| LOW | graph lines are cut mid-word (only items get word-boundary truncation) |
+| LOW | a success line with `call_failures=7 validated=0` reads `OK` where `consolidate-health.sh` would flag it |
+
+**Timing note**: the 05:00 run uses `curl -m 1800` and was still running at 05:02 (the summary is rotated away by
+the run's own start-up), so it necessarily used spec-14's INFO-after-ERROR ordering. The capture job was moved to
+**05:45** and now polls until the run finishes — a capture firing mid-run reports a false "no body".
+
 ### 4.4 The 05:10 UTC capture (scheduled)
 
 Cron job `23bcb41846db` (one-shot, **script-only — no LLM**, so the degraded chain cannot touch it) runs
