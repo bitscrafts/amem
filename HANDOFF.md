@@ -1,6 +1,37 @@
 # HANDOFF — amem
 
 **Intervention CLOSED 2026-09-24.** Status: **PRODUCTION READY** (two recorded non-blockers).
+
+> **2026-09-28 — A FRONTIER REVIEW OF THE WHOLE REPO, ITS SPECS, AND A STANDARDISED SPEC RUNNER.** The
+> review (Claude Code + Opus 5.5, plan mode, 51 turns, $10.30) is filed at
+> `docs/04-development/2026-09-27-amem-whole-codebase-review-and-improvement-report.md` (12,717 words,
+> per-file coverage table) and stored in amem. Its headline finding: **the store is sound; the path
+> between the store and the model is what is broken** — the model was being fed 140-character
+> headlines, automatic recall reaches only 41% of the items, and the nightly consolidation had been
+> failing with no server-side record while the caller deleted the response body.
+>
+> **Landed and verified:** spec-14 (`5764334`) — every ≥500 now logs once in the single error funnel
+> and the cron **preserves** the failed response body (pruned to 10); the corrected script is
+> **installed on lnx** before the 05:00 UTC run, after a drift check proving the host copy equalled the
+> repo blob. spec-16 (`18598c0`) — the deploy names its features explicitly, so a routine deploy can no
+> longer silently remove the entity-graph lane, and two stale "lane is OFF" claims in HANDOFF/INDEX
+> were corrected with dated updates. spec-15 (the injected block) is verifying; spec-19 (F1's alerting
+> half) is gated and queued; specs 17 and 18 are scaffolds awaiting a decision.
+>
+> **Re-reviewed:** the same reviewer session resumed for spec-14 → verdict **F1 partially closed**:
+> the body preservation is confirmed deployed and sufficient, but **nothing alerts** when the job
+> fails (`amem-daily-status.sh:48-54` judges the night by file mtime, so an ERROR night prints
+> `consolidation ok`), plus five further findings. A one-shot script-only cron (`23bcb41846db`, 05:10
+> UTC) captures the preserved body automatically and stores it in amem.
+>
+> **Standardised:** every spec now runs through one self-contained script
+> (`~/.hermes/skills/spec-author/scripts/spec-run.sh`: lane, model, provider, keys, paths, and six
+> gated phases). Its gate caught **nine** defects on its first day, seven of them in the specs the
+> orchestrator wrote. Full record: `docs/ops/SESSION-2026-09-28-review-to-specs-and-spec-runner-standard.md`.
+>
+> **New everyday-experience blocker (register C123):** a fresh Hermes session now takes **over seven
+> minutes** — the hook costs 77–186 ms, so the cause is the degraded default model chain (C119), each
+> failed provider burning ~90 s. No memory improvement fixes that; it needs a decision on the chain.
 Repo `/projects/amem`. Production **`0.1.0+deb7dd4`** (2026-09-27), `dirty=false`.
 
 > **2026-09-27 (later still) — ENABLED IN PRODUCTION: `AGENT_MEMORY_ENTITY_GRAPH=true` is live** on
