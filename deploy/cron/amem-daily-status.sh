@@ -65,8 +65,17 @@ if [ -s "$SUM" ]; then
   elif [ -n "$RUN_LINE" ]; then
     V=$(verdict "$MT")
     A=$(num "$RUN_LINE" archived); M=$(num "$RUN_LINE" merged); CF=$(num "$RUN_LINE" call_failures)
-    printf 'amem/cron: consolidation %s — %s ago; archived=%s merged=%s call_failures=%s\n' \
-      "$V" "$(age_of "$MT")" "${A:-?}" "${M:-?}" "${CF:-?}"
+    # A run that completed (exit 0, HTTP 200) can still be degraded — nonzero
+    # call_failures means some of the night's LLM calls failed even though the
+    # overall pass "succeeded". Keep the FAILED/OK/MISSED verdict word as-is
+    # (this is not a failure), but do not let that word hide the counter.
+    DEGRADED=""
+    case "${CF:-}" in
+      '' | 0) : ;;
+      *) DEGRADED=" !! DEGRADED(call_failures=$CF)" ;;
+    esac
+    printf 'amem/cron: consolidation %s — %s ago; archived=%s merged=%s call_failures=%s%s\n' \
+      "$V" "$(age_of "$MT")" "${A:-?}" "${M:-?}" "${CF:-?}" "$DEGRADED"
   else
     # spec-20 N3: no ERROR or counter line anywhere in the file (e.g. only
     # INFO: prune lines survived) — say so; never guess OK or FAILED.

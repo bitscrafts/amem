@@ -2,7 +2,11 @@
 # spec-16 R4 — the drift guard: does the repo's OWN deploy path reproduce the
 # binary and config production actually runs? Never deploys, never installs
 # or restarts anything, and never opens the live store. The only network
-# call is a read-only `ssh lnx` probe, skipped loudly when unreachable.
+# call is a read-only `ssh mvcorrea@10.10.10.217` probe (the same host every
+# other deploy/cron script in this repo uses — a bare `ssh lnx` has no host
+# alias configured in this environment and fails every time, which used to
+# make case 3 silently fall through to comparing the repo against a DOCUMENT
+# instead of production). Skipped loudly when the host is unreachable.
 #
 # Cases (run in order, fail-fast — the guard exists to catch drift, so a
 # broken parse must stop the run rather than limp on with garbage inputs):
@@ -18,16 +22,17 @@
 #                          just claimed by the build line).
 #   3. unit-env         — deploy/systemd/amem.service's
 #                          AGENT_MEMORY_ENTITY_GRAPH setting agrees with the
-#                          live unit (via `ssh lnx`, when reachable) or, when
-#                          lnx is unreachable, with the value RECORDED in
-#                          docs/ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md.
-#                          An unreachable host or an unparsable record is a
-#                          reported SKIP with the reason — never a silent
-#                          pass.
+#                          LIVE unit, read over `ssh mvcorrea@10.10.10.217`.
+#                          There is no fallback to a document: when the host
+#                          is unreachable this case is a reported SKIP with
+#                          the reason, printed loudly, and the final verdict
+#                          says so too — it never reads as if production had
+#                          been checked.
 #
 # Usage: bash specs/checks/16-deploy-reproduces-production.sh
-# Exit: 0 if every case PASSes (an explicit, reasoned SKIP counts as pass);
-#       non-zero if any case FAILs.
+# Exit: 0 if every case PASSes or the only non-pass is the reasoned unit-env
+#       SKIP (printed and named in the final line); non-zero if any case
+#       FAILs.
 
 set -uo pipefail
 
@@ -37,7 +42,7 @@ export PATH="/usr/local/cargo/bin:$PATH"
 
 DEPLOY_SCRIPT="deploy/deploy-amem.sh"
 UNIT_FILE="deploy/systemd/amem.service"
-RECORD_DOC="docs/ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md"
+HOST="mvcorrea@10.10.10.217"
 
 FAILURES=0
 fail() {
@@ -170,37 +175,28 @@ echo "  repo unit ($UNIT_FILE): AGENT_MEMORY_ENTITY_GRAPH=$REPO_VALUE"
 LIVE_VALUE=""
 SOURCE=""
 SKIP_UNIT_ENV=0
+SKIP_REASON=""
 
-if ssh -o BatchMode=yes -o ConnectTimeout=5 lnx true >/dev/null 2>&1; then
-  LIVE_LINE="$(ssh -o BatchMode=yes -o ConnectTimeout=5 lnx 'cat ~/.local/share/systemd/user/amem.service 2>/dev/null' | grep -o 'AGENT_MEMORY_ENTITY_GRAPH=[A-Za-z]*' | head -1)"
+if ssh -o BatchMode=yes -o ConnectTimeout=5 "$HOST" true >/dev/null 2>&1; then
+  LIVE_LINE="$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$HOST" 'cat ~/.local/share/systemd/user/amem.service 2>/dev/null' | grep -o 'AGENT_MEMORY_ENTITY_GRAPH=[A-Za-z]*' | head -1)"
   if [ -n "$LIVE_LINE" ]; then
     LIVE_VALUE="${LIVE_LINE#AGENT_MEMORY_ENTITY_GRAPH=}"
   else
     LIVE_VALUE="(absent)"
   fi
-  SOURCE="ssh lnx (live unit)"
+  SOURCE="ssh $HOST (live unit)"
 else
-  echo "  ssh lnx is UNREACHABLE from this environment — falling back to the value RECORDED in $RECORD_DOC"
-  if [ ! -f "$RECORD_DOC" ]; then
-    echo "  SKIP reason: ssh lnx unreachable AND $RECORD_DOC is missing; nothing to compare against"
-    SKIP_UNIT_ENV=1
-  elif grep -q 'the flag is ON in production' "$RECORD_DOC"; then
-    LIVE_VALUE="true"
-    SOURCE="$RECORD_DOC (recorded: 'the flag is ON in production')"
-  elif grep -q 'AGENT_MEMORY_ENTITY_GRAPH=true' "$RECORD_DOC"; then
-    LIVE_VALUE="true"
-    SOURCE="$RECORD_DOC (recorded literal AGENT_MEMORY_ENTITY_GRAPH=true)"
-  elif grep -qi 'AGENT_MEMORY_ENTITY_GRAPH=false\|still absent' "$RECORD_DOC"; then
-    LIVE_VALUE="false"
-    SOURCE="$RECORD_DOC (recorded as absent/false)"
-  else
-    echo "  SKIP reason: ssh lnx unreachable AND $RECORD_DOC has no parsable entity-graph verdict"
-    SKIP_UNIT_ENV=1
-  fi
+  # No fallback to a document: an unreachable host proves nothing about what
+  # production is actually running today, and silently substituting a doc
+  # here is exactly the defect this case was rewritten to remove. Report a
+  # loud, explicit SKIP instead — never a pass dressed up as one.
+  SKIP_UNIT_ENV=1
+  SKIP_REASON="ssh $HOST is UNREACHABLE from this environment — unit-env was NOT checked against production (no document fallback)"
+  echo "  $SKIP_REASON"
 fi
 
 if [ "$SKIP_UNIT_ENV" -eq 1 ]; then
-  echo "SKIPPED: unit-env — reason printed above (not a silent pass, not a failure)"
+  echo "SKIPPED: unit-env — $SKIP_REASON"
 else
   echo "  compared against: $SOURCE -> AGENT_MEMORY_ENTITY_GRAPH=$LIVE_VALUE"
   if [ "$REPO_VALUE" = "$LIVE_VALUE" ]; then
@@ -213,7 +209,12 @@ fi
 # -------------------------------------------------------------------- verdict
 echo
 if [ "$FAILURES" -eq 0 ]; then
-  echo "ALL CASES PASS (build-line, lane-compiled-in, unit-env)"
+  if [ "$SKIP_UNIT_ENV" -eq 1 ]; then
+    echo "CASES PASS: build-line, lane-compiled-in — unit-env SKIPPED ($SKIP_REASON)"
+    echo "NOTE: production was NOT verified this run (host unreachable) — this is not proof of drift-free deploy."
+  else
+    echo "ALL CASES PASS (build-line, lane-compiled-in, unit-env — unit-env verified against the LIVE host)"
+  fi
   exit 0
 else
   echo "$FAILURES case(s) FAILED"

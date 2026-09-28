@@ -173,7 +173,11 @@ while [ "$i" -le 15 ]; do
   run_cron "$STATE_DIR3" >/dev/null 2>&1
   if [ "$i" -eq 1 ]; then
     FIRST_ARR=("$STATE_DIR3"/consolidate-error-*.body)
-    FIRST_FILE="${FIRST_ARR[0]}"
+    if [ ${#FIRST_ARR[@]} -gt 0 ]; then
+      FIRST_FILE="${FIRST_ARR[0]}"
+    else
+      fail "case3: iteration 1 created no consolidate-error-*.body file under $STATE_DIR3"
+    fi
   fi
   sleep 0.05
   i=$((i + 1))
