@@ -4,7 +4,7 @@
 - **Priority**: **HIGH.** The alert added by spec-19 goes **silent after ten failures** — precisely the prolonged
   outage it exists to catch. Found by the verification review, demonstrated end to end, and confirmed here by
   reading the two scripts.
-- **Status**: SPECIFIED — not yet dispatched · *(lifecycle: SPECIFIED → IN PROGRESS → IMPLEMENTED — awaiting review → RE-REVIEWED → DONE)*
+- **Status**: DONE — committed 20260928T050111Z · *(lifecycle: SPECIFIED → IN PROGRESS → IMPLEMENTED — awaiting review → RE-REVIEWED → DONE)*
 - **Source**: `/projects/_tmp/amem-research/opus-review-result-20260928T043210Z.md` (verification review, 2026-09-28), register row C126.
 - **Depends-on**: spec-19 (`19bc865`) and spec-14 (`5764334`) — both landed.
 

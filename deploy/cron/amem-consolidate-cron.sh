@@ -149,10 +149,15 @@ if [ "$http" != "200" ]; then
   errfile="$STATE_DIR/consolidate-error-$(date -u +%Y%m%dT%H%M%SZ)-$$.body"
   if mv -f "$part" "$errfile"; then
     chmod 600 "$errfile" 2>/dev/null || echo "warning: could not chmod 600 $errfile" >&2
+    # spec-20 R4: prune BEFORE the ERROR line is appended, so the ERROR line
+    # stays the last line of the summary even when this failure pushes the
+    # error-body count past ERROR_BODY_KEEP and triggers prune INFO: lines —
+    # tail -1 (used by other consumers, not just amem-daily-status.sh) must
+    # always land on the ERROR line, never on a prune record after it.
+    prune_error_bodies "$STATE_DIR" "$ERROR_BODY_KEEP"
     printf '%s ERROR: consolidate HTTP %s (opts=%s); body preserved at %s\n' \
       "$ts" "$http" "$OPTS" "$errfile" >> "$SUMMARY"
     echo "consolidate failed: HTTP $http; body preserved at $errfile" >&2
-    prune_error_bodies "$STATE_DIR" "$ERROR_BODY_KEEP"
   else
     printf '%s ERROR: consolidate HTTP %s (opts=%s); FAILED to preserve response body\n' \
       "$ts" "$http" "$OPTS" >> "$SUMMARY"
