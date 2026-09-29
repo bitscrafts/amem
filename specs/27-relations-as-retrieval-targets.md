@@ -433,9 +433,9 @@ returns relations, and leave the entity counter dead.
 
 **Part B — measurement (judge calls; Part A green first):**
 
-- [ ] `python3 specs/checks/g5-arm-verdict.py --reproduce-baseline` — the shared verdict script still reproduces the record [guard] (R9)
-- [ ] `bash specs/checks/26h-arms-dump.sh` — spec-26's arm invariants still hold after this spec's changes (reader byte-identical, append-only materials) [guard] (R7)
-- [ ] `bash specs/checks/27r-arm-dump.sh` [guard] — lane-rel dumped; reader byte-identical; base identical; append-only; differs from the entity-only lane (R7)
+- [ ] `python3 specs/checks/g5-arm-verdict.py --reproduce-baseline` — the shared verdict script still reproduces the record (R9)
+- [ ] `bash specs/checks/26h-arms-dump.sh` — spec-26's arm invariants still hold after this spec's changes (reader byte-identical, append-only materials) (R7)
+- [ ] `bash specs/checks/27r-arm-dump.sh` — lane-rel dumped; reader byte-identical; base identical; append-only; differs from the entity-only lane (R7)
 - [ ] `python3 specs/checks/g5-arm-verdict.py --arm lane-rel` — lane-rel judged in both orders, complete (R9)
 - [ ] `python3 specs/checks/27r-default-relations.py` — prints the comparison table; exits 0 iff `DEFAULT_RELATION_TARGETS` equals the R10 rule's outcome (R10)
 - [ ] `[ "$(sha256sum < /projects/_tmp/g5-rerun/verdict.json | cut -d' ' -f1)" = "6f2d00f98294692f6225bcb42adf85b85ec6ea9be95ce3e3a3b7eca6dec45f7e" ]` — on-record verdict not clobbered [guard] (N4)

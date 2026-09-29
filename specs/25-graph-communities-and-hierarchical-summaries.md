@@ -545,7 +545,7 @@ defect.
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` — 0 warnings [guard] (N3)
 - [ ] `cargo clippy --workspace --all-targets --features agent-memory-core/entity-graph,agent-memory-core/llm,agent-memory-server/entity-graph,agent-memory-server/llm,agent-memory-mcp/entity-graph -- -D warnings` [guard] — 0 warnings on the feature-gated code (N3)
 - [ ] `cargo fmt --all -- --check` — formatted [guard] (N3)
-- [ ] `bash specs/checks/25c-incremental-cost.sh` [guard] — on the real corpus with a held-out 10-item delta: incremental regenerates fewer summaries than a full rebuild, evaluates fewer nodes than exist, and stays within 0.02 modularity; zero delta regenerates 0 (R3, R11)
+- [ ] `bash specs/checks/25c-incremental-cost.sh` — on the real corpus with a held-out 10-item delta: incremental regenerates fewer summaries than a full rebuild, evaluates fewer nodes than exist, and stays within 0.02 modularity; zero delta regenerates 0 (R3, R11)
 
 **Part B — summaries and arms (about 261 summary calls):**
 
