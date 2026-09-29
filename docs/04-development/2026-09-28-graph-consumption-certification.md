@@ -224,3 +224,39 @@ So: **injection is certified; the lane is genuinely incremental on content; cons
 demonstrated.** The honest statement is *"the graph lane contributes items the search misses, but no measured
 case yet shows a model using one to answer"* — which is materially better than where this started (a lane
 that only echoed entity names) and still short of the goal.
+
+## 11. The structural gap closed: the graph is now AGENT-INITIATED (2026-09-29)
+
+**Finding that motivated this:** the graph was reachable to an agent **only** as text injected by a host
+hook. Measured: `crates/mcp` had **0** graph references; pi's `agent-memory` skill had **0** graph mentions;
+Claude Code had no amem registration. So consumption could never be certified — a model can only be shown to
+*use* the graph if it can *ask* for it, and nothing could.
+
+**Change** (`a182a4f`): a new MCP tool, `graph_lane`.
+
+```
+GraphLaneInput { query, k = 5, exclude_keys }
+  -> graph_lane_retrieve(query, k + excluded)      (spec-24's lane)
+  -> { "lane": "ok|empty", "items": [ { ..item, matched_entities, entity_count } ] }
+```
+
+- **`exclude_keys`** lets a caller pass the keys it already holds and receive only the graph's *incremental*
+  items — the lane's actual purpose.
+- **Fails open**: an unavailable/sparse graph returns an empty lane, never an error, so a graph-load window
+  cannot break a session (spec-15's precedent).
+- Auth mirrors the other authorized tools; failures log with the tool name (spec-21).
+- `crates/mcp` gained an `entity-graph` passthrough feature, so a build without it compiles the tool out.
+
+**Verified on the real MCP endpoint** (JSON-RPC `tools/list` + `tools/call`, not a unit test):
+
+| check | result |
+|---|---|
+| `tools/list` | `graph_lane` advertised (8 tools total) |
+| `tools/call` | `lane=ok`, **3 items**, each labelled `via ['Concept Graph','EDGES']` |
+| `exclude_keys` | honoured — excluded keys absent from the response |
+| gate | lint 0, fmt 0, workspace tests green (46 binaries, 0 failures) |
+
+**What this changes for certification:** the question moves from *"does the model use what it is given?"* to
+*"does the model choose to ask?"* — a far stronger and now testable signal. The remaining measured defect
+(recorded, not hidden): the lane can still return `amem-hold/*` bookkeeping; filtering by type belongs in the
+lane's own ranking, not in each caller.
