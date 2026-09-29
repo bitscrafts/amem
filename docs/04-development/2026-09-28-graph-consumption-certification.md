@@ -110,3 +110,61 @@ The correct test, automated in the analysis script, is a three-step conjunction 
 performed: (1) build the graph-only key set = entity keys **minus** the shared items; (2) intersect it with
 what each arm actually cited; (3) only a non-empty (1) ∩ (2) for ON and empty for OFF is CONSUMED.
 For this question the graph-only set is **empty**, which is the defect — not the test.
+
+## 8. Fix #4 applied, and the certification re-run (2026-09-28/29)
+
+**Fix #4 landed** (`5f2b7d9`, deployed `0.1.0+6d1ea92`): the hook now queries `/graph-lane` (spec-24) —
+**items the graph selected** — instead of `graph-context` (entity names). It **excludes by key** whatever the
+base search already returned, so the block cannot duplicate the items. Three defects in the fix itself were
+caught by driving the real hook: bash collapsed `\s` to `\s` inside the jq program (jq rejected the invalid
+escape; `2>/dev/null` swallowed it, so the block rendered empty); the header-append was lost so `LANE_BLOCK`
+was computed and never added to `CTX` (arms byte-identical); and truncation cut mid-word. All three fixed.
+
+**Re-run result: still INCONCLUSIVE — and now for a different, better-understood reason.**
+
+| what changed | before fix #4 | after fix #4 |
+|---|---|---|
+| arms differ? | yes (926 B) | yes (875 B: ON 2608 B, OFF 1733 B) |
+| graph-only keys reachable ONLY with the block | **0** (duplicated the items) | **4** |
+| graph-only keys the model CITED | 0 | **0** |
+| verdict | INCONCLUSIVE | **INCONCLUSIVE** |
+
+So the block now carries content the items do not — the defect it was meant to fix is fixed — **but the model
+still answers from the shared item and does not cite the graph-only content.** Injection is proven; consumption
+is not. Two questions were tried (a concept-graph link; an mcp-server failure signature) with a preflight
+confirming graph-only content existed for the second (3 keys) — neither arm cited it.
+
+### The next defect, now visible: the lane's items are low quality
+
+Inspecting what the lane actually returns for both test queries:
+
+```
+implementation/spec03-failure-analysis        | via Item A
+pii/analysis/026-codebase-phase5-plan         | via Item A
+amem-hold/801b834e83f42358                    | via Item A     <- a withheld conflict plan, not content
+amem-hold/342507dbc71553a8                    | via Item A     <- same
+```
+
+**The matching entities are `Item A` / `Item B`** — generic labels — and half the returned items are
+`amem-hold/*` withheld conflict plans, which are bookkeeping, not answers. So the entity→items edge that
+spec-24 walks is dominated by junk entities, and the lane surfaces bookkeeping. **This is the same
+bookkeeping-pollution defect spec-18 R1 targets**, arriving through the graph instead of the recall pool.
+
+That, not the injection shape, is what blocks consumption: a model given four bookkeeping items will cite the
+one real item it was also given.
+
+## 9. Honest production verdict (2026-08-29)
+
+- **Not production-ready.** Consumption is uncertified, the lane's items are polluted by `amem-hold/*` and
+  generic `Item A/B` entities, and G5 remains +0.44 against a +0.50 bar.
+- **What IS solid:** the retrieval lane exists and is reachable (spec-24, `d3d743f`); it cannot harm
+  (`lost=0` structurally, gain 7); the base path is byte-identical and the lane is feature-gated; the hook
+  injects lane items with graph-only content; every claim above is from a command, not a document.
+- **What is missing, ranked:** (1) entity quality — `Item A`/`Item B`/amem-hold must not match; (2) the lane
+  must exclude non-content types (bookkeeping) by construction; (3) consumption re-certification with a
+  question whose graph-only item is *content*, not bookkeeping; (4) spec-17's order-averaged G5 re-judge to
+  see whether the improvements move the number.
+- **Would one more Opus review fix it?** It would help *rank and verify* these four, but it is not the
+  missing ingredient: the blocker is a measured defect (junk entities), identified here, not a question
+  needing fresh analysis. Better use of a review: have Opus audit the **entity extraction + match quality**
+  path, since that is the unexamined layer both remaining defects trace to.
