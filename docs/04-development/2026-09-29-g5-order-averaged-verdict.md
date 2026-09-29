@@ -35,6 +35,19 @@ answers are reused across orders, so order-parity cost 40 extra judge calls, not
 
 ## The verdict
 
+**Both populations, so the numbers compare with the record** (CLEAN = gold retrieved in top-k AND
+graph-covered, exactly as `entity_grade` computes it — 36 of 40):
+
+| population | n | base | graph | GAIN | w/l/t | slot bias (B−A) |
+|---|---|---|---|---|---|---|
+| ALL (confounded) | 40 | 7.825 | 8.175 | **+0.350** | 13/4/23 | +0.025 |
+| **CLEAN (comparable)** | **36** | **8.153** | **8.528** | **+0.375** | **11/3/22** | **−0.014** |
+| *on record, single-order, CLEAN* | *36* | *8.25* | *8.69* | *+0.44* | — | *(bias present)* |
+
+The like-for-like comparison is CLEAN vs CLEAN: **+0.375 order-averaged against +0.44 single-order** — both
+FAIL, and the difference is the confound's fingerprint. Note the slot bias on CLEAN is now **−0.014**: the
+preference is gone, slightly negative, i.e. pure noise.
+
 | measurement | value |
 |---|---|
 | population | 40 questions (all judged in both orders) |
