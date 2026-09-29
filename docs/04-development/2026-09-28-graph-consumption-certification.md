@@ -377,3 +377,46 @@ relationship, and the graph adds little on top. That is a product finding, not a
 remaining gap is not plumbing — it is that **the graph's marginal value over a good keyword search has not
 been shown to exceed its cost.** The next decisive experiment is not another integration: it is spec-17's
 order-averaged G5 re-judge, now that a real reader exists.
+
+## 15. Why the agent does not reach for the graph — a mechanism, from the gate logs
+
+The gate records for all three runs say the same thing:
+
+```
+TASK START (gate-enforced) ... first_tool=tool_search
+  Queried agent-memory with the task's own terms, got 5 context hit(s)
+```
+
+**Every run begins with 5 memory items already injected at task start** (the pre-LLM hook, plus Hermes' own
+tool_search). So by the time the agent decides what to do, it is holding context it did not ask for. In runs A
+and B that was evidently *enough* — the agent answered from it and stopped.
+
+That is the mechanism behind the non-use, and it reframes the remaining work: the graph tool does not compete
+with an empty context, it competes with **five items the hook already supplied**. Two consequences:
+
+1. **A tool that duplicates the injected items will never be called.** With `exclude_keys` the caller can
+   request only the increment — but nothing tells the agent the increment exists.
+2. **The cheapest place to make the graph useful is the injection, not the tool.** The hook already runs on
+   every turn; if its block carried graph-selected items the agent lacked (rather than entity names it
+   already had), the graph would reach the model without requiring a decision. That is exactly fix #4, and
+   the measurement above says the *tool* is the weaker lever of the two.
+
+## 16. Bottom line (2026-09-29)
+
+The plumbing is complete and certified at every mechanical layer; the marginal value is not.
+
+| | |
+|---|---|
+| graph participates in retrieval | CERTIFIED (spec-24 `d3d743f`) — selects items, cannot harm |
+| graph reachable via MCP + Hermes bridge | CERTIFIED (`a182a4f`) — live in production |
+| agent calls it when asked | CERTIFIED |
+| agent reaches for it unprompted | **NOT DEMONSTRATED** — 0/2 clean runs; mechanism identified (§15) |
+| graph improves answers | **NOT MEASURED** — G5 +0.44 vs +0.50; run B traced the relation correctly without it |
+
+**Next decisive experiment, in order:**
+1. **spec-17's order-averaged G5 re-judge** — the only thing that can say whether the graph helps. Everything
+   mechanical is already in place and verified.
+2. If (1) shows a gain, put graph-selected items **into the hook's injection** (§15) rather than relying on
+   the agent to call a tool.
+3. If (1) shows no gain, the honest product call is that the graph stays an optional, off-by-default lane —
+   and that is a result, not a failure.
