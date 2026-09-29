@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 25-certify-by-fact.sh — the DEFINITIVE consumption test: TOKEN-BASED, not key-citation.
+# graph-cert-by-fact.sh — the DEFINITIVE consumption test: TOKEN-BASED, not key-citation.
 #
 # Why this instrument and not the earlier one: "did the arm cite key X" is a weak signal — a model may
 # cite or omit a key it holds (that error nearly flipped a verdict twice). A distinctive TOKEN (a commit
@@ -15,12 +15,12 @@
 # The token is chosen from a LANE-ONLY item that the base search does NOT return, i.e. content whose only
 # route to the model is the graph. That is exactly what "the graph facilitates the work" means.
 #
-# Usage: 25-certify-by-fact.sh "<question>" "<token-regex>"
+# Usage: graph-cert-by-fact.sh "<question>" "<token-regex>"
 set -uo pipefail
 REPO=/projects/amem
 HOOK="$HOME/.hermes/hooks/agent-memory-pre.sh"
-Q="${1:?usage: 25-certify-by-fact.sh \"<question>\" \"<token-regex>\"}"
-TOKEN="${2:?usage: 25-certify-by-fact.sh \"<question>\" \"<token-regex>\"}"
+Q="${1:?usage: graph-cert-by-fact.sh \"<question>\" \"<token-regex>\"}"
+TOKEN="${2:?usage: graph-cert-by-fact.sh \"<question>\" \"<token-regex>\"}"
 WORK=/projects/_tmp/fact-cert-$(date -u +%Y%m%dT%H%M%SZ); mkdir -p "$WORK"
 say(){ printf '%s\n' "$*" | tee -a "$WORK/report.txt"; }
 

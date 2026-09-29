@@ -22,12 +22,12 @@ health — **no graph tool**. So pi and Claude cannot consume graph insights eve
 
 ## 2. The two-arm consumption test (apparatus verified, result honest)
 
-`specs/checks/25-certify-graph-consumption.sh` runs a real agent session twice, differing only in
+`specs/checks/graph-cert-consumption.sh` runs a real agent session twice, differing only in
 `AGENT_MEMORY_GRAPH_IN_CONTEXT` (1 = block injected, 0 = no block), on a question whose answer needs a
 *relationship* rather than a lookup. The OFF arm is the **control**: if both arms answer correctly, the
 graph was not what supplied the answer.
 
-- **Apparatus control** (`25-control-arms-differ.sh`): PASS — ON = 2659 B *with* the graph block, OFF = 1733 B
+- **Apparatus control** (`graph-cert-control-arms.sh`): PASS — ON = 2659 B *with* the graph block, OFF = 1733 B
   without; a real 926-byte delta. The arms genuinely differ, so the test is not vacuous.
 - **Result:** both arms cited the SAME item key
   (`amem/findings/concept-graph-remeasured-then-disabled-2026-09-25`).
@@ -75,8 +75,8 @@ produced (overlap, delta 0-5).
 
 ## 5. Re-certification procedure (after the fixes)
 
-1. `bash specs/checks/25-control-arms-differ.sh` — arms must differ (apparatus).
-2. `bash specs/checks/25-certify-graph-consumption.sh "" hermes` — the ON arm must cite a graph-sourced key
+1. `bash specs/checks/graph-cert-control-arms.sh` — arms must differ (apparatus).
+2. `bash specs/checks/graph-cert-consumption.sh "" hermes` — the ON arm must cite a graph-sourced key
    the OFF arm does not, on a query where the graph-only delta is non-zero.
 3. Assert `graph=<n>e/<m>r` in the access log has **m > 0** for the test query, and that the block is not
    truncated before its relations.
@@ -94,7 +94,7 @@ produced (overlap, delta 0-5).
 ## 7. A trap worth recording: "a key appears in the ON arm" is NOT consumption
 
 Two hand-readings of the two-arm output nearly flipped this verdict to CONSUMED, and both were wrong —
-each for a different reason. Both are now encoded in `specs/checks/25-analyse-certification.sh`.
+each for a different reason. Both are now encoded in `specs/checks/graph-cert-analyse.sh`.
 
 - **Trap A — citing ≠ having.** The ON arm cited `synthesis/workspace/d1/concept_graph` and the OFF arm did
   not. That *looks* like the graph supplied it. It did not: that key is the **first of the three items both
