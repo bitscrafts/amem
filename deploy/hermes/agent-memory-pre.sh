@@ -82,7 +82,7 @@ MAX_CTX="${AGENT_MEMORY_MAX_CTX:-4000}"   # cap injected context so a runaway se
 GRAPH_IN_CTX="${AGENT_MEMORY_GRAPH_IN_CONTEXT:-1}"   # 1 = inject graph context, 0 = off
 ITEM_CHARS=600   # cap for each item's rendered content (R1, spec-15): word-boundary truncated, never a mid-word headline cut
 GRAPH_CHARS=600   # cap for the graph block alone (R2, spec-15)
-LANE_CHARS="${AGENT_MEMORY_LANE_CHARS:-700}"   # cap for the graph-LANE block (fix #4)
+LANE_CHARS="${AGENT_MEMORY_LANE_CHARS:-900}"   # cap for the graph-LANE block (fix #4)
 N_LANE=0
 # Runtime clamp (R2): the graph block can never exceed 25% of MAX_CTX, so a
 # smaller MAX_CTX (tests) tightens the graph cap proportionally.
@@ -408,7 +408,9 @@ if [ "$GRAPH_IN_CTX" != "0" ] && [ -n "${Q_SAFE:-}" ]; then
     LANE_BLOCK="$(printf '%s' "$LBODY" | jq -r --argjson n "$LANE_CHARS" '
       if (.lane // "") == "ok" and ((.items // []) | length) > 0 then
         ([.items[]? |
-           "  * " + ((.content // .title // "") | gsub("[[:space:]]+"; " "))[0:100]
+           select((.key // "") | startswith("amem-hold/") | not)
+           | select((((.content // "") | test("^WITHHELD CONFLICT PLAN")) | not))
+           | "  * " + ((.content // .title // "") | gsub("[[:space:]]+"; " "))[0:220]
            + "  [via " + ((.matched_entities // []) | join(", ")) + "]" + "  (" + (.key // "?") + ")"]
         ) | join("\n")
       else empty end' 2>/dev/null)"

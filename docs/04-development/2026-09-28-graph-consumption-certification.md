@@ -179,3 +179,48 @@ one real item it was also given.
   missing ingredient: the blocker is a measured defect (junk entities), identified here, not a question
   needing fresh analysis. Better use of a review: have Opus audit the **entity extraction + match quality**
   path, since that is the unexamined layer both remaining defects trace to.
+
+## 10. Fix #4 verified by measurement; a corrected reading of the lane's value
+
+**The hook change works** (`daddd294`, plus the 220-char snippet + `LANE_CHARS=900` to stop it cutting the
+fact off). With bookkeeping filtered (`amem-hold/*` and `WITHHELD CONFLICT PLAN` excluded at render), the
+block now carries real content, e.g. for "E-FW1 collection run":
+
+```
+  * MDNS DISCOVERY FEATURE COMPLETE (2026-08-18): spec-04 ... ALL 13 master exit criteria PASS ...
+    [via Cast Status Block]  (chromecast-tv-mirror/implementation/mdns-discovery-complete)
+```
+
+### The lane's incremental value — measured over 12 queries (4 items each, 48 items)
+
+| measurement | value |
+|---|---|
+| lane items already in base search | **4 / 48 (8%)** |
+| `amem-hold/*` bookkeeping | 9 / 48 (19%) |
+| NOT in base search (any type) | 44 / 48 (92%) |
+| **NOT in base search AND content** | **38 / 48 — mean 3.17 of 4 per query** |
+
+**The lane is substantially incremental, not redundant** — the opposite of the earlier one-sample reading.
+(An intermediate draft of this section said "the lane is mostly redundant"; the numbers above contradict it
+and the sentence was removed. That is the third correction of a claim in this report, all from the same
+cause: generalising from one query.)
+
+### But consumption STILL fails, and the reason is now precise
+
+Despite 38 incremental content items, the fact-based test could not discriminate on the cases tried:
+
+| question | lane-only token | ON | OFF | usable? |
+|---|---|---|---|---|
+| E-FW1 collection run | `E-FW1` | 0 | 0 | no — not in the block |
+| amem observability session | `b8ffe3b…` | 0 | 0 | no — not in the block |
+| laguna context | `32768` / `46047` | 4 / 2 | 2 / 1 | no — **also in the shared items** |
+| conflict detector | `3800` | 2 | 2 | no — also in the shared items |
+
+The mechanism: for the queries tried, the lane's incremental items are **topically related but do not carry
+the answer** to the question asked — while the item that *does* carry it is already in the base results, so
+both arms have it. The lane adds neighbours, and the model answers from the item.
+
+So: **injection is certified; the lane is genuinely incremental on content; consumption is still not
+demonstrated.** The honest statement is *"the graph lane contributes items the search misses, but no measured
+case yet shows a model using one to answer"* — which is materially better than where this started (a lane
+that only echoed entity names) and still short of the goal.
