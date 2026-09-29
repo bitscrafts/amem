@@ -145,10 +145,21 @@ amem-hold/801b834e83f42358                    | via Item A     <- a withheld con
 amem-hold/342507dbc71553a8                    | via Item A     <- same
 ```
 
-**The matching entities are `Item A` / `Item B`** — generic labels — and half the returned items are
-`amem-hold/*` withheld conflict plans, which are bookkeeping, not answers. So the entity→items edge that
-spec-24 walks is dominated by junk entities, and the lane surfaces bookkeeping. **This is the same
-bookkeeping-pollution defect spec-18 R1 targets**, arriving through the graph instead of the recall pool.
+**CORRECTION (2026-09-29, measured over 6 queries, not 1).** The paragraph above was written from a single
+query and overstated the case. Measured on 6 queries (4 items each, 24 items total):
+
+| measurement | value |
+|---|---|
+| queries returning generic `Item A`/`Item B` labels | **1 of 6** |
+| `amem-hold/*` items returned | **3 / 24 (12.5%)** — not "half" |
+| entity labels on the other 5 queries | **meaningful** (e.g. `via Claude Code, Hermes, JSONL session logs`) |
+
+What is real: on a query whose corpus text contains **generic placeholder strings** ("Item A", "Item B"),
+entity extraction picks those up as entities, so the lane matches bookkeeping. On normal queries the lane's
+labels are informative and the items are content. So this is a **narrow defect localised to placeholder
+entities**, not a general pollution of the lane — and it is the same class spec-18 R1 targets, arriving
+through the graph instead of the recall pool. Ranked fix: exclude generic `Item <letter>` entities and
+non-content types (`amem-hold/*`) from the lane's match set.
 
 That, not the injection shape, is what blocks consumption: a model given four bookkeeping items will cite the
 one real item it was also given.
