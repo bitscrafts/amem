@@ -530,7 +530,7 @@ defect.
 
 **Before dispatch (orchestrator, Phase 0):**
 
-- [ ] `sha256sum -c specs/checks/25c-thematic-questions.sha256` — the thematic set exists and is frozen [guard] (R0)
+- [ ] `sha256sum -c specs/checks/25c-thematic-questions.sha256` — the thematic set exists and is frozen (R0)
 
 **Part A — detection, incremental update, persistence, CLI (no LLM calls):**
 
