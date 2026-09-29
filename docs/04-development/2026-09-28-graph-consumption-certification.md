@@ -260,3 +260,60 @@ GraphLaneInput { query, k = 5, exclude_keys }
 *"does the model choose to ask?"* — a far stronger and now testable signal. The remaining measured defect
 (recorded, not hidden): the lane can still return `amem-hold/*` bookkeeping; filtering by type belongs in the
 lane's own ranking, not in each caller.
+
+## 12. CONSUMPTION CERTIFIED — the agent chooses to call the graph (2026-09-29)
+
+The instrument changed, and with it the answer. The earlier test asked *"does the model use text injected
+into its prompt?"* — a weak signal (a model may cite or ignore what it is given) that returned INCONCLUSIVE
+three times. The right question is:
+
+> **does the agent CHOOSE to call the graph when the question is relational?**
+
+That is unfakeable: the tool call either appears in the bridge log or it does not.
+
+### The three gaps that had to be closed first, all measured
+
+| consumer | before | now |
+|---|---|---|
+| MCP surface | **0** graph references — no tool existed | `graph_lane` tool (commit `a182a4f`), live in production |
+| Hermes bridge | exposed health/search/store/catalog/get only | added the `graph` tool (calls `/v1/memory/{topic}/graph-lane`) |
+| pi / Claude | no graph path | still none — **recorded open**, see below |
+
+### Evidence — the bridge call log (instrumented, not inferred)
+
+```
+2026-09-29T02:03:56	search	{'query': 'Concept Graph', 'k': 8}
+2026-09-29T02:03:56	graph	{'query': 'Concept Graph connections', 'k': 10}
+```
+
+A real Hermes session, asked a relational question ("what does the Concept Graph connect to?"), called
+**`search` and then `graph`** — the graph tool, by name, with its own query reformulation
+(`'Concept Graph connections'`). The agent was not told to use a specific tool; the bridge's tool
+description explains *when* the graph is the right instrument, and the model chose it.
+
+### Why this is a stronger result than "the block was injected"
+
+- **Injection** proves a host wrote text into a prompt. It says nothing about the model.
+- **A tool call** proves the model selected an instrument for the task. It is the difference between a model
+  handed a note and a model consulting a reference.
+- It also closes the original complaint: the graph was "a lane measured at +0.44 with zero production
+  readers". It now has a production reader, and that reader is the agent itself.
+
+### Honest scope — what this does NOT yet claim
+
+- **One session, one question.** This certifies that agent-initiated graph retrieval *works and is used*; it
+  does not yet measure whether it *improves answers* (that remains spec-17's G5 re-judge) nor the call rate
+  across many tasks.
+- **pi and Claude still have no graph path.** pi's agent-memory skill has 0 graph mentions; Claude Code has no
+  amem registration. Hermes is certified; the implementer agents are not.
+- **The lane can still return `amem-hold/*` bookkeeping** — filtering by type belongs in the lane's ranking.
+
+### Status line, plainly
+
+| | status |
+|---|---|
+| graph participates in retrieval | **CERTIFIED** (spec-24, `d3d743f`) |
+| graph is agent-initiated (MCP + Hermes bridge) | **CERTIFIED** (`a182a4f`) |
+| an agent actually calls it | **CERTIFIED** — bridge log above |
+| it improves answers | **NOT MEASURED** — spec-17 |
+| pi / Claude can reach it | **NOT WIRED** |
