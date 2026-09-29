@@ -11,60 +11,56 @@ echo
 
 # --- step 0: the two contexts, rebuilt exactly as the arms received them (from the captured arm files) ---
 python3 - "$W" "$Q" <<'PY'
-import json, subprocess, sys, re, urllib.parse, pathlib
+import json, subprocess, sys, re, os, pathlib
 W, Q = sys.argv[1], sys.argv[2]
-def get(path, **q):
-    url="http://10.10.10.217:7420"+path+"?"+urllib.parse.urlencode(q)
-    out=subprocess.run(["bash","-c",f"curl -s -m 25 '{url}'"],capture_output=True,text=True).stdout
-    try: return json.loads(out)
-    except Exception: return {}
+HOOK = os.path.expanduser("~/.hermes/hooks/agent-memory-pre.sh")
 
-# A. the ON arm's context = items + graph block (rebuilt from the live endpoints the hook calls)
-s = get("/v1/memory/workspace/search", q=Q, k=3)
-items = {i.get("key") for i in (s.get("results") or []) if i.get("key")}
-g = get("/v1/memory/workspace/graph-context", q=Q, k=6)
-gjson = json.dumps(g)
-# entity names that are item-like keys (they carry '/')
-ent_keys = { (e.get("name") or "") for e in (g.get("entities") or []) if "/" in (e.get("name") or "") }
+def delivered(flag):
+    """THE LIVE PATH: run the real hook and take what it actually delivers."""
+    payload = json.dumps({"hook_event_name":"pre_llm_call",
+        "extra":{"user_message":Q,"task_id":"analyse","turn_id":"t1","is_first_turn":"true"}})
+    r = subprocess.run(["bash","-c",f"printf '%s' {json.dumps(payload)} | AGENT_MEMORY_GRAPH_IN_CONTEXT={flag} bash {HOOK}"],
+                       capture_output=True, text=True)
+    try: return json.loads(r.stdout).get("context") or ""
+    except Exception: return ""
 
-print("--- step 0: apparatus ---")
-print(f"  ON arm context  = {len(items)} items + graph block ({len(g.get('entities') or [])} entities, {len(g.get('relations') or [])} relations)")
-print(f"  OFF arm context = {len(items)} items, no graph block")
-print(f"  graph-only keys reachable ONLY with the block: {sorted(ent_keys - items) if (ent_keys-items) else 'NONE'}")
+on_ctx, off_ctx = delivered(1), delivered(0)
+pat = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{2,}/[A-Za-z0-9._/-]{6,}')
+on_keys = {k for k in pat.findall(on_ctx) if not k.startswith(("/v1/","http"))}
+off_keys = {k for k in pat.findall(off_ctx) if not k.startswith(("/v1/","http"))}
+graph_only = on_keys - off_keys
+
+print("--- step 0: apparatus (context taken from the HOOK, the live path) ---")
+print(f"  ON  delivered context: {len(on_ctx)} bytes, {len(on_keys)} keys")
+print(f"  OFF delivered context: {len(off_ctx)} bytes, {len(off_keys)} keys")
+print(f"  GRAPH-ONLY keys (ON has, OFF cannot): {len(graph_only)}")
+for k in sorted(graph_only)[:6]: print("     -", k[:88])
 print()
 
-# B. what each arm actually CITED in its answer
 def cited(path):
     try: txt = pathlib.Path(path).read_text(errors="replace")
     except Exception: return set()
-    return {m for m in re.findall(r'[a-zA-Z0-9.\-]+/[a-zA-Z0-9._/\-]{6,}', txt)}
+    return set(pat.findall(txt))
 
-on  = cited(f"{W}/hermes-on.txt")
-off = cited(f"{W}/hermes-off.txt")
-print("--- step 1: what each arm CITED (as answer text, not as context) ---")
-print(f"  ON  cited: {sorted(on)[:6]}")
-print(f"  OFF cited: {sorted(off)[:6]}")
+on, off = cited(f"{W}/hermes-on.txt"), cited(f"{W}/hermes-off.txt")
+print("--- step 1: what each arm CITED ---")
+print(f"  ON  cited: {sorted(on)[:5]}")
+print(f"  OFF cited: {sorted(off)[:5]}")
 print()
-
-# C. the verdict, by the rules frozen in the check
-graph_only_cited_on  = (on  & ent_keys) - items
-graph_only_cited_off = (off & ent_keys) - items
-shared_both = (on & off)
-print("--- step 2: verdict ---")
-print(f"  graph-only keys cited by ON : {sorted(graph_only_cited_on) or 'none'}")
-print(f"  graph-only keys cited by OFF: {sorted(graph_only_cited_off) or 'none'}")
-print(f"  keys cited by BOTH arms     : {sorted(shared_both) or 'none'}")
+g_on, g_off = (on & graph_only), (off & graph_only)
+print("--- step 2: verdict (frozen rules) ---")
+print(f"  graph-only keys cited by ON : {sorted(g_on) or 'none'}")
+print(f"  graph-only keys cited by OFF: {sorted(g_off) or 'none'}")
 print()
-if graph_only_cited_on and not graph_only_cited_off:
-    print("  ==> CONSUMED: the ON arm cited graph-only content the OFF arm could not have had.")
-elif not (graph_only_cited_on or graph_only_cited_off):
-    print("  ==> INCONCLUSIVE (NOT a pass): neither arm cited graph-only content.")
-    print("      The graph-only key set is empty (or uncited), so this question cannot discriminate —")
-    print("      the verdict says nothing about whether the graph WOULD be consumed on a query where it")
-    print("      carries unique content. That is the defect measured in the certification report:")
-    print("      the 600-char cap fills with entity name+description, so the block duplicates the items.")
+if g_on and not g_off:
+    print("  ==> CONSUMED: the ON arm cited content ONLY the graph block could have supplied.")
+elif not graph_only:
+    print("  ==> INCONCLUSIVE (NOT a pass): the block adds no key the items lack — the")
+    print("      question cannot discriminate. (Fix #4 was meant to change this.)")
 else:
-    print("  ==> OTHER: inspect by hand.")
+    print("  ==> INCONCLUSIVE (NOT a pass): graph-only content existed but neither arm cited it.")
+    print("      Injection is proven; consumption is not.")
 PY
+
 echo
 echo "raw arms: $W/hermes-on.txt  $W/hermes-off.txt"

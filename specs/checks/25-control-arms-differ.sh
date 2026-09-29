@@ -18,7 +18,7 @@ for flag in 1 0; do
 try:
     d=json.load(sys.stdin); print(d.get("context") or "")
 except Exception: print("")' 2>/dev/null)"
-  has_graph="no"; printf '%s' "$ctx" | grep -q "entity-graph context" && has_graph="yes"
+  has_graph="no"; printf '%s' "$ctx" | grep -qE "entity-graph context|graph lane" && has_graph="yes"
   echo "   flag=$flag  context_bytes=$(printf '%s' "$ctx" | wc -c)  graph_block=$has_graph"
   printf '%s' "$ctx" > "/tmp/arm-$flag.ctx"
 done
@@ -31,7 +31,7 @@ if [ "$A" = "$B" ]; then
   exit 1
 else
   echo "   VERDICT: ARMS DIFFER — the apparatus is sound."
-  echo "            ON  : $(printf '%s' "$A" | wc -c) bytes, graph block present: $(printf '%s' "$A" | grep -c 'entity-graph context')"
-  echo "            OFF : $(printf '%s' "$B" | wc -c) bytes, graph block present: $(printf '%s' "$B" | grep -c 'entity-graph context')"
+  echo "            ON  : $(printf '%s' "$A" | wc -c) bytes, graph block present: $(printf '%s' "$A" | grep -cE 'entity-graph context|graph lane')"
+  echo "            OFF : $(printf '%s' "$B" | wc -c) bytes, graph block present: $(printf '%s' "$B" | grep -cE 'entity-graph context|graph lane')"
   echo "            delta: $(( $(printf '%s' "$A" | wc -c) - $(printf '%s' "$B" | wc -c) )) bytes — that delta is what the test measures"
 fi

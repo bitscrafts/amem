@@ -82,6 +82,8 @@ MAX_CTX="${AGENT_MEMORY_MAX_CTX:-4000}"   # cap injected context so a runaway se
 GRAPH_IN_CTX="${AGENT_MEMORY_GRAPH_IN_CONTEXT:-1}"   # 1 = inject graph context, 0 = off
 ITEM_CHARS=600   # cap for each item's rendered content (R1, spec-15): word-boundary truncated, never a mid-word headline cut
 GRAPH_CHARS=600   # cap for the graph block alone (R2, spec-15)
+LANE_CHARS="${AGENT_MEMORY_LANE_CHARS:-700}"   # cap for the graph-LANE block (fix #4)
+N_LANE=0
 # Runtime clamp (R2): the graph block can never exceed 25% of MAX_CTX, so a
 # smaller MAX_CTX (tests) tightens the graph cap proportionally.
 _GRAPH_CAP=$(( MAX_CTX / 4 ))
@@ -379,34 +381,81 @@ $RESULTS"
 # Fail-open at every step: a non-200, unparseable JSON, `"graph":"empty"`, or
 # an empty entity list contributes NOTHING and never an error message.
 GRAPH_BLOCK=""
+# FIX #4 (2026-09-28 certification): query the ITEM-RETURNING lane, not the describe-only
+# graph-context. Measured cause of the failed certification: graph-context lists entities
+# BEFORE relations and then truncates at GRAPH_CHARS (~6 entities x ~100 chars = the whole
+# cap), so the block shipped entity NAMES that the injected items already contained and cut
+# the relations -- the only novel content. Result: 46% of firings carried entity names the
+# items already had, and the two-arm consumption test could not discriminate (INCONCLUSIVE).
+#
+# /graph-lane returns ITEMS the graph selected, each labelled with the entities that led to
+# it -- content the items alone may not contain. We EXCLUDE the keys the base search already
+# returned, so the block can never duplicate the items above it.
+LANE_BLOCK=""
+LANE_KEYS=""
 if [ "$GRAPH_IN_CTX" != "0" ] && [ -n "${Q_SAFE:-}" ]; then
-  GRAW="$(curl -s -m "$PROBE_TIMEOUT_S" -w '\n%{http_code}' \
-    "$MEMORY_URL/v1/memory/workspace/graph-context" \
-    --get --data-urlencode "q=$Q_SAFE" --data-urlencode "k=6" 2>/dev/null)"
-  GCODE="${GRAW##*$'\n'}"
-  GBODY="${GRAW%$'\n'*}"
-  if [ "$GCODE" = "200" ] && [ -n "$GBODY" ]; then
-    # counts for the memory-access indicator (best-effort; 0 on any parse failure)
-    N_ENTS="$(printf '%s' "$GBODY" | jq -r '(.entities // []) | length' 2>/dev/null || echo 0)"
-    N_RELS="$(printf '%s' "$GBODY" | jq -r '(.relations // []) | length' 2>/dev/null || echo 0)"
-    GRAPH_BLOCK="$(printf '%s' "$GBODY" | jq -r '
-      if (.graph // "") == "ok" and ((.entities // []) | length) > 0 then
-        ([.entities[]? | "  - [\(.type // "?")] \(.name // "?") — \((.description // "")[0:150])"]
-         + [.relations[]? | "  - relation: \(.source // "?") -> \(.target // "?")  \((.description // "")[0:90])"]
+  # keys already in the injected items -> excluded from the lane so it cannot repeat them
+  LANE_KEYS="$(printf '%s' "${RESULTS:-}" | grep -oE '^  - [^:]+' 2>/dev/null | sed 's/^  - //' | paste -sd, - 2>/dev/null || true)"
+  LRAW="$(curl -s -m "$PROBE_TIMEOUT_S" -w '\n%{http_code}' \
+    "$MEMORY_URL/v1/memory/workspace/graph-lane" \
+    --get --data-urlencode "q=$Q_SAFE" --data-urlencode "k=4" \
+    ${LANE_KEYS:+--data-urlencode "exclude_keys=$LANE_KEYS"} 2>/dev/null)"
+  LCODE="${LRAW##*$'\n'}"
+  LBODY="${LRAW%$'\n'*}"
+  if [ "$LCODE" = "200" ] && [ -n "$LBODY" ]; then
+    N_LANE="$(printf '%s' "$LBODY" | jq -r '(.items // []) | length' 2>/dev/null || echo 0)"
+    # relations first: they carry the relationship the entity names do not
+    LANE_BLOCK="$(printf '%s' "$LBODY" | jq -r --argjson n "$LANE_CHARS" '
+      if (.lane // "") == "ok" and ((.items // []) | length) > 0 then
+        ([.items[]? |
+           "  * " + ((.content // .title // "") | gsub("[[:space:]]+"; " "))[0:100]
+           + "  [via " + ((.matched_entities // []) | join(", ")) + "]" + "  (" + (.key // "?") + ")"]
         ) | join("\n")
       else empty end' 2>/dev/null)"
+    # truncate at a LINE boundary, never mid-word (the old cap cut mid-word)
+    if [ -n "$LANE_BLOCK" ] && [ "${#LANE_BLOCK}" -gt "$LANE_CHARS" ]; then
+      LANE_BLOCK="$(printf '%s' "$LANE_BLOCK" | awk -v cap="$LANE_CHARS" '{ if (acc + length($0) + 1 > cap) exit; acc += length($0) + 1; print }')"
+    fi
+  fi
+  # fall back to the describe-only block ONLY if the lane returned nothing, and then lead
+  # with RELATIONS (the novel part) rather than entities (the part the items already have)
+  if [ -z "$LANE_BLOCK" ]; then
+    GRAW="$(curl -s -m "$PROBE_TIMEOUT_S" -w '\n%{http_code}' \
+      "$MEMORY_URL/v1/memory/workspace/graph-context" \
+      --get --data-urlencode "q=$Q_SAFE" --data-urlencode "k=6" 2>/dev/null)"
+    GCODE="${GRAW##*$'\n'}"
+    GBODY="${GRAW%$'\n'*}"
+    if [ "$GCODE" = "200" ] && [ -n "$GBODY" ]; then
+      N_ENTS="$(printf '%s' "$GBODY" | jq -r '(.entities // []) | length' 2>/dev/null || echo 0)"
+      N_RELS="$(printf '%s' "$GBODY" | jq -r '(.relations // []) | length' 2>/dev/null || echo 0)"
+      # RELATIONS FIRST. If there are none, inject NOTHING: a block of entity names the
+      # items already contain is redundant, costs tokens and adds noise (measured: 46% of
+      # firings). An empty lane is honest; a duplicate lane is not.
+      if [ "${N_RELS:-0}" -gt 0 ]; then
+        GRAPH_BLOCK="$(printf '%s' "$GBODY" | jq -r '
+          if ((.relations // []) | length) > 0 then
+            ([.relations[]? | "  - relation: \(.source // "?") -> \(.target // "?")  \((.description // "")[0:90])"]
+             + [.entities[]? | select(.description != null and .description != "") | "  - [\(.type // "?")] \(.name // "?"): \((.description // "")[0:90])"]
+            ) | join("\n")
+          else empty end' 2>/dev/null)"
+      fi
+    fi
   fi
 fi
 
+# The lane block (item-returning) takes precedence; GRAPH_BLOCK is the relations-first fallback.
+[ -z "${GRAPH_BLOCK:-}" ] && GRAPH_BLOCK="${LANE_BLOCK:-}"
 if [ -n "${GRAPH_BLOCK:-}" ]; then
-  # Cap the graph block, then append with a header that carries the verdict so
-  # the numbers travel with the context instead of living only in a document.
-  [ "${#GRAPH_BLOCK}" -gt "$GRAPH_CHARS" ] && GRAPH_BLOCK="${GRAPH_BLOCK:0:$GRAPH_CHARS}"
+  # Cap at a LINE boundary, never mid-word (the old cap cut words and relations in half).
+  _cap="$GRAPH_CHARS"
+  [ "${#GRAPH_BLOCK}" -gt "$_cap" ] && \
+    GRAPH_BLOCK="$(printf '%s' "$GRAPH_BLOCK" | awk -v cap="$_cap" '{ if (acc + length($0) + 1 > cap) exit; acc += length($0) + 1; print }')"
   CTX="$CTX
 
-[entity-graph context (from $MEMORY_URL) — TYPED CONTEXT, NOT RANKING. The judge measured this lane
-at +0.44 on a 0-10 scale against a +0.50 bar, so treat it as a pointer to what the corpus says about
-these entities, never as a replacement for the items above. Disable: AGENT_MEMORY_GRAPH_IN_CONTEXT=0]
+[graph lane (from $MEMORY_URL) — ITEMS the graph SELECTED (entity -> items), each labelled with the
+entity that led to it. These are NOT the items above: they were excluded by key. Treat as a pointer to
+what the corpus links, never as a replacement for the items above. The entity-graph lane measured +0.44
+on a 0-10 scale against a +0.50 bar. Disable: AGENT_MEMORY_GRAPH_IN_CONTEXT=0]
 $GRAPH_BLOCK"
 fi
 
@@ -431,7 +480,7 @@ printf '{"context": %s}\n' "$(jq -n --arg c "$CTX" '$c')"
   mkdir -p "$LEDGER_DIR" 2>/dev/null
   printf '%s\tchars=%s\tgraph=%s\ttask=%s\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${#CTX}" \
-    "$(printf '%s' "$CTX" | grep -q 'entity-graph context' && echo yes || echo no)" \
+    "$(printf '%s' "$CTX" | grep -qE 'entity-graph context|graph lane' && echo yes || echo no)" \
     "$(printf '%s' "${TASK_ID:-}" | tr -c 'A-Za-z0-9._-' '_')" \
     >> "$LEDGER_DIR/amem-hook-firings.log" 2>/dev/null
 } 2>/dev/null || true
