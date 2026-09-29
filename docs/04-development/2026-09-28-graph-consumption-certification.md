@@ -317,3 +317,63 @@ description explains *when* the graph is the right instrument, and the model cho
 | an agent actually calls it | **CERTIFIED** — bridge log above |
 | it improves answers | **NOT MEASURED** — spec-17 |
 | pi / Claude can reach it | **NOT WIRED** |
+
+## 13. CORRECTION: the certification was NUDGED — the clean control did not call the graph
+
+Section 12 cited a run whose prompt ended with *"if a relational view would help, use it"*. That is a nudge,
+and a nudge is exactly the kind of artefact this whole report is about: **the instruction, not the model,
+may have produced the behaviour.** Running the control I should have run first:
+
+| run | prompt | tools the agent chose |
+|---|---|---|
+| §12 (certified) | "...Search your memory, then tell me. **If a relational view would help, use it.**" | `search`, **`graph`** |
+| A (clean) | "What do we know about the Concept Graph in this workspace?" | `search`, `get` — **no graph** |
+| B (relational) | "What connects the concept graph work to the consolidation work? Trace the relationship." | `search`, `catalog` — **no graph** |
+
+So the honest position after run A: **an agent CAN call the graph (the tool works and the model used it when
+pointed at it), but on a clean, unnudged question the same agent chose `search` and `get` and did not reach
+for the graph.** The graph tool is *available and functional*; it is not yet *spontaneously used*.
+
+This is a materially weaker claim than §12, which is why it is corrected here rather than quietly left. The
+error has the same shape as every other one in this report: **a single positive result, read as a general
+capability.** The correct reading of §12 is "the mechanism is reachable and usable", not "agents use it".
+
+**Consequence for the fix list**: making the graph agent-initiated was necessary but not sufficient. If
+agents default to keyword search for relational questions, the remaining work is *discoverability* — the tool
+description, and whether the search results themselves should signpost the graph when a query looks
+relational.
+
+## 14. Final honest status after the clean controls
+
+Three instrumented runs, same model, same bridge, only the prompt differing:
+
+| run | prompt shape | tools chosen | graph called? |
+|---|---|---|---|
+| §12 | "Search your memory… if a relational view would help, use it" | `search`, `graph` | YES — **because it was told to** |
+| A | "What do we know about the Concept Graph?" | `search`, `get` | no |
+| B | "What connects the concept graph work to the consolidation work?" | `search`, `catalog` | no |
+
+**The certified claim of §12 is withdrawn.** The graph tool is *available, reachable and functional* — proven
+by direct call and by one nudge-following run. It is **not spontaneously chosen**: on two clean questions,
+including an explicitly relational one, the same agent used only keyword search and catalog. The §12 result
+measured compliance with an instruction, not a capability in use.
+
+**An important secondary observation:** in run B the agent traced the concept-graph↔consolidation
+relationship *correctly without the graph*, from search results alone. So for these questions the graph was
+not necessary — which is consistent with G5's +0.44 vs +0.50: the search results already carry the
+relationship, and the graph adds little on top. That is a product finding, not a tooling defect.
+
+**Where that leaves the goal ("a memory whose graph helps queries") — with every part measured:**
+
+| claim | status |
+|---|---|
+| the graph can select items (not just describe entities) | **CERTIFIED** — spec-24, 10 items returned with entity labels, lost=0, gained 7 |
+| the graph lane is reachable by an agent | **CERTIFIED** — MCP `graph_lane` live in production; Hermes bridge `graph` tool live |
+| an agent uses the graph when asked to | **CERTIFIED** — it followed the instruction |
+| an agent spontaneously reaches for the graph | **NOT DEMONSTRATED** — 2/2 clean runs used search/catalog |
+| the graph improves answers | **NOT MEASURED** — G5 +0.44 vs +0.50; run B suggests search already suffices |
+
+**The honest conclusion:** the plumbing is now complete and certified at every mechanical layer, and the
+remaining gap is not plumbing — it is that **the graph's marginal value over a good keyword search has not
+been shown to exceed its cost.** The next decisive experiment is not another integration: it is spec-17's
+order-averaged G5 re-judge, now that a real reader exists.
