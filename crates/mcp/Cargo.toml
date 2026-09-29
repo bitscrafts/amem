@@ -34,6 +34,10 @@ tempfile = "3"
 # enables it explicitly per R11.
 default = ["llm"]
 llm = ["agent-memory-core/llm"]
+# `entity-graph` forwards to core so the `graph_lane` tool exists in builds that
+# have the graph. Without it the tool is compiled out (N4: a build without the
+# feature behaves exactly as before).
+entity-graph = ["agent-memory-core/entity-graph"]
 
 [lib]
 name = "agent_memory_mcp"

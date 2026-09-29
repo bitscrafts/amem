@@ -363,6 +363,20 @@ impl ConsolidateMemoryInput {
 ///
 /// Constructed once in `main.rs` and cloned per session by
 /// `StreamableHttpService`'s service factory closure.
+/// Input for the `graph_lane` tool (spec-24's retrieval lane).
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphLaneInput {
+    /// The query whose relations/entities the graph should resolve.
+    pub query: String,
+    /// Maximum number of items to return (default 5).
+    #[serde(default)]
+    pub k: Option<usize>,
+    /// Comma-separated item keys the caller ALREADY has; the lane filters these
+    /// out so the caller receives only the graph's incremental items.
+    #[serde(default)]
+    pub exclude_keys: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct AgentMemoryTools {
     /// The memory service every tool handler delegates to. Stored as a
@@ -798,6 +812,99 @@ impl AgentMemoryTools {
         // trivial and must never panic regardless of subsystem state.
         let ts = chrono::Utc::now().to_rfc3339();
         format!("{{\"status\":\"ok\",\"timestamp\":\"{ts}\"}}")
+    }
+
+    /// Retrieve memory items the ENTITY GRAPH selects for a query.
+    ///
+    /// MCP tool name: `graph_lane`
+    ///
+    /// Why this tool exists (2026-09-29): the graph was reachable to an agent ONLY
+    /// as text injected by a host hook — the MCP surface exposed no graph tool at
+    /// all, so no agent could *ask* for the graph. Consumption could therefore
+    /// never be certified: a model only ever *received* graph context, never
+    /// requested it. This tool makes the graph agent-initiated.
+    ///
+    /// Input: `query` (required), `k` (default 5), optional `exclude_keys`
+    /// (comma-separated) so a caller can pass the keys it already has and receive
+    /// only the graph's *incremental* items.
+    /// Output: `{ "lane": "ok|empty", "items": [ { ..item, matched_entities, entity_count } ] }`.
+    ///
+    /// Fail-open, like the rest of the graph surface: an unavailable graph returns
+    /// an empty lane, never an error — a sparse graph must not break a session.
+    #[cfg(feature = "entity-graph")]
+    #[tool(
+        description = "Retrieve memory items the entity graph SELECTS for a query (entity -> items, \
+                           each labelled with the entity that led to it). Use when the question is \
+                           relational ('what links X to Y', 'what do we know about Z') rather than a \
+                           keyword lookup. Returns items the plain search may miss; pass exclude_keys \
+                           with keys you already have to get only the incremental ones."
+    )]
+    pub async fn graph_lane(
+        &self,
+        Parameters(input): Parameters<GraphLaneInput>,
+        exts: rmcp::model::Extensions,
+    ) -> String {
+        if let Some(expected) = &self.bearer_token {
+            let parts = exts.get::<axum::http::request::Parts>();
+            let authorized = parts
+                .and_then(|p| p.headers.get(axum::http::header::AUTHORIZATION))
+                .and_then(|v| v.to_str().ok())
+                .and_then(|h| h.strip_prefix("Bearer "))
+                .map(|t| t == expected.as_str())
+                .unwrap_or(false);
+            if !authorized {
+                tracing::warn!(tool = "graph_lane", "amem MCP tool error: unauthorized");
+                return serde_json::json!({ "error": "unauthorized" }).to_string();
+            }
+        }
+        let k = input.k.unwrap_or(5);
+        let excluded: std::collections::HashSet<String> = input
+            .exclude_keys
+            .as_deref()
+            .unwrap_or("")
+            .split(',')
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .collect();
+        match self
+            .memory
+            .graph_lane_retrieve(&input.query, k + excluded.len())
+            .await
+        {
+            Ok(hits) => {
+                let items: Vec<serde_json::Value> = hits
+                    .into_iter()
+                    .filter(|h| !excluded.contains(&h.item.key))
+                    .take(k)
+                    .map(|h| {
+                        let mut v = match serde_json::to_value(&h.item) {
+                            Ok(serde_json::Value::Object(m)) => serde_json::Value::Object(m),
+                            _ => serde_json::json!({ "key": h.item.key }),
+                        };
+                        if let Some(obj) = v.as_object_mut() {
+                            obj.insert(
+                                "matched_entities".into(),
+                                serde_json::json!(h.matched_entities),
+                            );
+                            obj.insert(
+                                "entity_count".into(),
+                                serde_json::json!(h.matched_entities.len()),
+                            );
+                        }
+                        v
+                    })
+                    .collect();
+                let lane = if items.is_empty() { "empty" } else { "ok" };
+                serde_json::json!({ "lane": lane, "items": items }).to_string()
+            }
+            Err(e) => {
+                // Fail-open by design: an unavailable/sparse graph yields an empty
+                // lane, not an error. Matches the hook's fail-open behaviour.
+                tracing::debug!(tool = "graph_lane", error = %e, "graph lane unavailable; returning empty");
+                serde_json::json!({ "lane": "empty", "items": [] }).to_string()
+            }
+        }
     }
 }
 
