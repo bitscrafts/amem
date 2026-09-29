@@ -426,16 +426,16 @@ returns relations, and leave the entity counter dead.
 - [ ] `git diff --quiet -- crates/core/src/search.rs crates/server/src/routes/search.rs` — base retrieval untouched [guard] (N1)
 - [ ] `git diff --quiet -- specs/checks/17-order-parity.py crates/core/src/entity_reader.rs crates/core/src/entity_graph.rs Cargo.toml crates/core/Cargo.toml crates/server/Cargo.toml crates/mcp/Cargo.toml` — the instrument, the reader and every manifest are untouched [guard] (N2)
 - [ ] `cargo test --workspace` — the default-feature suite is green [guard] (N3)
-- [ ] `cargo test --workspace --features agent-memory-core/entity-graph,agent-memory-core/llm,agent-memory-server/entity-graph,agent-memory-server/llm,agent-memory-mcp/entity-graph` — the graph-feature suite is green (N3)
+- [ ] `cargo test --workspace --features agent-memory-core/entity-graph,agent-memory-core/llm,agent-memory-server/entity-graph,agent-memory-server/llm,agent-memory-mcp/entity-graph` [guard] — the graph-feature suite is green (N3)
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` — 0 warnings [guard] (N3)
-- [ ] `cargo clippy --workspace --all-targets --features agent-memory-core/entity-graph,agent-memory-core/llm,agent-memory-server/entity-graph,agent-memory-server/llm,agent-memory-mcp/entity-graph -- -D warnings` — 0 warnings on the feature-gated code (N3)
+- [ ] `cargo clippy --workspace --all-targets --features agent-memory-core/entity-graph,agent-memory-core/llm,agent-memory-server/entity-graph,agent-memory-server/llm,agent-memory-mcp/entity-graph -- -D warnings` [guard] — 0 warnings on the feature-gated code (N3)
 - [ ] `cargo fmt --all -- --check` — formatted [guard] (N3)
 
 **Part B — measurement (judge calls; Part A green first):**
 
 - [ ] `python3 specs/checks/g5-arm-verdict.py --reproduce-baseline` — the shared verdict script still reproduces the record [guard] (R9)
 - [ ] `bash specs/checks/26h-arms-dump.sh` — spec-26's arm invariants still hold after this spec's changes (reader byte-identical, append-only materials) [guard] (R7)
-- [ ] `bash specs/checks/27r-arm-dump.sh` — lane-rel dumped; reader byte-identical; base identical; append-only; differs from the entity-only lane (R7)
+- [ ] `bash specs/checks/27r-arm-dump.sh` [guard] — lane-rel dumped; reader byte-identical; base identical; append-only; differs from the entity-only lane (R7)
 - [ ] `python3 specs/checks/g5-arm-verdict.py --arm lane-rel` — lane-rel judged in both orders, complete (R9)
 - [ ] `python3 specs/checks/27r-default-relations.py` — prints the comparison table; exits 0 iff `DEFAULT_RELATION_TARGETS` equals the R10 rule's outcome (R10)
 - [ ] `[ "$(sha256sum < /projects/_tmp/g5-rerun/verdict.json | cut -d' ' -f1)" = "6f2d00f98294692f6225bcb42adf85b85ec6ea9be95ce3e3a3b7eca6dec45f7e" ]` — on-record verdict not clobbered [guard] (N4)

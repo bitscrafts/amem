@@ -541,11 +541,11 @@ defect.
 - [ ] `git diff --quiet -- crates/server/src/routes crates/mcp/src/tools.rs crates/core/src/memory.rs deploy/hermes` — no serving surface changed [guard] (N1)
 - [ ] `git diff --quiet -- specs/checks/17-order-parity.py specs/checks/25c-thematic-questions.jsonl crates/core/src/entity_reader.rs crates/core/src/entity_graph.rs Cargo.toml crates/core/Cargo.toml crates/server/Cargo.toml crates/mcp/Cargo.toml` — the instrument, the frozen set, the reader and every manifest are untouched [guard] (N2)
 - [ ] `cargo test --workspace` — the default-feature suite is green [guard] (N3)
-- [ ] `cargo test --workspace --features agent-memory-core/entity-graph,agent-memory-core/llm,agent-memory-server/entity-graph,agent-memory-server/llm,agent-memory-mcp/entity-graph` — the graph-feature suite is green (N3)
+- [ ] `cargo test --workspace --features agent-memory-core/entity-graph,agent-memory-core/llm,agent-memory-server/entity-graph,agent-memory-server/llm,agent-memory-mcp/entity-graph` [guard] — the graph-feature suite is green (N3)
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` — 0 warnings [guard] (N3)
-- [ ] `cargo clippy --workspace --all-targets --features agent-memory-core/entity-graph,agent-memory-core/llm,agent-memory-server/entity-graph,agent-memory-server/llm,agent-memory-mcp/entity-graph -- -D warnings` — 0 warnings on the feature-gated code (N3)
+- [ ] `cargo clippy --workspace --all-targets --features agent-memory-core/entity-graph,agent-memory-core/llm,agent-memory-server/entity-graph,agent-memory-server/llm,agent-memory-mcp/entity-graph -- -D warnings` [guard] — 0 warnings on the feature-gated code (N3)
 - [ ] `cargo fmt --all -- --check` — formatted [guard] (N3)
-- [ ] `bash specs/checks/25c-incremental-cost.sh` — on the real corpus with a held-out 10-item delta: incremental regenerates fewer summaries than a full rebuild, evaluates fewer nodes than exist, and stays within 0.02 modularity; zero delta regenerates 0 (R3, R11)
+- [ ] `bash specs/checks/25c-incremental-cost.sh` [guard] — on the real corpus with a held-out 10-item delta: incremental regenerates fewer summaries than a full rebuild, evaluates fewer nodes than exist, and stays within 0.02 modularity; zero delta regenerates 0 (R3, R11)
 
 **Part B — summaries and arms (about 261 summary calls):**
 

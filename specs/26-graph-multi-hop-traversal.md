@@ -490,9 +490,9 @@ control, an unconnected entity, catches an implementation that unions "everythin
 - [ ] `! grep -nE "\.strength" crates/core/src/graph_retrieval.rs` — strength is not read by the lane [guard] (R6)
 - [ ] `! git diff -- crates/core/Cargo.toml crates/server/Cargo.toml crates/mcp/Cargo.toml Cargo.toml | grep -qE "^\+[a-z_-]+ *="` — no dependency added [guard] (N2)
 - [ ] `cargo test --workspace` — the default-feature suite is green [guard] (N3)
-- [ ] `cargo test --workspace --features agent-memory-core/entity-graph,agent-memory-core/llm,agent-memory-server/entity-graph,agent-memory-server/llm,agent-memory-mcp/entity-graph` — the graph-feature suite is green (N3)
+- [ ] `cargo test --workspace --features agent-memory-core/entity-graph,agent-memory-core/llm,agent-memory-server/entity-graph,agent-memory-server/llm,agent-memory-mcp/entity-graph` [guard] — the graph-feature suite is green (N3)
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` — 0 warnings, default features [guard] (N3)
-- [ ] `cargo clippy --workspace --all-targets --features agent-memory-core/entity-graph,agent-memory-core/llm,agent-memory-server/entity-graph,agent-memory-server/llm,agent-memory-mcp/entity-graph -- -D warnings` — 0 warnings on the feature-gated code this spec adds (N3)
+- [ ] `cargo clippy --workspace --all-targets --features agent-memory-core/entity-graph,agent-memory-core/llm,agent-memory-server/entity-graph,agent-memory-server/llm,agent-memory-mcp/entity-graph -- -D warnings` [guard] — 0 warnings on the feature-gated code this spec adds (N3)
 - [ ] `cargo fmt --all -- --check` — formatted [guard] (N3)
 
 **Part B — measurement (spends judge calls; Part A must be green first):**
