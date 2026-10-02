@@ -81,7 +81,9 @@ PROBE_TIMEOUT_S=3   # per attempt
 MAX_CTX="${AGENT_MEMORY_MAX_CTX:-4000}"   # cap injected context so a runaway service can't bloat the prompt
 GRAPH_IN_CTX="${AGENT_MEMORY_GRAPH_IN_CONTEXT:-1}"   # 1 = inject graph context, 0 = off
 ITEM_CHARS=600   # cap for each item's rendered content (R1, spec-15): word-boundary truncated, never a mid-word headline cut
-GRAPH_CHARS=600   # cap for the graph block alone (R2, spec-15)
+GRAPH_CHARS="${AGENT_MEMORY_GRAPH_CHARS:-900}"   # cap for the graph block: ITEMS + relations together
+# (was 600 for entities-only; the lane's items plus the relations appended beneath them need more,
+# and C139's measurement showed the relations were being cut off entirely at the old size)
 LANE_CHARS="${AGENT_MEMORY_LANE_CHARS:-900}"   # cap for the graph-LANE block (fix #4)
 N_LANE=0
 # Runtime clamp (R2): the graph block can never exceed 25% of MAX_CTX, so a
@@ -404,6 +406,11 @@ if [ "$GRAPH_IN_CTX" != "0" ] && [ -n "${Q_SAFE:-}" ]; then
   LBODY="${LRAW%$'\n'*}"
   if [ "$LCODE" = "200" ] && [ -n "$LBODY" ]; then
     N_LANE="$(printf '%s' "$LBODY" | jq -r '(.items // []) | length' 2>/dev/null || echo 0)"
+    # C139 FIX 1: count honestly on the LANE path. It used to leave N_ENTS/N_RELS at 0, so the
+    # access log read `graph=0e/0r` while graph_chars>0 -- self-contradictory, and it made the
+    # relation-share measurement read 0 forever. entities = DISTINCT matched_entities across
+    # the lane's items; relations are counted where they are now actually fetched (above).
+    N_ENTS="$(printf '%s' "$LBODY" | jq -r '[.items[]? | (.matched_entities // [])[]] | unique | length' 2>/dev/null || echo 0)"
     # relations first: they carry the relationship the entity names do not
     LANE_BLOCK="$(printf '%s' "$LBODY" | jq -r --argjson n "$LANE_CHARS" '
       if (.lane // "") == "ok" and ((.items // []) | length) > 0 then
@@ -419,39 +426,77 @@ if [ "$GRAPH_IN_CTX" != "0" ] && [ -n "${Q_SAFE:-}" ]; then
       LANE_BLOCK="$(printf '%s' "$LANE_BLOCK" | awk -v cap="$LANE_CHARS" '{ if (acc + length($0) + 1 > cap) exit; acc += length($0) + 1; print }')"
     fi
   fi
-  # fall back to the describe-only block ONLY if the lane returned nothing, and then lead
-  # with RELATIONS (the novel part) rather than entities (the part the items already have)
-  if [ -z "$LANE_BLOCK" ]; then
-    GRAW="$(curl -s -m "$PROBE_TIMEOUT_S" -w '\n%{http_code}' \
-      "$MEMORY_URL/v1/memory/workspace/graph-context" \
-      --get --data-urlencode "q=$Q_SAFE" --data-urlencode "k=6" 2>/dev/null)"
-    GCODE="${GRAW##*$'\n'}"
-    GBODY="${GRAW%$'\n'*}"
-    if [ "$GCODE" = "200" ] && [ -n "$GBODY" ]; then
-      N_ENTS="$(printf '%s' "$GBODY" | jq -r '(.entities // []) | length' 2>/dev/null || echo 0)"
-      N_RELS="$(printf '%s' "$GBODY" | jq -r '(.relations // []) | length' 2>/dev/null || echo 0)"
-      # RELATIONS FIRST. If there are none, inject NOTHING: a block of entity names the
-      # items already contain is redundant, costs tokens and adds noise (measured: 46% of
-      # firings). An empty lane is honest; a duplicate lane is not.
-      if [ "${N_RELS:-0}" -gt 0 ]; then
-        GRAPH_BLOCK="$(printf '%s' "$GBODY" | jq -r '
-          if ((.relations // []) | length) > 0 then
-            ([.relations[]? | "  - relation: \(.source // "?") -> \(.target // "?")  \((.description // "")[0:90])"]
-             + [.entities[]? | select(.description != null and .description != "") | "  - [\(.type // "?")] \(.name // "?"): \((.description // "")[0:90])"]
-            ) | join("\n")
-          else empty end' 2>/dev/null)"
-      fi
+  # RELATIONS ARE FETCHED ALWAYS (C139 FIX 2). The lane returns ITEMS; the describe-only
+  # route returns RELATIONS. Fix #4 made the lane primary and thereby dropped relations from
+  # every firing -- measured in the live access log: >=1 relation in 43% of firings BEFORE
+  # fix #4 (35/81), 0 of 407 AFTER. Relations are the one thing the graph has that keyword
+  # search cannot supply, so they earn their tokens; entity NAMES do not (the items already
+  # carry them), so with a lane block present only the relations are added.
+  REL_BLOCK=""
+  GRAW="$(curl -s -m "$PROBE_TIMEOUT_S" -w '\n%{http_code}' \
+    "$MEMORY_URL/v1/memory/workspace/graph-context" \
+    --get --data-urlencode "q=$Q_SAFE" --data-urlencode "k=6" 2>/dev/null)"
+  GCODE="${GRAW##*$'\n'}"
+  GBODY="${GRAW%$'\n'*}"
+  if [ "$GCODE" = "200" ] && [ -n "$GBODY" ]; then
+    N_RELS="$(printf '%s' "$GBODY" | jq -r '(.relations // []) | length' 2>/dev/null || echo 0)"
+    # count entities for the WHOLE body, not only inside the relations branch: the entity-only
+    # branch below reads N_ENTS, and leaving it unset there is what made spec-15's log-split fail.
+    [ -z "${LANE_BLOCK:-}" ] && N_ENTS="$(printf '%s' "$GBODY" | jq -r '(.entities // []) | length' 2>/dev/null || echo 0)"
+    if [ "${N_RELS:-0}" -gt 0 ]; then
+      REL_BLOCK="$(printf '%s' "$GBODY" | jq -r '
+        ([.relations[]? | "  - relation: \(.source // "?") -> \(.target // "?")  \((.description // "")[0:90])"]
+        ) | join("\n")' 2>/dev/null)"
+    fi
+    # no lane block: the describe-only block is all we have. Lead with relations when there are
+    # any; when there are NONE but there ARE entities, still emit the entity block -- returning
+    # nothing for a graph that answered is the defect spec-15's log-split guard caught.
+    if [ -z "${LANE_BLOCK:-}" ] && [ "${N_RELS:-0}" -gt 0 ]; then
+      GRAPH_BLOCK="$(printf '%s' "$GBODY" | jq -r '
+        ([.relations[]? | "  - relation: \(.source // "?") -> \(.target // "?")  \((.description // "")[0:90])"]
+         + [.entities[]? | select(.description != null and .description != "") | "  - [\(.type // "?")] \(.name // "?"): \((.description // "")[0:90])"]
+        ) | join("\n")' 2>/dev/null)"
+    elif [ -z "${LANE_BLOCK:-}" ] && [ "${N_ENTS:-0}" -gt 0 ]; then
+      GRAPH_BLOCK="$(printf '%s' "$GBODY" | jq -r '
+        [.entities[]? | select(.description != null and .description != "") | "  - [\(.type // "?")] \(.name // "?"): \((.description // "")[0:90])"]
+        | join("\n")' 2>/dev/null)"
     fi
   fi
 fi
 
-# The lane block (item-returning) takes precedence; GRAPH_BLOCK is the relations-first fallback.
-[ -z "${GRAPH_BLOCK:-}" ] && GRAPH_BLOCK="${LANE_BLOCK:-}"
+# THE EMIT (C139 FIX 2): when the lane produced items, its ITEMS are the block and the
+# RELATIONS from graph-context are appended beneath them. Neither half alone is the graph's
+# full contribution -- the lane is what search misses, the relations are what search cannot say.
+if [ -n "${LANE_BLOCK:-}" ]; then
+  GRAPH_BLOCK="$LANE_BLOCK"
+  [ -n "${REL_BLOCK:-}" ] && GRAPH_BLOCK="$GRAPH_BLOCK
+  - relations among the above:
+$REL_BLOCK"
+else
+  GRAPH_BLOCK="${GRAPH_BLOCK:-}"
+fi
+GRAPH_BLOCK="${GRAPH_BLOCK:-${LANE_BLOCK:-}}"
 if [ -n "${GRAPH_BLOCK:-}" ]; then
-  # Cap at a LINE boundary, never mid-word (the old cap cut words and relations in half).
+  # Cap at a LINE boundary, never mid-word -- and cap the ITEMS part first so the RELATIONS,
+  # which are appended beneath, are the last thing cut rather than the first (C139).
   _cap="$GRAPH_CHARS"
-  [ "${#GRAPH_BLOCK}" -gt "$_cap" ] && \
-    GRAPH_BLOCK="$(printf '%s' "$GRAPH_BLOCK" | awk -v cap="$_cap" '{ if (acc + length($0) + 1 > cap) exit; acc += length($0) + 1; print }')"
+  if [ "${#GRAPH_BLOCK}" -gt "$_cap" ]; then
+    _rels_part=""
+    case "$GRAPH_BLOCK" in
+      *"- relations among the above:"*)
+        _rels_part="${GRAPH_BLOCK#*- relations among the above:}" ;;
+    esac
+    _items_part="${GRAPH_BLOCK%%- relations among the above:*}"
+    _items_cap=$(( _cap - ${#_rels_part} - 40 ))
+    [ "$_items_cap" -lt 200 ] && _items_cap=200
+    _items_part="$(printf '%s' "$_items_part" | awk -v cap="$_items_cap" '{ if (acc + length($0) + 1 > cap) exit; acc += length($0) + 1; print }')"
+    if [ -n "$_rels_part" ]; then
+      GRAPH_BLOCK="$_items_part
+  - relations among the above:$_rels_part"
+    else
+      GRAPH_BLOCK="$_items_part"
+    fi
+  fi
   CTX="$CTX
 
 [graph lane (from $MEMORY_URL) — ITEMS the graph SELECTED (entity -> items), each labelled with the
