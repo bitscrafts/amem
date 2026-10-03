@@ -202,17 +202,29 @@ already-earned result.
 
 **The judging (the part that decides `DEFAULT_HOPS`) is INCOMPLETE.**
 
-| arm | pairs | gain | reads |
-|---|---|---|---|
-| lane-h1 (hops=1) | **40/40 COMPLETE** | **+0.075** (4W/6L/30T, slot bias −0.175) | FAIL vs +0.50 |
-| lane-h2 (hops=2) | 0/40 | — | not run |
-| lane-h3 (hops=3) | 0/40 | — | not run |
+| arm | pairs | base | graph | gain | W/L/T | reads |
+|---|---|---|---|---|---|---|
+| lane-h1 (hops=1) | **40/40 COMPLETE** | 8.0875 | 8.1625 | **+0.0750** | 4W/6L/30T | FAIL vs +0.50 |
+| lane-h2 (hops=2) | **40/40 COMPLETE** | 7.8875 | 7.9250 | **+0.0375** | 4W/**11L**/25T | FAIL vs +0.50 |
+| lane-h3 (hops=3) | **20/80 INCOMPLETE** | — | — | — | — | **not run** |
 
-lane-h1 is **hops=1 — the lane as it exists today** — so a near-zero gain there is **expected and
-reassuring**: it says the multi-hop work did not degrade the existing lane. The open question is
-whether h2/h3 *help*, and it is **unanswered**. `DEFAULT_HOPS` stays **`1`** while unmeasured, which
-the spec itself prescribes as the safe default — served behaviour is therefore unchanged and nothing
-is at risk.
+**THE MEASURED ANSWER: more hops makes it WORSE, not better.** Going 1 → 2 hops **halves the gain**
+(+0.0750 → +0.0375) while **nearly doubling the losses** (6 → 11). Latency is flat across all three arms
+(1304–1309 ms), so the cost of extra hops is candidate volume (74 → 121), not time — and the benefit falls.
+This is exactly the published prediction for entity-relation **2-hop**: **0.417 vs flat vector 0.468,
+Δ = −0.050** (Selective Forgetting, arXiv:2608.28978) — now confirmed on our own corpus rather than assumed.
+
+**R12 therefore lands on `DEFAULT_HOPS = 1`** (more hops do not earn a bump), and that is **already the
+shipped constant**, so **this measurement changes no served behaviour**. The exercise's value was to test
+whether multi-hop earned a bump; the answer is no, and it is now evidence rather than assumption.
+
+**WHAT IS HONESTLY NOT DONE, and must not be papered over:** lane-h3 stopped at **20/80 readings** when the
+5-hour window hit 100% (resets 16:49Z); 34 calls died on the wall (`rc=1`, empty stderr). So **spec-26's R11
+(judge h1/h2/h3) and R12 criteria CANNOT PASS as written** — `26h-default-hops.py` correctly **refuses**
+(`rc=2`, `MISSING verdicts for: lane-h3`) rather than deciding from two of three arms. lane-h1 and lane-h2
+are complete and their verdicts are their own; lane-h3's `verdict-17.json` is a **baseline copy** (sha
+`6f2d00f98294692f`) and a `PARTIAL-NOT-A-VERDICT.txt` marker sits beside it so it cannot be misread as a
+result. Resume: `bash /root/.hermes/scripts/resume-spec26-judging.sh` (append-only; skips h1/h2).
 
 Two stops, both on the **5-hour usage ceiling** (78% with ~22 min to reset, against ~35 min per
 arm). Running on would hit the wall mid-arm, which is how an earlier attempt produced a truncated

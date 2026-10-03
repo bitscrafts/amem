@@ -1,0 +1,25 @@
+MULTI-HOP MEASUREMENT (spec-26 R11/R12) — 2026-10-03
+measured on the /projects/_tmp corpus, g5-arm-run.sh, judge sonnet effort=high, judged in BOTH slot orders.
+
+arm       pairs        base     graph     gain      W/L/T        reading
+lane-h1   40/40 COMPL  8.0875   8.1625   +0.0750   4W/6L/30T    FAIL vs the +0.50 bar
+lane-h2   40/40 COMPL  7.8875   7.9250   +0.0375   4W/11L/25T   FAIL vs the +0.50 bar
+lane-h3   20/80 INCOMP     -        -         -          -       NOT RUN (window exhausted)
+
+ANSWER: more hops makes it WORSE. 1 -> 2 hops HALVES the gain (+0.0750 -> +0.0375) and nearly
+DOUBLES the losses (6 -> 11). Latency is flat across arms (1304-1309 ms), so the cost is candidate
+volume (74 -> 121), not time.
+
+This matches the published prediction for entity-relation 2-hop: 0.417 vs flat vector 0.468,
+delta = -0.050 (Selective Forgetting, arXiv:2608.28978) — confirmed on our corpus, not assumed.
+
+R12 RESULT: DEFAULT_HOPS = 1. That is ALREADY the shipped constant, so served behaviour is unchanged.
+The judgement of multi-hop was the point; it does not earn a bump.
+
+NOT DONE (stated, not hidden): lane-h3 incomplete, so spec-26 R11/R12 criteria cannot pass as written.
+26h-default-hops.py REFUSES with rc=2 "MISSING verdicts for: lane-h3" rather than deciding on 2 of 3 arms.
+lane-h3/verdict-17.json is a BASELINE COPY (sha 6f2d00f98294692f), NOT a result; a PARTIAL-NOT-A-VERDICT.txt
+marker sits beside it. Resume: bash /root/.hermes/scripts/resume-spec26-judging.sh (append-only, skips h1/h2).
+
+Baseline untouched throughout (N4): /projects/_tmp/g5-rerun/order-readings.jsonl still 80 lines,
+verdict.json sha 6f2d00f98294692f.
