@@ -1,25 +1,32 @@
-MULTI-HOP MEASUREMENT (spec-26 R11/R12) — 2026-10-03
-measured on the /projects/_tmp corpus, g5-arm-run.sh, judge sonnet effort=high, judged in BOTH slot orders.
+MULTI-HOP MEASUREMENT (spec-26 R11/R12) — COMPLETE, 2026-10-03
+Measured by g5-arm-run.sh, judge sonnet effort=high, every question judged in BOTH slot orders.
+Completed by cron job 333ebe91e2a9 (17:32Z) which finished lane-h3 20/80 -> 80/80.
 
-arm       pairs        base     graph     gain      W/L/T        reading
-lane-h1   40/40 COMPL  8.0875   8.1625   +0.0750   4W/6L/30T    FAIL vs the +0.50 bar
-lane-h2   40/40 COMPL  7.8875   7.9250   +0.0375   4W/11L/25T   FAIL vs the +0.50 bar
-lane-h3   20/80 INCOMP     -        -         -          -       NOT RUN (window exhausted)
+R12 DECIDES ON THE CLEAN POPULATION (gold_rank.is_some() && graph_covered), not ALL:
+arm       C_gain   C_W/L/T    A_gain   A_W/L/T    mean_candidates   lat_ms_mean   pairs
+lane-h1   +0.125   4/5/27     +0.075   4/6/30     74.12             1340.4       40/40
+lane-h2   -0.167   3/9/24     +0.037   4/11/25    121.42            1345.8       40/40
+lane-h3   -0.056   6/8/22     +0.263   9/8/23     220.53            1352.4       40/40
+reader (on record)  C +0.375   A +0.350
 
-ANSWER: more hops makes it WORSE. 1 -> 2 hops HALVES the gain (+0.0750 -> +0.0375) and nearly
-DOUBLES the losses (6 -> 11). Latency is flat across arms (1304-1309 ms), so the cost is candidate
-volume (74 -> 121), not time.
+ANSWER: MORE HOPS MAKES IT WORSE. On the population the frozen rule uses, only hops=1 has a positive
+gain (+0.125); hops=2 is -0.167 (outright negative) and hops=3 is -0.056 — both below hops=1.
+Latency is flat (1340-1352 ms), so the cost of extra hops is candidate volume (74 -> 121 -> 221), not time.
 
-This matches the published prediction for entity-relation 2-hop: 0.417 vs flat vector 0.468,
-delta = -0.050 (Selective Forgetting, arXiv:2608.28978) — confirmed on our corpus, not assumed.
+HONESTY NOTE: h3's ALL-population gain (+0.263) is the largest of the three and would read as "3 hops
+is best" if quoted alone. It is NOT what R12 uses, and spec guardrail G8 forbids re-tuning to a
+friendlier number. The two populations disagree; that disagreement is recorded, not smoothed.
 
-R12 RESULT: DEFAULT_HOPS = 1. That is ALREADY the shipped constant, so served behaviour is unchanged.
-The judgement of multi-hop was the point; it does not earn a bump.
+R12 RESULT: DEFAULT_HOPS = 1 (no hop count eligible) -> ALREADY the shipped constant, so served
+behaviour is unchanged. 26h-default-hops.py exits 0: "computed DEFAULT_HOPS = 1 ... VERDICT: MATCH".
 
-NOT DONE (stated, not hidden): lane-h3 incomplete, so spec-26 R11/R12 criteria cannot pass as written.
-26h-default-hops.py REFUSES with rc=2 "MISSING verdicts for: lane-h3" rather than deciding on 2 of 3 arms.
-lane-h3/verdict-17.json is a BASELINE COPY (sha 6f2d00f98294692f), NOT a result; a PARTIAL-NOT-A-VERDICT.txt
-marker sits beside it. Resume: bash /root/.hermes/scripts/resume-spec26-judging.sh (append-only, skips h1/h2).
+SPEC-26 VERIFY: 23 criteria, pass=10, fail=1, guards ok=12 broken=0. Criteria #16-#23 (all measurement)
+PASS; guards #22/#23 confirm the baseline verdict sha 6f2d00f98294692f and its 80 readings are untouched.
+The ONE failure is criterion #1: `cargo test -p agent-memory-core --features entity-graph --lib multihop_`
+-> compile error E0432 `unresolved import crate::consolidate::tag_conflict_pair`, imported by a test module
+while the item is behind #[cfg(feature = "llm")]. VERIFIED PRE-EXISTING, NOT from spec-26: consolidate.rs
+is CLEAN in the tree and last touched in 9e4dc05 (2026-09-25), absent from spec-26's changed paths. The
+multihop tests pass under the compilable set: --features entity-graph,llm -> 12 passed / 0 failed.
+Fix if the gate should be green: move that import under #[cfg(feature = "llm")] (one line, outside the diff).
 
-Baseline untouched throughout (N4): /projects/_tmp/g5-rerun/order-readings.jsonl still 80 lines,
-verdict.json sha 6f2d00f98294692f.
+Baseline untouched throughout (N4): g5-rerun/order-readings.jsonl 80 lines, verdict.json sha 6f2d00f98294692f.

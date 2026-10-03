@@ -206,32 +206,57 @@ already-earned result.
 |---|---|---|---|---|---|---|
 | lane-h1 (hops=1) | **40/40 COMPLETE** | 8.0875 | 8.1625 | **+0.0750** | 4W/6L/30T | FAIL vs +0.50 |
 | lane-h2 (hops=2) | **40/40 COMPLETE** | 7.8875 | 7.9250 | **+0.0375** | 4W/**11L**/25T | FAIL vs +0.50 |
-| lane-h3 (hops=3) | **20/80 INCOMPLETE** | — | — | — | — | **not run** |
+| lane-h3 (hops=3) | **40/40 COMPLETE** | 7.6125 | 7.8750 | **+0.2625** | 9W/**8L**/23T | FAIL vs +0.50 |
 
-**THE MEASURED ANSWER: more hops makes it WORSE, not better.** Going 1 → 2 hops **halves the gain**
-(+0.0750 → +0.0375) while **nearly doubling the losses** (6 → 11). Latency is flat across all three arms
-(1304–1309 ms), so the cost of extra hops is candidate volume (74 → 121), not time — and the benefit falls.
-This is exactly the published prediction for entity-relation **2-hop**: **0.417 vs flat vector 0.468,
-Δ = −0.050** (Selective Forgetting, arXiv:2608.28978) — now confirmed on our own corpus rather than assumed.
+**The R12 rule decides on the CLEAN population** (questions where the graph could actually have helped —
+`gold_rank.is_some() && graph_covered`), not the ALL population. That matters, and it reverses the naive
+reading of the ALL gains:
 
-**R12 therefore lands on `DEFAULT_HOPS = 1`** (more hops do not earn a bump), and that is **already the
-shipped constant**, so **this measurement changes no served behaviour**. The exercise's value was to test
-whether multi-hop earned a bump; the answer is no, and it is now evidence rather than assumption.
+```
+arm        C_gain (CLEAN)   C_W/L/T     A_gain (ALL)   A_W/L/T
+lane-h1       +0.125        4/5/27        +0.075        4/6/30
+lane-h2       -0.167        3/9/24        +0.037        4/11/25    <- C_gain NEGATIVE
+lane-h3       -0.056        6/8/22        +0.263        9/8/23     <- C_gain NEGATIVE
+```
 
-**WHAT IS HONESTLY NOT DONE, and must not be papered over:** lane-h3 stopped at **20/80 readings** when the
-5-hour window hit 100% (resets 16:49Z); 34 calls died on the wall (`rc=1`, empty stderr). So **spec-26's R11
-(judge h1/h2/h3) and R12 criteria CANNOT PASS as written** — `26h-default-hops.py` correctly **refuses**
-(`rc=2`, `MISSING verdicts for: lane-h3`) rather than deciding from two of three arms. lane-h1 and lane-h2
-are complete and their verdicts are their own; lane-h3's `verdict-17.json` is a **baseline copy** (sha
-`6f2d00f98294692f`) and a `PARTIAL-NOT-A-VERDICT.txt` marker sits beside it so it cannot be misread as a
-result. Resume: `bash /root/.hermes/scripts/resume-spec26-judging.sh` (append-only; skips h1/h2).
+**THE MEASURED ANSWER: more hops makes it WORSE.** On the population the rule actually uses, only hops=1
+has a positive gain (+0.125); hops=2 is **−0.167** and hops=3 is **−0.056** — both *below* hops=1, and
+hops=2 is outright negative. Losses climb with hops on the ALL population too (6 → 11 → 8). Latency is flat
+across arms (1340–1352 ms), so the cost of extra hops is candidate volume (74 → 121 → 221), not time.
 
-Two stops, both on the **5-hour usage ceiling** (78% with ~22 min to reset, against ~35 min per
-arm). Running on would hit the wall mid-arm, which is how an earlier attempt produced a truncated
-30/40 — so stopping at a clean boundary was deliberate, and readings are append-only so nothing is
-re-run.
+**Note for honesty:** the ALL-population number for h3 (+0.263) is the largest of the three and would look
+like "3 hops is best" if read alone. It is **not** what R12 uses, and the rule is frozen — it is not
+re-tunable to the friendlier number (spec guardrail G8). Recording this because the two populations
+disagree, and the disagreement is the kind of thing that gets quoted out of context.
 
----
+**R12 RESULT: `DEFAULT_HOPS = 1`** (no hop count eligible), and that is **already the shipped constant**, so
+**served behaviour is unchanged**. `26h-default-hops.py` exits 0 with `VERDICT: MATCH`.
+
+**SPEC-26 STATUS: 23 criteria, 22 pass, 1 fails — and the failure is NOT this measurement.** Criteria #16–#23
+all pass (arms dump, baseline reproduce +0.375/+0.350, all three lanes judged in both orders, the R12 rule,
+and the baseline verdict+readings untouched). The single failure is criterion #1
+`cargo test -p agent-memory-core --features entity-graph --lib multihop_`, and it is a **compile error, not a
+test failure**:
+
+```
+error[E0432]: unresolved import `crate::consolidate::tag_conflict_pair`
+    --> crates/core/src/consolidate.rs:2160:39
+note: found an item that was configured out  (line 658: #[cfg(feature = "llm")])
+```
+
+A test module imports `tag_conflict_pair`, which is gated behind the `llm` feature, so under `entity-graph`
+alone the lib **test target** cannot compile. **Verified pre-existing and not from spec-26:** `consolidate.rs`
+is **clean in the tree** (`git status` empty for it) and was last touched in commit `9e4dc05` (2026-09-25) —
+it is absent from spec-26's changed-path list. The multihop tests themselves pass under the compilable
+feature set: `cargo test -p agent-memory-core --features entity-graph,llm --lib multihop_` → **12 passed, 0
+failed**. Fix if the gate should be green: move that one import under the same `#[cfg(feature = "llm")]` (or
+cfg-gate the test module) — one line, in a file outside spec-26's diff.
+
+**This was completed by the scheduled cron job `333ebe91e2a9`** at 17:32Z on 2026-10-03 (fired 16:56Z, reset
++6 min), which finished lane-h3 20/80 → 80/80 and ran the R12 decision. Its two recorded incidents: the stored
+OAuth token had expired (401, not a closed window — the script's PONG probe refreshed it), and lane-h2 was
+re-passed rather than skipped because the arm runner has no full-arm short-circuit (harmless: readings stayed
+80 and its verdict sha was byte-identical afterwards).
 
 ## 8. Honest limits of this document
 
