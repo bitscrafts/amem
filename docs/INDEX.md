@@ -17,6 +17,7 @@ link, don't duplicate.
 | understand **what was retired and why** | [`ops/RETIRED-two-process-topology.md`](ops/RETIRED-two-process-topology.md) |
 | touch the **data** safely | [`ops/KNOWLEDGE-PRESERVATION.md`](ops/KNOWLEDGE-PRESERVATION.md) |
 | see **how it behaves over time** (trends, thresholds) | [`ops/OBSERVABILITY.md`](ops/OBSERVABILITY.md) |
+| **know where the graph work stands** (what is proved, what failed, what is broken on the way) | [`04-development/2026-10-03-graphrag-intervention-ledger.md`](04-development/2026-10-03-graphrag-intervention-ledger.md) |
 | know what the **archive** holds and where it can be lost | [`../ARCHITECTURE.md`](../ARCHITECTURE.md) §11 / §11b |
 
 Top-level, one level up: [`../README.md`](../README.md) (what this is, crates,
@@ -50,6 +51,7 @@ write/read/consolidation flows, redb schema), [`../HANDOFF.md`](../HANDOFF.md)
 
 | Doc | Covers |
 |---|---|
+| [`04-development/2026-10-03-graphrag-intervention-ledger.md`](04-development/2026-10-03-graphrag-intervention-ledger.md) | **THE Ledger for the GraphRAG arc (2026-09-29 → 10-03).** The goal in the user's words; a proved/not-proved table for every claim; the finding that the graph had **zero production readers**; what was built and deployed; **C139** (fix #4 silently dropped every relation — 43% → 0 of 407 — and broke the counter that would have shown it); the confound-free G5 result (**+0.375 vs a +0.50 bar**, and why that matches the published literature); the hop cost table; spec-26's incomplete judging; honest limits; and exact resume commands |
 | [`04-development/analysis-dreaming-and-pii-comparison.md`](04-development/analysis-dreaming-and-pii-comparison.md) | Idle-time condensation design, "dreaming" benchmark, comparison against the pii-memory implementation (analysis only) |
 | [`04-development/research-memory-synthesis-self-improvement-and-automation.md`](04-development/research-memory-synthesis-self-improvement-and-automation.md) | What "better memory synthesis" concretely means, what self-improvement requires, and how to automate the pipeline. Grounded in **75 real nightly runs** (the recovered legacy consolidation log) plus five external sources; separates tooling-for-our-work (Part A) from native product feature (Part B); 12 ranked recommendations; every decision fork logged with the options **not** taken |
 
@@ -69,4 +71,4 @@ write/read/consolidation flows, redb schema), [`../HANDOFF.md`](../HANDOFF.md)
 - **New ops doc** → `ops/`; **new analysis** → `04-development/`; then add a row
   to the tables above.
 
-| [`docs/04-development/2026-09-27-amem-whole-codebase-review-and-improvement-report.md`](docs/04-development/2026-09-27-amem-whole-codebase-review-and-improvement-report.md) | Review report (2026-09-27-amem-whole-codebase-review-and-improvement-report) |
+| [`04-development/2026-09-27-amem-whole-codebase-review-and-improvement-report.md`](04-development/2026-09-27-amem-whole-codebase-review-and-improvement-report.md) | Review report (2026-09-27): the whole-codebase review that produced specs 14–19, with its ten corrected premises |

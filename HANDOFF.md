@@ -2,6 +2,62 @@
 
 **Intervention CLOSED 2026-09-24.** Status: **PRODUCTION READY** (two recorded non-blockers).
 
+> **2026-10-03 — THE GRAPH MADE TO PARTICIPATE, AND THE MEASUREMENT THAT SAYS IT STILL DOES NOT EARN A
+> RANKING LANE.** The arc's goal (user, verbatim): *"we need a system fully working with a graph rag …
+> we need a hermes and implementation agent memory! and it should use a graph to facilitate its work!"*.
+> **Full ledger: `docs/04-development/2026-10-03-graphrag-intervention-ledger.md`** — read it first; it is
+> the single account of what is proved, what failed, what broke on the way, and how to resume.
+>
+> **The finding that started it:** the concept graph had **zero production readers**. `expand_query` was
+> unit-tested and called by nobody; `graph_lane.rs` was referenced only by its own tests; the sole graph
+> reader was `graph_context` (injection only, outside ranking). Each entity already carried `e.items` —
+> consumed only to count coverage for `status`. So the graph could describe and inject, but could never
+> **select an item**. spec-24 (`d3d743f`) added the `entity -> items` edge and the lane that walks it.
+>
+> **Landed:** spec-24 the graph participates in **retrieval** (`crates/core/src/graph_retrieval.rs`,
+> `crates/server/src/routes/graph_lane.rs`) — verified 10 items with entity labels, `lost=0` **structurally**
+> (union appends after base positions; the gate refuses a vacuous pass). MCP tool `graph_lane` + Hermes
+> bridge tool `graph`, **deployed** (`a182a4f`, `79c9fca`). Confound-free G5 instrument
+> (`specs/checks/17-order-parity.py`) with its verdict (`768166c`, `3be0a43`). Production-readiness
+> assessment + GraphRAG comparison (`65a110a`). Specs 25/26/27 authored by Opus (communities, multi-hop,
+> relations-as-targets). **C139 CLOSED (`0d5b255`).**
+>
+> **THE MEASUREMENT — the graph does not clear its own bar.** Order-averaged G5: **+0.375 (clean n=36)
+> against a +0.50 bar → FAIL**. The original on-record figure (+0.44) carried a **slot-order confound of
+> +0.675** — larger than the effect — and the confounded measurement actually *understated* the graph.
+> This is **consistent with the published field** (entity graph 0.417 vs flat vector 0.468, arXiv:2608.28978;
+> GraphRAG "frequently underperforms vanilla RAG", arXiv:2506.05690); our corpus is factual lookup, the
+> regime where graphs are known not to help much. Where it **does** earn its place, with no bar: as an
+> **injection source** — 92% of lane items are not in base search, 3.17 of 4 per query incremental, and the
+> union cannot displace base results.
+>
+> **C139 — the defect we caused, worth remembering.** Fix #4 re-pointed the hook from `/graph-context` to
+> `/graph-lane`. It worked, and **silently removed every relation from the injected block**, because that
+> route's payload is `{query, lane, items}` and carries **no relations at all**. Measured: **43% of firings
+> carried ≥1 relation before, 0 of 407 after.** Nothing failed, nothing warned. The one instrument that
+> would have shown it was the entity/relation counter — and the same change had broken that too (set only on
+> the old fallback path; 414 firings logged `0e/0r` while the block was demonstrably non-empty). Repaired:
+> counters truthful, relations fetched **always** with the cap sizing items *around* them. A third defect
+> (entity-only graphs injecting nothing) was caught by `specs/checks/15-hook-injection-shape.sh` — the guard
+> doing exactly its job. Rule recorded as DO-NOT-REPEAT **1.26/1.27**: *a route's payload is what it carries,
+> not what it is called* — re-pointing a consumer is a data-contract change, and a metric must be shown able
+> to read non-zero before it is trusted.
+>
+> **spec-26 is BUILT but its judging is INCOMPLETE.** Multi-hop traversal is implemented and verified (12 core
+> + 4 server tests pass, base retrieval untouched, harness `ALL CHECKS PASSED` over 4 arms × 40 questions,
+> baseline reproduces exactly). Hop cost measured: candidates 74/121/221 for h1/h2/h3 while latency stays
+> **flat** (1304–1309 ms) — cost is volume, not time. Judging: **lane-h1 40/40 COMPLETE (+0.075, 4W/6L/30T —
+> expected, since hops=1 IS today's lane and this shows multi-hop did not degrade it)**; **lane-h2/h3 0/40,
+> not run** — stopped deliberately on the 5-hour ceiling (78% with 22 min left vs ~35 min per arm). Both stops
+> were at clean boundaries; readings are append-only. **`DEFAULT_HOPS` stays `1` while unmeasured.**
+>
+> **Production:** `0.1.0+a182a4f`, `git_dirty=false`, `graph_lane` live on the MCP surface. **Open:** spec-27
+> (relations as targets — re-take the relation-share baseline on the repaired hook first, the instrument
+> changed though the metric did not), spec-25 (communities — **measure its cost before spending**; ~261
+> summary calls came from a Python emulation, and the literature's win is modest), spec-17 residual (the
+> +0.375 branch now means *fix, not retire*), and the unwired graph path for `pi` (0 graph mentions in its
+> skill) and Claude Code (none at all). **Resume commands: ledger §9.**
+
 > **2026-09-28 — INTERVENTION CLOSED: 8 specs, 2 deploys, and two defects found by review rather than by my
 > own gates.** Landed and verified: **14** (the ≥500 log + the cron preserving the failed response body),
 > **15** (600-char items, a capped graph block, the hook under version control in `deploy/hermes/`),
