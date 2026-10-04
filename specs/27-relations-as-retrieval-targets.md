@@ -4,7 +4,7 @@
 - **Priority**: relations are display-only today. 37 of the last 80 pre-2026-09-29 firings carried entities
   but zero relations, and only 35/80 carried any relation. This spec makes relations matchable, so they can
   surface items on their own.
-- **Status**: SPECIFIED — not yet dispatched · *(lifecycle: SPECIFIED → IN PROGRESS
+- **Status**: IN PROGRESS — dispatched 20261004T040844Z · *(lifecycle: SPECIFIED → IN PROGRESS
   on dispatch → IMPLEMENTED — awaiting review → DONE after the orchestrator
   commits and updates HANDOFF.md)*
 - **Source**: docs/04-development/2026-09-29-graph-production-readiness-and-graphrag-comparison.md §1 (row 3), §4 (item 4) (2026-09-29)
@@ -208,11 +208,28 @@ lane is byte-for-byte spec-26's. Relation matching remains an explicit opt-in (`
   - `stats.relations` carries every `RelationMatchStats` field.
   - `strength` is not emitted in these new fields.
 
-- **R6 (the hook's counters are fixed, and relations are rendered first)** — `deploy/hermes/agent-memory-pre.sh`,
-  **repo copy only**:
-  - **Counters.** On the `/graph-lane` path, set `N_ENTS` to the number of distinct `matched_entities`
-    across the returned items, and `N_RELS` to `(.relations // []) | length`. The access-log line then
-    reports the lane's real numbers, not `0e/0r`.
+- **R6 (the hook's counters stay correct, and are PROVED by a harness) — `deploy/hermes/agent-memory-pre.sh`,
+  repo copy only. AMENDED 2026-10-04: the counters were already fixed by C139, so this is now a HARNESS + PROOF
+  requirement, not an implementation one.**
+  - **SUPERSEDED PREMISE, recorded rather than deleted.** This requirement was written when the counters were
+    dead on the lane path (56/58 firings logged `0e/0r` on 2026-09-29). **Commit `0d5b255` (C139, 2026-10-03)
+    already fixed them, and that commit post-dates this spec.** Verified on the live artefact 2026-10-04:
+    the access log reports `graph=8e/2r` (real), with `N_ENTS` = distinct `matched_entities` across the lane's
+    returned items and `N_RELS` = `(.relations // []) | length` from an **always-fetched** `graph-context` call.
+  - **DO NOT re-implement it as originally written.** The original text set `N_RELS` from the LANE response's
+    own `.relations`; the hook does not pass `relations=`, so that is always `[]` and the counter would read
+    `0r` again while relations were still displayed — re-creating the very defect C139 closed.
+  - **What remains is the missing coverage:** no test drives the repo hook and asserts the counters. Build
+    `specs/checks/27r-hook-counters.sh` as a stub-server harness proving the CURRENT (C139) behaviour:
+    (a) lane path -> the log reports the real `e/r` counts, not `0e/0r`; (b) control: an entity-only payload ->
+    `Ne/0r`, NOT `0e/0r` (the dead-counter defect must not come back); (c) fail-open: stub 500 -> the hook
+    exits 0. If (and only if) the harness exposes a real gap, fix the hook.
+  - **RENDER ORDER — CORRECTED.** The original criterion demanded relations render **before** the first item
+    line. That is NOT what ships and NOT what was verified: the live hook renders the lane ITEMS first and the
+    relations **after**, under `relations among the above:` — the correct reading order, since the relations
+    reference the items above them. Measured on the live hook 2026-10-04 (first item line at offset 401, first
+    `- relation:` at 843). The criterion must assert that the relations ARE present and correctly counted,
+    **not** that they precede the items.
   - **Rendering.** `LANE_BLOCK` begins with up to 3 lines of the form
     `  - relation: {source} -> {target}  {description[0:90]}`, then the items, keeping each item's existing
     `[via …]` label.
@@ -391,7 +408,7 @@ in `crates/mcp/tests/graph_lane_hops.rs` (created by spec-26). All new test name
 | N1 | `relmatch_relations_on_never_changes_base_search_results` | `/search` → `/graph-lane?q=pi&relations=true&hops=3` → `/search` | bytes identical and non-empty |
 | N1-CONTROL | `relmatch_unmatched_relations_query_never_changes_base_search_results` | `/graph-lane?q=zzzz%20qqqq&relations=true` in between | lane `"empty"`, `relations == []`, `/search` bytes identical |
 | R5-MCP | `relmatch_graph_lane_tool_relations_opt_in` | MCP tool with `relations: true` and `false` | `relations` array populated only when true |
-| R6 | `specs/checks/27r-hook-counters.sh` (stub-server harness, as in `15-hook-injection-shape.sh`, but driving **`deploy/hermes/agent-memory-pre.sh`**) | stub `/graph-lane` returns 2 items (matched_entities {X, Y}) and 3 relations | access log line `graph=2e/3r`; injected text has the `relation:` lines **before** the first item line |
+| R6 | `specs/checks/27r-hook-counters.sh` (stub-server harness, as in `15-hook-injection-shape.sh`, but driving **`deploy/hermes/agent-memory-pre.sh`**) | stub `/graph-lane` returns 2 items (matched_entities {X, Y}) and 3 relations | access log line `graph=2e/3r`; injected text carries the 3 `relation:` lines (rendered after the items, under `relations among the above:`) |
 | R6-CONTROL | same script, case 2 | stub `/graph-lane` returns 2 items and `relations: []` | log `graph=2e/0r`, **not** `0e/0r` (the dead-counter defect); no `relation:` lines |
 | R6-FAILOPEN | same script, case 3 | stub `/graph-lane` returns 500 | output as today (fallback path); the hook exits 0 |
 
@@ -417,7 +434,7 @@ returns relations, and leave the entity counter dead.
 - [ ] `cargo test -p agent-memory-core --features entity-graph --lib relmatch_ 2>&1 | grep -qE "^test result: ok\. [1-9]"` — matching, controls, zero-evidence, off-equals-reference, superset, strength, determinism (R1–R4, N2)
 - [ ] `cargo test -p agent-memory-server --features entity-graph,llm --test integration_graph_lane_surface relmatch_ 2>&1 | grep -qE "^test result: ok\. [1-9]"` — route labels, no-live-evidence counter, base byte-identity plus control (R3, R5, N1)
 - [ ] `cargo test -p agent-memory-mcp --features entity-graph --test graph_lane_hops relmatch_ 2>&1 | grep -qE "^test result: ok\. [1-9]"` — MCP opt-in (R5)
-- [ ] `bash specs/checks/27r-hook-counters.sh` — the repo hook logs real `e/r` counts on the lane path and renders relations first; control and fail-open cases pass (R6)
+- [ ] `bash specs/checks/27r-hook-counters.sh` — the repo hook logs real `e/r` counts on the lane path (C139 behaviour, proved by harness: lane / entity-only control / fail-open), and the injected block carries the `relation:` lines; control and fail-open cases pass (R6)
 - [ ] `python3 specs/checks/27r-relation-share.py --log` — the SAME log method reproduces 8 / 37 / 35 on the frozen 80-firing window (R8)
 - [ ] `python3 specs/checks/27r-relation-share.py --replay` — ≥ 56/80 replayed firings carry ≥1 relation AND ≤ 1/10 off-topic do (R8)
 - [ ] `grep -q "pub const DEFAULT_RELATION_TARGETS: bool" crates/core/src/graph_retrieval.rs` — the default is a named constant (R1)
@@ -524,7 +541,7 @@ truth value, and the resulting default.
 | `crates/mcp/tests/graph_lane_hops.rs` | `relmatch_graph_lane_tool_relations_opt_in` (R5) |
 | `crates/core/src/grade_gate.rs` | the relation-block material builder for `lane-rel` (R7) |
 | `crates/core/examples/entity_grade.rs` | `--graph-arm lane-rel`; `--relation-share <out.tsv>` no-LLM mode (R7, R8) |
-| `deploy/hermes/agent-memory-pre.sh` | lane-path `N_ENTS`/`N_RELS`; relation lines first (R6) — **repo copy only** |
+| `deploy/hermes/agent-memory-pre.sh` | **NO CHANGE EXPECTED** (C139 already fixed the counters). Touched only if the R6 harness exposes a real gap — repo copy only |
 | `specs/checks/27r-arm-dump.sh` | new (R7) |
 | `specs/checks/27r-hook-counters.sh` | new (R6) |
 | `specs/checks/27r-relation-share.py` | new: `--log`, `--replay`, `--after-deploy` (R8) |
