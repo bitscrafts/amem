@@ -398,3 +398,241 @@ async fn exclude_keys_produces_a_duplicate_free_merge_with_labels() {
         "merged keys must have zero duplicates: {merged:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// spec-26: multi-hop route surface
+// ---------------------------------------------------------------------------
+
+/// R8: a request with no `hops` param behaves exactly as `hops=1` — same
+/// keys in the same order, every item labelled `hop==1`, and `stats` is
+/// present.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn multihop_default_request_is_unchanged() {
+    let dir = fresh_dir("multihop-default-unchanged");
+    seed_graph(&dir);
+    let concrete = AgentMemory::new(config_for(dir), Box::new(MockEmbedder::new(8)))
+        .await
+        .expect("AgentMemory::new");
+    concrete
+        .store_insight("item/pi-a", "pi orchestrates agents via ollama", meta())
+        .await
+        .expect("store item/pi-a");
+    concrete
+        .store_insight("item/pi-b", "pi is a CLI tool", meta())
+        .await
+        .expect("store item/pi-b");
+    concrete.flush().await.expect("flush for search visibility");
+    let memory: Arc<dyn MemoryService> = Arc::new(concrete);
+
+    let router = build_router(AppState {
+        memory,
+        bearer_token: None,
+        entity_graph_enabled: true,
+    });
+
+    let no_hops_req = Request::builder()
+        .method("GET")
+        .uri("/v1/memory/workspace/graph-lane?q=pi&k=10")
+        .body(Body::empty())
+        .unwrap();
+    let no_hops_resp = router.clone().oneshot(no_hops_req).await.unwrap();
+    assert_eq!(no_hops_resp.status(), StatusCode::OK);
+    let no_hops_body = body_json(no_hops_resp).await;
+
+    let hops1_req = Request::builder()
+        .method("GET")
+        .uri("/v1/memory/workspace/graph-lane?q=pi&k=10&hops=1")
+        .body(Body::empty())
+        .unwrap();
+    let hops1_resp = router.oneshot(hops1_req).await.unwrap();
+    assert_eq!(hops1_resp.status(), StatusCode::OK);
+    let hops1_body = body_json(hops1_resp).await;
+
+    let no_hops_keys: Vec<&str> = no_hops_body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["key"].as_str().unwrap())
+        .collect();
+    let hops1_keys: Vec<&str> = hops1_body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(no_hops_keys, hops1_keys, "{no_hops_body}");
+    assert!(!no_hops_keys.is_empty(), "must be a real comparison");
+
+    for item in no_hops_body["items"].as_array().unwrap() {
+        assert_eq!(item["hop"], 1, "{item}");
+    }
+    assert!(
+        no_hops_body.get("stats").is_some(),
+        "stats must be present: {no_hops_body}"
+    );
+}
+
+/// R8-RANGE: `hops` outside `1..=3` is a 400 that names the valid range.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn multihop_hops_out_of_range_is_400() {
+    let dir = fresh_dir("multihop-hops-out-of-range");
+    seed_graph(&dir);
+    let memory: Arc<dyn MemoryService> = Arc::new(
+        AgentMemory::new(config_for(dir), Box::new(MockEmbedder::new(8)))
+            .await
+            .expect("AgentMemory::new"),
+    );
+    let router = build_router(AppState {
+        memory,
+        bearer_token: None,
+        entity_graph_enabled: true,
+    });
+
+    let req = Request::builder()
+        .method("GET")
+        .uri("/v1/memory/workspace/graph-lane?q=pi&hops=4")
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(
+        text.contains("1..=3"),
+        "the body must name the valid range: {text}"
+    );
+}
+
+/// N1: calling `graph-lane` with `hops=3` must not change what `search`
+/// returns, exactly like the spec-24 hops=1 control above.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn multihop_calling_graph_lane_with_hops3_never_changes_base_search_results() {
+    let dir = fresh_dir("multihop-hops3-base-unchanged");
+    seed_graph(&dir);
+    let concrete = AgentMemory::new(config_for(dir), Box::new(MockEmbedder::new(8)))
+        .await
+        .expect("AgentMemory::new");
+    concrete
+        .store_insight("item/pi-a", "pi orchestrates agents via ollama", meta())
+        .await
+        .expect("store item/pi-a");
+    concrete
+        .store_insight("item/pi-b", "pi is a CLI tool", meta())
+        .await
+        .expect("store item/pi-b");
+    concrete.flush().await.expect("flush for search visibility");
+    let memory: Arc<dyn MemoryService> = Arc::new(concrete);
+
+    let router = build_router(AppState {
+        memory,
+        bearer_token: None,
+        entity_graph_enabled: true,
+    });
+
+    let search_req = || {
+        Request::builder()
+            .method("GET")
+            .uri("/v1/memory/workspace/search?q=pi&k=10")
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let resp1 = router.clone().oneshot(search_req()).await.unwrap();
+    assert!(resp1.status().is_success());
+    let bytes1 = axum::body::to_bytes(resp1.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json1: serde_json::Value = serde_json::from_slice(&bytes1).unwrap();
+    assert!(
+        !json1["results"].as_array().unwrap().is_empty(),
+        "search must return real results for this comparison to mean anything"
+    );
+
+    let lane_req = Request::builder()
+        .method("GET")
+        .uri("/v1/memory/workspace/graph-lane?q=pi&k=10&hops=3")
+        .body(Body::empty())
+        .unwrap();
+    let lane_resp = router.clone().oneshot(lane_req).await.unwrap();
+    assert_eq!(lane_resp.status(), StatusCode::OK);
+
+    let resp2 = router.oneshot(search_req()).await.unwrap();
+    assert!(resp2.status().is_success());
+    let bytes2 = axum::body::to_bytes(resp2.into_body(), usize::MAX)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        bytes1, bytes2,
+        "search results must be byte-identical after calling graph-lane?hops=3"
+    );
+}
+
+/// N1-CONTROL: an empty-subgraph query at `hops=3` yields an empty lane,
+/// all-zero stats, and does not change `search` either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn multihop_empty_subgraph_query_never_changes_base_search_results() {
+    let dir = fresh_dir("multihop-empty-subgraph-base-unchanged");
+    seed_graph(&dir);
+    let concrete = AgentMemory::new(config_for(dir), Box::new(MockEmbedder::new(8)))
+        .await
+        .expect("AgentMemory::new");
+    concrete
+        .store_insight("item/pi-a", "pi orchestrates agents via ollama", meta())
+        .await
+        .expect("store item/pi-a");
+    concrete
+        .store_insight("item/pi-b", "pi is a CLI tool", meta())
+        .await
+        .expect("store item/pi-b");
+    concrete.flush().await.expect("flush for search visibility");
+    let memory: Arc<dyn MemoryService> = Arc::new(concrete);
+
+    let router = build_router(AppState {
+        memory,
+        bearer_token: None,
+        entity_graph_enabled: true,
+    });
+
+    let search_req = || {
+        Request::builder()
+            .method("GET")
+            .uri("/v1/memory/workspace/search?q=pi&k=10")
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let resp1 = router.clone().oneshot(search_req()).await.unwrap();
+    let bytes1 = axum::body::to_bytes(resp1.into_body(), usize::MAX)
+        .await
+        .unwrap();
+
+    let lane_req = Request::builder()
+        .method("GET")
+        .uri("/v1/memory/workspace/graph-lane?q=zzzznotinthegraph&k=10&hops=3")
+        .body(Body::empty())
+        .unwrap();
+    let lane_resp = router.clone().oneshot(lane_req).await.unwrap();
+    assert_eq!(lane_resp.status(), StatusCode::OK);
+    let lane_body = body_json(lane_resp).await;
+    assert_eq!(lane_body["lane"], "empty");
+    assert_eq!(lane_body["items"].as_array().unwrap().len(), 0);
+    let stats = &lane_body["stats"];
+    assert_eq!(stats["seeds"], 0, "{lane_body}");
+    assert_eq!(stats["fanout_capped"], 0, "{lane_body}");
+    assert_eq!(stats["frontier_capped"], 0, "{lane_body}");
+    assert_eq!(stats["hub_items_skipped"], 0, "{lane_body}");
+    assert_eq!(stats["candidates_capped"], 0, "{lane_body}");
+    assert_eq!(stats["candidates_total"], 0, "{lane_body}");
+
+    let resp2 = router.oneshot(search_req()).await.unwrap();
+    let bytes2 = axum::body::to_bytes(resp2.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(
+        bytes1, bytes2,
+        "search results must be byte-identical after the empty-subgraph hops=3 control"
+    );
+}

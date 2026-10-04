@@ -2157,7 +2157,13 @@ mod infer_type_tests {
     // failure is counted. Delete the counter and these fail; that is the point.
     // -----------------------------------------------------------------------
 
-    use crate::consolidate::{HashMap, tag_conflict_pair};
+    // `HashMap` here is `std::collections::HashMap` via this module's top-level import.
+    use crate::consolidate::HashMap;
+    // `tag_conflict_pair` is gated behind `llm`; gate the import to match, or the lib TEST target
+    // cannot compile under `--features entity-graph` alone (E0432). The tests that use it are
+    // already gated the same way, so nothing is cfg'd away.
+    #[cfg(feature = "llm")]
+    use crate::consolidate::tag_conflict_pair;
     use crate::types::MemoryItem;
 
     /// Build a `MemoryItem` with throwaway metadata.

@@ -88,6 +88,36 @@ The rules:
   background commits use `spawn_blocking`. `Drop` uses plain synchronous
   calls because it may run outside a runtime.
 
+## Graph-lane multi-hop traversal (spec-26)
+
+`graph_retrieval.rs`'s `graph_lane_items_with` bounds traversal beyond the
+seeds `entity_reader::context_for_query` already selects: hop 1 is exactly
+those seeds' own `.items` (never capped, so `hops == 1` reproduces the
+original `graph_lane_items` byte-for-byte); hops 2 and 3 follow `relations`
+(undirected) out from the previous hop's frontier. Four caps bound the
+traversal so it cannot explode across a hub-heavy graph — measured directly:
+two hops reach a p90 of 787 of the corpus's 1187 items —
+`per_entity_fanout` (8, each frontier entity follows at most this many
+neighbours, ranked by evidence-item count then specificity then key),
+`frontier_cap` (48, each hop's new frontier is capped after that ranking),
+`hub_item_limit` (25, an entity above this still bridges the next hop but
+contributes no items of its own), and `max_extra_candidates` (200, every
+hop->=2 candidate item combined). Every cap firing increments a counter on
+`LaneStats`, returned alongside the items — a capped result with all-zero
+counters would look like a complete answer, which is exactly the failure
+mode the counters exist to catch. `RelationRecord::strength` is never read
+by this traversal: it is a saturated LLM-emitted value (75.6% of extracted
+relations sit at 0.8-0.9) and carries almost no ranking signal.
+
+`DEFAULT_HOPS` (currently `1`, i.e. today's one-hop behaviour, served
+byte-for-byte) is decided by a frozen rule (spec-26 R12), not by taste: a
+hop count is promoted only if its measured G5 CLEAN and ALL order-averaged
+gains both clear the `+0.50` bar AND beat `hops=1`'s CLEAN gain by at least
+`+0.10` (a margin sized against the ~2.3x latency cost an extra hop adds and
+against what a 40-question sample can actually resolve). See
+`specs/26h-default-hops.py` for the measured table and the constant's
+current value's justification.
+
 ## Condensations (spec-08)
 
 `crate::condense` defines a **condensation**: an ordinary `MemoryItem`, keyed

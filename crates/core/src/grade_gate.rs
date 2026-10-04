@@ -8,13 +8,14 @@
 //! calls behind the Claude Code CLI, but the gate arithmetic and the CLEAN
 //! population rule stay in Rust, in one tested place.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::entity_graph::{EntityRecord, RelationRecord};
 use crate::entity_reader::{ReaderConfig, context_for_query};
 use crate::fulltext::FulltextIndex;
+use crate::graph_retrieval::GraphLaneRetrieved;
 use crate::types::MemoryItem;
 
 /// The pre-registered bar. Fixed before the run.
@@ -95,6 +96,44 @@ pub fn build_question_materials(
         base_material,
         graph_material,
     })
+}
+
+/// spec-26 R10: append the graph LANE's incremental items (those whose key
+/// is not already in `base_keys`) after `base_material`, labelled with hop,
+/// the entities that led to them, and the path from a seed — so a judge
+/// arm built from this material can be traced back to why an item is there.
+/// Takes the first `k_lane` surviving items, in `ranked`'s own order.
+///
+/// `k_lane` is the same `4` the production hook passes to `/graph-lane`
+/// (`deploy/hermes/agent-memory-pre.sh`), frozen here (G8): this function
+/// does not choose that number, it is handed it.
+pub fn build_lane_material(
+    base_material: &str,
+    base_keys: &HashSet<String>,
+    ranked: &[GraphLaneRetrieved],
+    k_lane: usize,
+) -> String {
+    let mut out = format!("{base_material}\n\nGRAPH LANE ITEMS:\n");
+    let mut any = false;
+    for r in ranked
+        .iter()
+        .filter(|r| !base_keys.contains(&r.item.key))
+        .take(k_lane)
+    {
+        any = true;
+        out.push_str(&format!(
+            "\n[item {}] (hop {}; via {}; path {})\n{}\n",
+            r.item.key,
+            r.hop,
+            r.matched_entities.join(", "),
+            r.path.join(" -> "),
+            trunc(&r.item.content, 1200)
+        ));
+    }
+    if !any {
+        out.push_str("(none)\n");
+    }
+    out
 }
 
 /// A judged score line as read from `scores.jsonl` (spec-13 R4/R5).
@@ -314,6 +353,67 @@ mod tests {
             verdict(&report.clean),
             "FAIL -- the context makes answers WORSE"
         );
+    }
+
+    fn lane_item(key: &str, hop: u8, matched: &[&str], path: &[&str]) -> GraphLaneRetrieved {
+        use crate::types::{MemoryScope, Metadata};
+        GraphLaneRetrieved {
+            item: MemoryItem {
+                key: key.to_string(),
+                content: format!("content for {key}"),
+                metadata: Metadata {
+                    topic: "t".to_string(),
+                    related_topics: vec![],
+                    tags: vec![],
+                    scope: MemoryScope::Topic("t".to_string()),
+                    timestamp: chrono::Utc::now(),
+                    importance: 0.5,
+                },
+            },
+            matched_entities: matched.iter().map(|s| s.to_string()).collect(),
+            entity_count: matched.len(),
+            hop,
+            seed_count: matched.len(),
+            path: path.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn lane_material_starts_with_base_and_excludes_base_keys() {
+        let base_material = "BASE MATERIAL HERE";
+        let base_keys: HashSet<String> = ["a".to_string(), "b".to_string()].into_iter().collect();
+        let ranked = vec![
+            lane_item("a", 1, &["A"], &["A"]),
+            lane_item("c", 2, &["N"], &["A", "N"]),
+            lane_item("d", 1, &["D"], &["D"]),
+        ];
+
+        let out = build_lane_material(base_material, &base_keys, &ranked, 4);
+        assert!(out.starts_with(base_material));
+        assert!(out.contains("[item c]"));
+        assert!(out.contains("[item d]"));
+        assert!(!out.contains("[item a]"));
+
+        let empty = build_lane_material(base_material, &base_keys, &[], 4);
+        assert_eq!(
+            empty,
+            format!("{base_material}\n\nGRAPH LANE ITEMS:\n(none)\n")
+        );
+    }
+
+    #[test]
+    fn lane_material_caps_at_k_lane() {
+        let base_material = "BASE";
+        let base_keys: HashSet<String> = HashSet::new();
+        let ranked = vec![
+            lane_item("a", 1, &["A"], &["A"]),
+            lane_item("b", 1, &["B"], &["B"]),
+            lane_item("c", 1, &["C"], &["C"]),
+        ];
+        let out = build_lane_material(base_material, &base_keys, &ranked, 2);
+        assert!(out.contains("[item a]"));
+        assert!(out.contains("[item b]"));
+        assert!(!out.contains("[item c]"), "k_lane=2 must cap the output");
     }
 
     #[test]

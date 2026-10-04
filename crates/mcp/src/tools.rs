@@ -375,6 +375,12 @@ pub struct GraphLaneInput {
     /// out so the caller receives only the graph's incremental items.
     #[serde(default)]
     pub exclude_keys: Option<String>,
+    /// spec-26: number of hops to traverse (default
+    /// `agent_memory_core::graph_retrieval::DEFAULT_HOPS`). `hops` > 1 is
+    /// opt-in and unmeasured-by-default; out of range (not `1..=3`) is an
+    /// input error, not a fail-open empty lane.
+    #[serde(default)]
+    pub hops: Option<u8>,
 }
 
 #[derive(Clone)]
@@ -826,18 +832,25 @@ impl AgentMemoryTools {
     ///
     /// Input: `query` (required), `k` (default 5), optional `exclude_keys`
     /// (comma-separated) so a caller can pass the keys it already has and receive
-    /// only the graph's *incremental* items.
-    /// Output: `{ "lane": "ok|empty", "items": [ { ..item, matched_entities, entity_count } ] }`.
+    /// only the graph's *incremental* items, and optional `hops` (spec-26;
+    /// default `agent_memory_core::graph_retrieval::DEFAULT_HOPS`).
+    /// Output: `{ "lane": "ok|empty", "items": [ { ..item, matched_entities,
+    /// entity_count, hop, seed_count, path } ], "stats": { .. } }`.
     ///
     /// Fail-open, like the rest of the graph surface: an unavailable graph returns
     /// an empty lane, never an error — a sparse graph must not break a session.
+    /// The one exception is an out-of-range `hops`, which is an INPUT error
+    /// (`{"error": ...}`), because the caller must learn the request was wrong,
+    /// not receive a plausible-looking empty lane.
     #[cfg(feature = "entity-graph")]
     #[tool(
         description = "Retrieve memory items the entity graph SELECTS for a query (entity -> items, \
                            each labelled with the entity that led to it). Use when the question is \
                            relational ('what links X to Y', 'what do we know about Z') rather than a \
                            keyword lookup. Returns items the plain search may miss; pass exclude_keys \
-                           with keys you already have to get only the incremental ones."
+                           with keys you already have to get only the incremental ones. \
+                           `hops` (1-3) controls traversal depth beyond the directly matched entities; \
+                           hops > 1 is opt-in and unmeasured-by-default."
     )]
     pub async fn graph_lane(
         &self,
@@ -867,13 +880,24 @@ impl AgentMemoryTools {
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string())
             .collect();
+        let hops = input
+            .hops
+            .unwrap_or(agent_memory_core::graph_retrieval::DEFAULT_HOPS);
+        if !(1..=3).contains(&hops) {
+            return serde_json::json!({ "error": "hops must be 1..=3" }).to_string();
+        }
+        let lane = agent_memory_core::graph_retrieval::LaneConfig {
+            hops,
+            ..agent_memory_core::graph_retrieval::LaneConfig::default()
+        };
         match self
             .memory
-            .graph_lane_retrieve(&input.query, k + excluded.len())
+            .graph_lane_retrieve_with(&input.query, k + excluded.len(), lane)
             .await
         {
-            Ok(hits) => {
-                let items: Vec<serde_json::Value> = hits
+            Ok(outcome) => {
+                let items: Vec<serde_json::Value> = outcome
+                    .items
                     .into_iter()
                     .filter(|h| !excluded.contains(&h.item.key))
                     .take(k)
@@ -891,12 +915,16 @@ impl AgentMemoryTools {
                                 "entity_count".into(),
                                 serde_json::json!(h.matched_entities.len()),
                             );
+                            obj.insert("hop".into(), serde_json::json!(h.hop));
+                            obj.insert("seed_count".into(), serde_json::json!(h.seed_count));
+                            obj.insert("path".into(), serde_json::json!(h.path));
                         }
                         v
                     })
                     .collect();
-                let lane = if items.is_empty() { "empty" } else { "ok" };
-                serde_json::json!({ "lane": lane, "items": items }).to_string()
+                let lane_label = if items.is_empty() { "empty" } else { "ok" };
+                serde_json::json!({ "lane": lane_label, "items": items, "stats": outcome.stats })
+                    .to_string()
             }
             Err(e) => {
                 // Fail-open by design: an unavailable/sparse graph yields an empty

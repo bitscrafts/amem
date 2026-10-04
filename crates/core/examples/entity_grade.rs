@@ -67,19 +67,163 @@
 //! same numbers the FULL run would have printed, computed in the one tested
 //! place the gate arithmetic lives.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
+use std::time::Instant;
 
 use agent_memory_core::entity_graph::{EntityRecord, normalise};
 use agent_memory_core::entity_reader::{ReaderConfig, context_for_query};
 use agent_memory_core::fulltext::FulltextIndex;
 use agent_memory_core::grade_gate::{self, RetrievalContext, ScoreLine};
 use agent_memory_core::graph_lane::load_corpus;
+use agent_memory_core::graph_retrieval::{
+    GraphLaneRetrieved, LaneConfig, LaneStats, rank_retrieved,
+};
 use agent_memory_core::llm::{LlmApi, LlmConfig, OllamaClient};
 use agent_memory_core::store::RedbStore;
 
 /// The pre-registered bar. Fixed before the run.
 const G5_MIN_GAIN: f64 = 0.5;
+
+/// spec-26 R10: the value the production hook passes to `/graph-lane`
+/// (`deploy/hermes/agent-memory-pre.sh`, `k=4`). Frozen here (G8): this
+/// binary does not choose the number, it is handed it.
+const K_LANE: usize = 4;
+
+/// spec-26 R10: which arm's `graph_material` to dump. `Reader` is today's
+/// `entity_reader::context_for_query` rendering (unchanged, byte-identical
+/// output); `LaneHops(n)` builds `graph_material` from
+/// `graph_retrieval::graph_lane_items_with(hops = n)` via
+/// `grade_gate::build_lane_material`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GraphArm {
+    Reader,
+    LaneHops(u8),
+}
+
+impl GraphArm {
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "reader" => Some(GraphArm::Reader),
+            "lane-h1" => Some(GraphArm::LaneHops(1)),
+            "lane-h2" => Some(GraphArm::LaneHops(2)),
+            "lane-h3" => Some(GraphArm::LaneHops(3)),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            GraphArm::Reader => "reader",
+            GraphArm::LaneHops(1) => "lane-h1",
+            GraphArm::LaneHops(2) => "lane-h2",
+            GraphArm::LaneHops(3) => "lane-h3",
+            GraphArm::LaneHops(_) => unreachable!("LaneConfig::hops is always 1..=3"),
+        }
+    }
+}
+
+/// spec-26 R10: per-question lane stats collected while dumping a
+/// `lane-hN` arm, printed as `key<TAB>value` lines so
+/// `specs/checks/26h-arms-dump.sh` can report the mean/p95 without
+/// re-deriving them from the jsonl.
+#[derive(Default)]
+struct LaneDumpStats {
+    graph_chars: Vec<usize>,
+    candidates_total: Vec<usize>,
+    seeds: Vec<usize>,
+    fanout_capped: Vec<usize>,
+    frontier_capped: Vec<usize>,
+    hub_items_skipped: Vec<usize>,
+    candidates_capped: Vec<usize>,
+    latency_ms: Vec<f64>,
+}
+
+fn mean(xs: &[usize]) -> f64 {
+    if xs.is_empty() {
+        0.0
+    } else {
+        xs.iter().sum::<usize>() as f64 / xs.len() as f64
+    }
+}
+
+fn mean_f64(xs: &[f64]) -> f64 {
+    if xs.is_empty() {
+        0.0
+    } else {
+        xs.iter().sum::<f64>() / xs.len() as f64
+    }
+}
+
+fn p95(xs: &[f64]) -> f64 {
+    if xs.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = xs.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let idx = ((sorted.len() as f64) * 0.95).ceil() as usize;
+    sorted[idx.saturating_sub(1).min(sorted.len() - 1)]
+}
+
+/// spec-26 R10: build a `lane-hN` arm's `graph_material` for one question —
+/// the traversal, the store-backed rank, and `build_lane_material`, exactly
+/// as `AgentMemory::graph_lane_retrieve_with` would (but over the in-memory
+/// corpus this binary already holds, since there is no live `AgentMemory`
+/// here).
+fn build_lane_graph_material(
+    hops: u8,
+    question: &str,
+    base_material: &str,
+    ctx: &RetrievalContext,
+    stats_out: &mut LaneDumpStats,
+) -> String {
+    let lane = LaneConfig {
+        hops,
+        ..LaneConfig::default()
+    };
+    let t0 = Instant::now();
+    let (candidates, stats): (_, LaneStats) =
+        agent_memory_core::graph_retrieval::graph_lane_items_with(
+            question,
+            ctx.entities,
+            ctx.relations,
+            ReaderConfig::default(),
+            lane,
+        )
+        .expect("hops is a fixed 1..=3 arm constant, always in range");
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    let mut retrieved: Vec<GraphLaneRetrieved> = Vec::with_capacity(candidates.len());
+    for c in candidates {
+        if let Some(item) = ctx.items_by_key.get(&c.key) {
+            retrieved.push(GraphLaneRetrieved {
+                item: (*item).clone(),
+                matched_entities: c.matched_entities,
+                entity_count: c.entity_count,
+                hop: c.hop,
+                seed_count: c.seed_count,
+                path: c.path,
+            });
+        }
+    }
+    let ranked = rank_retrieved(retrieved);
+
+    let hits = ctx.index.search(question, ctx.top_k).unwrap_or_default();
+    let base_keys: HashSet<String> = hits.into_iter().map(|(k, _)| k).collect();
+    let graph_material =
+        grade_gate::build_lane_material(base_material, &base_keys, &ranked, K_LANE);
+
+    stats_out.graph_chars.push(graph_material.chars().count());
+    stats_out.candidates_total.push(stats.candidates_total);
+    stats_out.seeds.push(stats.seeds);
+    stats_out.fanout_capped.push(stats.fanout_capped);
+    stats_out.frontier_capped.push(stats.frontier_capped);
+    stats_out.hub_items_skipped.push(stats.hub_items_skipped);
+    stats_out.candidates_capped.push(stats.candidates_capped);
+    stats_out.latency_ms.push(elapsed_ms);
+
+    graph_material
+}
 
 #[derive(Debug, serde::Deserialize, serde::Serialize, Clone)]
 struct Question {
@@ -123,12 +267,27 @@ fn main() {
         .position(|a| a == "--ingest-scores")
         .and_then(|i| args.get(i + 1))
         .cloned();
+    // spec-26 R10: `--graph-arm <arm>`, default `reader` (today's behaviour,
+    // byte-identical). Any other value must parse to a known lane arm.
+    let graph_arm_raw = args
+        .iter()
+        .position(|a| a == "--graph-arm")
+        .and_then(|i| args.get(i + 1))
+        .cloned()
+        .unwrap_or_else(|| "reader".to_string());
+    let graph_arm = GraphArm::parse(&graph_arm_raw).unwrap_or_else(|| {
+        eprintln!(
+            "FATAL: unknown --graph-arm {graph_arm_raw:?}; expected reader|lane-h1|lane-h2|lane-h3"
+        );
+        std::process::exit(2);
+    });
     let top_k: usize = 5;
 
     println!("=============== GRADED-ANSWER EVAL (G5) ===============");
     println!("  store     : {dir}");
     println!("  questions : {qfile}");
     println!("  top_k     : {top_k}");
+    println!("  graph_arm : {}", graph_arm.label());
     println!("  gate      : G5 = mean(graph) - mean(base) >= +{G5_MIN_GAIN} on a 0-10 scale");
     println!(
         "  mode      : {}",
@@ -342,7 +501,7 @@ fn main() {
     };
 
     if let Some(path) = dump_inputs_path {
-        run_dump_inputs(&path, &questions, n, &ctx);
+        run_dump_inputs(&path, &questions, n, &ctx, graph_arm);
         return;
     }
 
@@ -564,11 +723,28 @@ fn trunc(s: &str, n: usize) -> String {
 /// R4: `--dump-inputs <out.jsonl>` -- one line per question, built by the
 /// EXACT SAME function the FULL run uses. Zero judge calls; no client is even
 /// constructed on this path.
-fn run_dump_inputs(path: &str, questions: &[Question], n: usize, ctx: &RetrievalContext) {
+fn run_dump_inputs(
+    path: &str,
+    questions: &[Question],
+    n: usize,
+    ctx: &RetrievalContext,
+    graph_arm: GraphArm,
+) {
     let mut out = std::fs::File::create(path).expect("create dump-inputs output");
     let mut written = 0usize;
+    let mut lane_stats = LaneDumpStats::default();
     for (i, q) in questions.iter().take(n).enumerate() {
-        if let Some(m) = grade_gate::build_question_materials(i, &q.question, &q.gold_key, ctx) {
+        if let Some(mut m) = grade_gate::build_question_materials(i, &q.question, &q.gold_key, ctx)
+        {
+            if let GraphArm::LaneHops(hops) = graph_arm {
+                m.graph_material = build_lane_graph_material(
+                    hops,
+                    &q.question,
+                    &m.base_material,
+                    ctx,
+                    &mut lane_stats,
+                );
+            }
             let line = serde_json::to_string(&m).expect("serialize dump-inputs line");
             writeln!(out, "{line}").expect("write dump-inputs line");
             written += 1;
@@ -577,6 +753,31 @@ fn run_dump_inputs(path: &str, questions: &[Question], n: usize, ctx: &Retrieval
     out.flush().expect("flush dump-inputs output");
     println!("\ndump_inputs_written\t{written}");
     println!("dump_inputs_out\t{path}");
+    println!("graph_arm\t{}", graph_arm.label());
+
+    if graph_arm != GraphArm::Reader {
+        // spec-26 R10: entity_grade emits these as key<TAB>value lines so
+        // `specs/checks/26h-arms-dump.sh` can report them without
+        // re-deriving them from the jsonl.
+        println!("mean_graph_chars\t{:.1}", mean(&lane_stats.graph_chars));
+        println!("mean_candidates\t{:.2}", mean(&lane_stats.candidates_total));
+        println!("mean_seeds\t{:.2}", mean(&lane_stats.seeds));
+        println!("mean_fanout_capped\t{:.2}", mean(&lane_stats.fanout_capped));
+        println!(
+            "mean_frontier_capped\t{:.2}",
+            mean(&lane_stats.frontier_capped)
+        );
+        println!(
+            "mean_hub_items_skipped\t{:.2}",
+            mean(&lane_stats.hub_items_skipped)
+        );
+        println!(
+            "mean_candidates_capped\t{:.2}",
+            mean(&lane_stats.candidates_capped)
+        );
+        println!("lat_ms_mean\t{:.3}", mean_f64(&lane_stats.latency_ms));
+        println!("lat_ms_p95\t{:.3}", p95(&lane_stats.latency_ms));
+    }
 }
 
 /// R4: `--ingest-scores <scores.jsonl>` -- reads back the judged scores,

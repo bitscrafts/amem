@@ -2,7 +2,7 @@
 
 - **Project**: `/projects/amem`
 - **Priority**: the lane walks one hop (entity → its items), so it cannot surface "what connects X to Y". This spec adds bounded multi-hop traversal and measures whether it earns a default.
-- **Status**: SPECIFIED — not yet dispatched · *(lifecycle: SPECIFIED → IN PROGRESS
+- **Status**: IMPLEMENTED — awaiting review 20261004T022244Z · *(lifecycle: SPECIFIED → IN PROGRESS
   on dispatch → IMPLEMENTED — awaiting review → DONE after the orchestrator
   commits and updates HANDOFF.md)*
 - **Source**: docs/04-development/2026-09-29-graph-production-readiness-and-graphrag-comparison.md §1 (row 2), §4 (item 3) (2026-09-29)

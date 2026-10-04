@@ -214,6 +214,34 @@ pub trait MemoryService: Send + Sync {
             "graph_lane_retrieve: this MemoryService has no entity graph".to_string(),
         ))
     }
+
+    /// spec-26: the hop-bounded graph-RAG retrieval lane, with stats. See
+    /// [`AgentMemory::graph_lane_retrieve_with`].
+    ///
+    /// Default reports [`crate::error::Error::Unsupported`], mirroring
+    /// `graph_lane_retrieve`'s default above.
+    #[cfg(feature = "entity-graph")]
+    async fn graph_lane_retrieve_with(
+        &self,
+        _query: &str,
+        _k: usize,
+        _lane: crate::graph_retrieval::LaneConfig,
+    ) -> Result<GraphLaneOutcome> {
+        Err(crate::error::Error::Unsupported(
+            "graph_lane_retrieve_with: this MemoryService has no entity graph".to_string(),
+        ))
+    }
+}
+
+/// spec-26 R7: the output of [`AgentMemory::graph_lane_retrieve_with`] —
+/// the same ranked, truncated items [`AgentMemory::graph_lane_retrieve`]
+/// returns, plus the traversal's [`crate::graph_retrieval::LaneStats`] so a
+/// caller can see what the hop-bounded caps did.
+#[cfg(feature = "entity-graph")]
+#[derive(Debug, Clone)]
+pub struct GraphLaneOutcome {
+    pub items: Vec<crate::graph_retrieval::GraphLaneRetrieved>,
+    pub stats: crate::graph_retrieval::LaneStats,
 }
 
 /// Embedded persistent memory service, combining `redb` storage, hybrid
@@ -982,28 +1010,61 @@ impl AgentMemory {
     /// any BM25/vector query, so a caller's base retrieval is unaffected
     /// whether or not this method is ever invoked (R2).
     ///
-    /// Fail-open, matching [`entity_graph_context`][Self::entity_graph_context]'s
-    /// precedent: an empty/unloaded graph, a query matching no entity, or an
-    /// entity whose `.items` no longer resolve (archived/evicted keys are
-    /// silently skipped, never surfaced as an error) all return `Ok(vec![])`
-    /// rather than an error — "the graph found nothing here" is data, not a
-    /// failure, and a lane that errors on a sparse graph would break every
-    /// query during a load window.
+    /// spec-26: kept at its original signature, delegating to
+    /// [`Self::graph_lane_retrieve_with`] with `hops = 1` — today's
+    /// behaviour, byte for byte.
     #[cfg(feature = "entity-graph")]
     pub async fn graph_lane_retrieve(
         &self,
         query: &str,
         k: usize,
     ) -> Result<Vec<crate::graph_retrieval::GraphLaneRetrieved>> {
+        let outcome = self
+            .graph_lane_retrieve_with(
+                query,
+                k,
+                crate::graph_retrieval::LaneConfig {
+                    hops: 1,
+                    ..crate::graph_retrieval::LaneConfig::default()
+                },
+            )
+            .await?;
+        Ok(outcome.items)
+    }
+
+    /// spec-26: the hop-bounded graph-RAG retrieval lane, with the traversal
+    /// stats ([`crate::graph_retrieval::LaneStats`]) a caller needs to know
+    /// what was capped. Same store -> items -> rank -> truncate flow as
+    /// [`Self::graph_lane_retrieve`], over
+    /// [`crate::graph_retrieval::graph_lane_items_with`] instead of the
+    /// fixed one-hop [`crate::graph_retrieval::graph_lane_items`].
+    ///
+    /// Fail-open, matching [`entity_graph_context`][Self::entity_graph_context]'s
+    /// precedent: an empty/unloaded graph, a query matching no entity, or an
+    /// entity whose `.items` no longer resolve (archived/evicted keys are
+    /// silently skipped, never surfaced as an error) all return
+    /// `Ok(GraphLaneOutcome { items: vec![], .. })` rather than an error —
+    /// "the graph found nothing here" is data, not a failure. An
+    /// out-of-range `hops` is the one input this method DOES reject, as
+    /// `Error::InvalidConfig` (mapped to HTTP 400 by the route).
+    #[cfg(feature = "entity-graph")]
+    pub async fn graph_lane_retrieve_with(
+        &self,
+        query: &str,
+        k: usize,
+        lane: crate::graph_retrieval::LaneConfig,
+    ) -> Result<GraphLaneOutcome> {
         let query = query.to_string();
         tokio::task::block_in_place(|| {
             let (entities, relations) = self.store.dump_entity_graph()?;
-            let candidates = crate::graph_retrieval::graph_lane_items(
+            let (candidates, stats) = crate::graph_retrieval::graph_lane_items_with(
                 &query,
                 &entities,
                 &relations,
                 crate::entity_reader::ReaderConfig::default(),
-            );
+                lane,
+            )
+            .map_err(|e| crate::error::Error::InvalidConfig(e.to_string()))?;
 
             let mut retrieved = Vec::with_capacity(candidates.len());
             for c in candidates {
@@ -1015,13 +1076,19 @@ impl AgentMemory {
                         item,
                         matched_entities: c.matched_entities,
                         entity_count: c.entity_count,
+                        hop: c.hop,
+                        seed_count: c.seed_count,
+                        path: c.path,
                     });
                 }
             }
 
             let mut ranked = crate::graph_retrieval::rank_retrieved(retrieved);
             ranked.truncate(k);
-            Ok(ranked)
+            Ok(GraphLaneOutcome {
+                items: ranked,
+                stats,
+            })
         })
     }
 
@@ -2177,5 +2244,15 @@ impl MemoryService for AgentMemory {
         k: usize,
     ) -> Result<Vec<crate::graph_retrieval::GraphLaneRetrieved>> {
         AgentMemory::graph_lane_retrieve(self, query, k).await
+    }
+
+    #[cfg(feature = "entity-graph")]
+    async fn graph_lane_retrieve_with(
+        &self,
+        query: &str,
+        k: usize,
+        lane: crate::graph_retrieval::LaneConfig,
+    ) -> Result<GraphLaneOutcome> {
+        AgentMemory::graph_lane_retrieve_with(self, query, k, lane).await
     }
 }

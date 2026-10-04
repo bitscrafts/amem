@@ -30,6 +30,8 @@ use axum::extract::{Path, Query, State};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+use agent_memory_core::graph_retrieval::LaneConfig;
+
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -44,6 +46,11 @@ pub struct GraphLaneQuery {
     /// Comma-separated keys to exclude from the result, before truncating
     /// to `k` — see this module's doc comment.
     pub exclude_keys: Option<String>,
+    /// spec-26: number of hops to traverse. Defaults to
+    /// [`agent_memory_core::graph_retrieval::DEFAULT_HOPS`] (today's
+    /// behaviour) when omitted. `hops` outside `1..=3` is a 400, never
+    /// silently clamped.
+    pub hops: Option<u8>,
 }
 
 #[derive(Debug, Serialize)]
@@ -55,6 +62,14 @@ pub struct GraphLaneItemOut {
     /// surfaced.
     pub matched_entities: Vec<String>,
     pub entity_count: usize,
+    /// spec-26: the minimum hop at which this item was reached.
+    pub hop: u8,
+    /// spec-26: distinct seed entities from which this item is reachable
+    /// within `hops`.
+    pub seed_count: usize,
+    /// spec-26: entity display names from one seed to the entity whose
+    /// `.items` held this key.
+    pub path: Vec<String>,
 }
 
 /// Response body. `lane` is `"ok"` when at least one item was returned,
@@ -66,6 +81,9 @@ pub struct GraphLaneResponse {
     pub query: String,
     pub lane: &'static str,
     pub items: Vec<GraphLaneItemOut>,
+    /// spec-26: every traversal counter, so a caller can see what the
+    /// hop-bounded caps did.
+    pub stats: agent_memory_core::graph_retrieval::LaneStats,
 }
 
 const DEFAULT_K: usize = 10;
@@ -90,14 +108,24 @@ pub async fn graph_lane(
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect();
+    let lane = LaneConfig {
+        hops: params
+            .hops
+            .unwrap_or(agent_memory_core::graph_retrieval::DEFAULT_HOPS),
+        ..LaneConfig::default()
+    };
 
     // Over-fetch before filtering `exclude`, so excluding base-result keys
     // does not shrink the final count below `k` when a replacement
     // candidate exists further down the lane's own ranking.
     let fetch_k = k + exclude.len();
-    let retrieved = state.memory.graph_lane_retrieve(&params.q, fetch_k).await?;
+    let outcome = state
+        .memory
+        .graph_lane_retrieve_with(&params.q, fetch_k, lane)
+        .await?;
 
-    let items: Vec<GraphLaneItemOut> = retrieved
+    let items: Vec<GraphLaneItemOut> = outcome
+        .items
         .into_iter()
         .filter(|r| !exclude.contains(&r.item.key))
         .take(k)
@@ -105,14 +133,18 @@ pub async fn graph_lane(
             item: r.item,
             matched_entities: r.matched_entities,
             entity_count: r.entity_count,
+            hop: r.hop,
+            seed_count: r.seed_count,
+            path: r.path,
         })
         .collect();
 
-    let lane = if items.is_empty() { "empty" } else { "ok" };
+    let lane_label = if items.is_empty() { "empty" } else { "ok" };
 
     Ok(Json(GraphLaneResponse {
         query: params.q,
-        lane,
+        lane: lane_label,
         items,
+        stats: outcome.stats,
     }))
 }

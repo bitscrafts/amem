@@ -1,0 +1,25 @@
+RELATION-SHARE BASELINE — RE-TAKEN ON THE REPAIRED HOOK (C139)
+recorded 2026-10-03T04:47Z by the orchestrator, from the live access log
+instrument: /root/.hermes/hooks/agent-memory-pre.sh  sha256 060e0fa73cc8eb6e (installed 2026-10-02T23:02Z)
+source:     /root/.hermes/state/amem-access.log  (530 parseable firings, 2026-09-28T03:42Z -> 2026-10-03T04:41Z)
+
+window                              firings  graph_chars>0  relations>=1   share
+BEFORE repair (broken counters)         488           425            36     7.4%    INVALID (see note)
+after 1st repair                         31            27            14    45.2%
+after FINAL fix (current)                11            11             5    45.5%
+post-repair combined                     42            38            19    45.2%
+
+READING
+- The repaired hook carries >=1 relation in ~45% of graph-bearing firings. That matches the
+  pre-fix#4 rate (~43%, and the 2026-09-28 "46% had entities but ZERO relations" finding), so the
+  repair RESTORED the lost behaviour rather than approximating it.
+- The 7.4% row is NOT a valid "before" figure: before the repair the counters were dead on the lane
+  path, so relations were only ever counted on the graph-context fallback. The honest "before" is the
+  independently measured 0-of-407 (0%) from the C139 investigation, and 43% from before fix #4.
+
+LIMITS, stated
+- Small sample: 42 post-repair firings. It will grow as sessions run; re-read before quoting a rate.
+- These firings INCLUDE this orchestrator's own turns, which are not representative of real user
+  queries. A rate for real traffic needs the log filtered by task id.
+- 45% is the rate of CARRYING a relation, not of the relation being USED. Usage remains unmeasured
+  (that is the consumption question, and it was answered "not demonstrated" for spontaneous use).
