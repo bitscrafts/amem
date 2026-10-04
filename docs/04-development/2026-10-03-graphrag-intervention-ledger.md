@@ -305,3 +305,38 @@ graph can pay off with no new algorithm, which is exactly what fix #4 + C139 now
 **Open items carried forward:** spec-17 residual (the +0.375 branch now means *fix*, not retire),
 spec-18 R2 recall-pool scope (needs a human decision), the `{}}` options-override latent bug at
 `amem-consolidate-cron.sh:50`, and the multi-hop judging above.
+
+
+## 10. spec-27 — in progress, and one real defect found under load (2026-10-04)
+
+**Part A is implemented and independently verified** (not the worker's word): `relmatch_` core tests 9/9,
+the MCP relations-opt-in test 1/1, and the R6 harness `27r-hook-counters.sh` **ALL CASES PASSED** including
+the control that matters — an entity-only payload logs `graph=2e/0r`, **not** `0e/0r`, so the dead-counter
+defect C139 closed cannot come back. I reproduced the RED proof myself: with `relation_min_terms = 1` the
+off-topic control FAILS (`9/10 off-topic queries match, allow <= 1`, rc=1); with `2` it passes (rc=0).
+
+**The worker stopped on a STALE PREMISE and was right.** R6 was written when the counters were dead on the
+lane path; **C139 (`0d5b255`) had already fixed them**, and post-dates the spec. Implementing R6 as written
+would have set `N_RELS` from the lane's own `.relations`, which the hook never populates — re-creating the
+exact defect, and double-rendering relations once the default flips. The spec was amended (R6 → harness +
+proof; render order corrected to the verified behaviour: items first, relations after). Committed `ff534de`.
+
+**Part B (the judge) is incomplete:** `lane-rel` reached 69/80 readings, no verdict, so
+`27r-default-relations.py` exits 2 and **`DEFAULT_RELATION_TARGETS` stays `false`** (the spec's own safe
+default — served behaviour unchanged).
+
+### A REAL DEFECT, found under load — recorded because "flaky" is often an excuse
+Verify's guard #13 (`cargo test --workspace --features …graph…`) went **FAIL** with
+`test_search_survives_restart` panicking at `crates/core/tests/integration_persistence.rs:199` —
+the assertion that **top-5 search results are identical across a restart**. That test guards the HNSW
+index surviving a reopen; it is the thing that tells us search does not silently degrade to BM25-only.
+
+Measured honestly rather than waved through:
+- **full graph-feature suite, machine quiet: rc=0, 47 binaries, 0 failures.**
+- the single test alone: **3/3 pass**.
+- it failed **twice under CPU load** (during the arm dump, and during the verify while the judge was
+  still running).
+
+So it is **load-dependent**, not a regression — the worker's own diagnosis (the temporal-decay clock) fits.
+**It is still a real defect**, because a guard that fails under load is a guard that will fail in CI and
+be dismissed as flaky. It deserves its own spec; it does not block spec-27's Part B measurement.
