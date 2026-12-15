@@ -8,6 +8,7 @@
 //! larger writes/scans.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use chrono::{DateTime, Utc};
 
@@ -94,16 +95,26 @@ pub enum ConditionalDelete {
 /// participates in.
 #[derive(Clone)]
 pub struct RedbStore {
-    /// The underlying `redb` database handle. All tables defined in
-    /// `store::schema` live inside this single database file
-    /// (`MemoryConfig::data_dir`-relative — exact filename decided during
-    /// implementation, e.g. `agent-memory.redb`).
+    /// The underlying `redb` database handle — behind a re-openable holder
+    /// (register A25 / outage 2026-11-03). redb permanently poisons a
+    /// `Database` after any storage I/O error ("Previous I/O error ...
+    /// re-open the database", `redb::StorageError::PreviousIo`): commits
+    /// then fail fast *forever* even though the failure was transient (the
+    /// 2026-11-02 13:41 ENOSPC during a Rust build left the service
+    /// read-OK/write-500 for 13h45m until a manual restart). The holder
+    /// lets a healed store swap in a freshly opened handle at runtime.
     ///
-    /// `Arc`-wrapped so a second handle to the SAME database is a pointer
-    /// clone: the background commit task needs one to flush spec-04 usage
-    /// records, and a non-shared handle would mean a second `Database::create`
-    /// on a locked file.
-    db: std::sync::Arc<redb::Database>,
+    /// `RwLock<Option<Arc<Database>>>` — readers clone the `Arc` (cheap);
+    /// the heal path briefly empties the slot, drops the poisoned handle and
+    /// swaps a freshly opened one in (None only in that window; `db_handle`
+    /// short-waits rather than failing).
+    db: Arc<std::sync::RwLock<Option<Arc<redb::Database>>>>,
+
+    /// Set once a heal has replaced the handle: `/v1/health` surfaces it as
+    /// `store.was_healed` so an unattended degradation is visible to every
+    /// caller (defect 3 of the 2026-10-30 outage register: nothing told
+    /// anyone). Reset never — the fact survives for the process lifetime.
+    healed_once: Arc<AtomicBool>,
 
     /// Directory this handle was opened from, exactly as passed to
     /// [`open`] — retained so the live store can report its own location
@@ -182,7 +193,8 @@ impl RedbStore {
         wtxn.commit()?;
 
         Ok(Self {
-            db,
+            db: Arc::new(std::sync::RwLock::new(Some(db))),
+            healed_once: Arc::new(AtomicBool::new(false)),
             dir_path: path.to_path_buf(),
             db_path: db_path.clone(),
             #[cfg(test)]
@@ -206,7 +218,7 @@ impl RedbStore {
     /// mid-run) — the caller reports that as data, never as a failure.
     pub fn stats(&self) -> Result<crate::memory::StoreStats> {
         let live_items = {
-            let rtxn = self.db.begin_read()?;
+            let rtxn = self.db_handle().begin_read()?;
             let items = rtxn.open_table(ITEMS)?;
             items.len()?
         };
@@ -220,7 +232,189 @@ impl RedbStore {
             data_dir,
             db_file,
             live_items,
+            was_healed: self.was_healed(),
         })
+    }
+
+    /// Snapshot of the current `redb` handle (cheap `Arc` clone). Every
+    /// method that needs the database takes this instead of touching
+    /// `self.db` directly, so a healed handle is picked up on the NEXT call
+    /// automatically. `None` only inside the heal's swap window — a caller
+    /// hitting it short-waits (the heal finishes in milliseconds unless the
+    /// filesystem is still full) and falls back to the old handle clone.
+    fn db_handle(&self) -> Arc<redb::Database> {
+        for _ in 0..50 {
+            if let Some(db) = self.db.read().expect("redb handle lock poisoned").as_ref() {
+                return db.clone();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // Heal window open for ~1 s with no swap (filesystem still full):
+        // serve the last known handle — redb may still refuse writes, the
+        // retry loop will classify again.
+        self.db
+            .read()
+            .expect("redb handle lock poisoned")
+            .as_ref()
+            .cloned()
+            .expect("redb handle slot empty after wait")
+    }
+
+    /// Was the store ever healed (handle swapped) in this process? Surfaced
+    /// by `/v1/health` — see [`Self::healed_once`].
+    pub fn was_healed(&self) -> bool {
+        self.healed_once.load(Ordering::Relaxed)
+    }
+
+    /// Test/contract surface for the heal classification rules: runs the
+    /// same [`Self::heal`] path production traffic reaches through the
+    /// write wrappers. `pub` so `tests/` can drive the classification
+    /// contract (recoverable => heal; anything else => refused, original
+    /// error handed back); NOT part of the `MemoryService` seam.
+    #[doc(hidden)]
+    pub fn heal_public(&self, trigger: crate::error::Error) -> Result<()> {
+        self.heal(trigger)
+    }
+
+    /// Is this low-level redb storage error heal-classified?
+    ///
+    /// `PreviousIo` (the poisoned-handle state itself) and ANY raw `Io`
+    /// error trigger a heal — the heal's own re-open is what proves whether
+    /// the FS recovered (transient ENOSPC vs a real media failure; on
+    /// re-open failure the original error propagates either way). Unknown
+    /// future variants (`#[non_exhaustive]`) refuse: fail-safe, heal only
+    /// on the shapes the outage actually produced.
+    fn storage_error_is_transient(s: &redb::StorageError) -> bool {
+        matches!(
+            s,
+            redb::StorageError::PreviousIo | redb::StorageError::Io(_)
+        )
+    }
+
+    /// Open a fresh `redb` handle and swap it into the holder — the heal
+    /// path (register A25). Called ONLY after a storage-error classification
+    /// (ENOSPC / `PreviousIo` / closed-db), never speculatively.
+    ///
+    /// The old poisoned handle is dropped when the last outstanding clone of
+    /// its `Arc` goes out of scope; redb releases the file lock on drop, so
+    /// `Database::create` can acquire it again.
+    ///
+    /// ENOSPC is the expected trigger (a parallel Rust build fills the FS for
+    /// minutes): before re-opening we wait — up to 60 s, polling every 2 s —
+    /// for space to come back, because an immediate retry would otherwise
+    /// burn the one retry against a still-full filesystem. On a heal that
+    /// does not stick the ORIGINAL error propagates: this request fails as
+    /// before, and the NEXT request retries the heal.
+    fn heal(&self, trigger: crate::error::Error) -> Result<()> {
+        // Fail-safe guards: an unexpected classification must REFUSE, not
+        // heal blindly (HARD RULE 0b — checks must fail safe). `Error` is
+        // not `Clone` (it embeds `io::Error`), so the trigger is consumed:
+        // non-transient errors are handed back unchanged and the caller's
+        // request fails exactly as it would have without the heal path.
+        //
+        // Classification follows the REAL error paths (outage 2026-11-02
+        // 13:41: ENOSPC at commit, then every later commit refused fast
+        // with PreviousIo): the redb commit/transaction enums wrap a public
+        // `Storage(StorageError)` variant, so the heal looks INSIDE them.
+        // `Error::Io` (fs errors from crate code, and the C67 test-injected
+        // failure) is accepted ONLY as StorageFull — a test-injected failure
+        // must stay counted, never healed over.
+        let transient = match &trigger {
+            crate::error::Error::StorageCommit(redb::CommitError::Storage(s)) => {
+                Self::storage_error_is_transient(s)
+            }
+            crate::error::Error::StorageTransaction(e) => match &**e {
+                redb::TransactionError::Storage(s) => Self::storage_error_is_transient(s),
+                _ => false,
+            },
+            crate::error::Error::StorageLowLevel(s) => Self::storage_error_is_transient(s),
+            crate::error::Error::Io { source, .. } => {
+                source.kind() == std::io::ErrorKind::StorageFull
+            }
+            _ => false,
+        };
+        if !transient {
+            return Err(trigger);
+        }
+
+        // ENOSPC: wait for the filesystem to breathe (a Rust build fills +
+        // frees in minutes) before spending the re-open.
+        let enospc = matches!(
+            trigger,
+            crate::error::Error::StorageLowLevel(redb::StorageError::Io(ref e))
+                if e.kind() == std::io::ErrorKind::StorageFull
+        );
+        if enospc {
+            for _ in 0..30 {
+                let probe = self.dir_path.join(".heal-probe");
+                match std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&probe)
+                    .and_then(|f| f.sync_all())
+                {
+                    Ok(_) => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::StorageFull => {
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                    }
+                    Err(_) => break, // different failure: let the re-open decide
+                }
+            }
+            let _ = std::fs::remove_file(self.dir_path.join(".heal-probe"));
+        }
+
+        // Take the old (poisoned) handle out of the slot first: redb holds an
+        // exclusive file lock per `Database`, so `Database::create` fails with
+        // `DatabaseAlreadyOpen` until the old handle is actually dropped —
+        // which happens when the last in-flight clone drains (the slot's own
+        // Arc counts; dropping it here releases THIS clone immediately).
+        let poisoned = {
+            let mut slot = self.db.write().expect("redb handle lock poisoned");
+            slot.take()
+        };
+        // Drop the slot's own clone NOW (not held across the retry loop —
+        // holding it would keep the file lock and starve the re-open).
+        drop(poisoned);
+        let mut fresh = None;
+        let mut last_open_error = None;
+        for _ in 0..50 {
+            match redb::Database::create(&self.db_path) {
+                Ok(f) => {
+                    fresh = Some(f);
+                    break;
+                }
+                Err(redb::DatabaseError::DatabaseAlreadyOpen) => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Err(e) => {
+                    last_open_error = Some(e);
+                    break;
+                }
+            }
+        }
+        let fresh = match (fresh, last_open_error) {
+            (Some(f), _) => f,
+            (None, Some(e)) => {
+                // Slot empty and re-open failed: put SOMETHING back so the
+                // process is not left handleless — the old handle is gone,
+                // so re-arm by failing this heal and letting a later request
+                // retry (db_handle's None-window wait keeps callers alive).
+                return Err(crate::error::Error::StorageDatabase(e));
+            }
+            (None, None) => {
+                return Err(crate::error::Error::InvalidConfig(
+                    "heal: could not re-open the redb handle after 5 s of DatabaseAlreadyOpen \
+                     (an in-flight transaction is still draining or the file lock is stuck)"
+                        .to_string(),
+                ));
+            }
+        };
+        {
+            let mut slot = self.db.write().expect("redb handle lock poisoned");
+            *slot = Some(Arc::new(fresh));
+        }
+        self.healed_once.store(true, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Atomically store `item`: writes the record itself into `ITEMS`, and
@@ -249,6 +443,21 @@ impl RedbStore {
     }
 
     fn store_item_impl(&self, item: &MemoryItem, embedding: Option<&[f32]>) -> Result<()> {
+        // Heal-retry wrapper (register A25): a transient storage failure
+        // (ENOSPC during a parallel Rust build, then `PreviousIo`) must not
+        // kill the service. First attempt; on a recoverable storage error,
+        // heal (re-open the handle; wait for space on ENOSPC) and retry ONCE.
+        // Non-transient errors pass through `heal` unchanged.
+        match self.store_item_impl_once(item, embedding) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.heal(error)?;
+                self.store_item_impl_once(item, embedding)
+            }
+        }
+    }
+
+    fn store_item_impl_once(&self, item: &MemoryItem, embedding: Option<&[f32]>) -> Result<()> {
         // Register C67 — test-only fault injection, see the field doc. Must be
         // the FIRST thing this function does so a failing write cannot leave a
         // half-applied transaction behind.
@@ -262,7 +471,7 @@ impl RedbStore {
             });
         }
 
-        let wtxn = self.db.begin_write()?;
+        let wtxn = self.db_handle().begin_write()?;
         {
             if let Some(embedding) = embedding {
                 let mut vectors_table = wtxn.open_table(VECTORS)?;
@@ -333,7 +542,7 @@ impl RedbStore {
         #[cfg(test)]
         self.get_item_call_count.fetch_add(1, Ordering::Relaxed);
 
-        let rtxn = self.db.begin_read()?;
+        let rtxn = self.db_handle().begin_read()?;
         let table = rtxn.open_table(ITEMS)?;
         match table.get(key)? {
             Some(guard) => {
@@ -354,7 +563,7 @@ impl RedbStore {
     /// Used by `retrieve_semantic`, `retrieve_for_topic`, `retrieve_by_tag`,
     /// and `consolidate()` to resolve candidate keys to full items.
     pub fn get_items_batch(&self, keys: &[String]) -> Result<Vec<Option<MemoryItem>>> {
-        let rtxn = self.db.begin_read()?;
+        let rtxn = self.db_handle().begin_read()?;
         let table = rtxn.open_table(ITEMS)?;
 
         let mut results = Vec::with_capacity(keys.len());
@@ -382,7 +591,17 @@ impl RedbStore {
     /// (`AgentMemory::new` reading [`all_vectors`][Self::all_vectors])
     /// reflects deletions across restarts.
     pub fn archive_item(&self, key: &str) -> Result<()> {
-        let wtxn = self.db.begin_write()?;
+        match self.archive_item_once(key) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.heal(error)?;
+                self.archive_item_once(key)
+            }
+        }
+    }
+
+    fn archive_item_once(&self, key: &str) -> Result<()> {
+        let wtxn = self.db_handle().begin_write()?;
         {
             let mut items_table = wtxn.open_table(ITEMS)?;
             let mut archive_table = wtxn.open_table(ARCHIVE)?;
@@ -451,7 +670,17 @@ impl RedbStore {
     /// (`ITEMS`) item — only on entries already in `ARCHIVE` past their
     /// grace period.
     pub fn hard_delete_item(&self, key: &str) -> Result<()> {
-        let wtxn = self.db.begin_write()?;
+        match self.hard_delete_item_once(key) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.heal(error)?;
+                self.hard_delete_item_once(key)
+            }
+        }
+    }
+
+    fn hard_delete_item_once(&self, key: &str) -> Result<()> {
+        let wtxn = self.db_handle().begin_write()?;
         {
             let mut archive_table = wtxn.open_table(ARCHIVE)?;
             let mut vectors_table = wtxn.open_table(VECTORS)?;
@@ -468,7 +697,7 @@ impl RedbStore {
 
     /// List item keys indexed under `topic` in `TOPIC_INDEX`.
     pub fn list_by_topic(&self, topic: &str) -> Result<Vec<String>> {
-        let rtxn = self.db.begin_read()?;
+        let rtxn = self.db_handle().begin_read()?;
         let table = rtxn.open_multimap_table(TOPIC_INDEX)?;
         let mut keys = Vec::new();
         let range = table.get(topic)?;
@@ -480,7 +709,7 @@ impl RedbStore {
 
     /// List item keys indexed under `tag` in `TAG_INDEX`.
     pub fn list_by_tag(&self, tag: &str) -> Result<Vec<String>> {
-        let rtxn = self.db.begin_read()?;
+        let rtxn = self.db_handle().begin_read()?;
         let table = rtxn.open_multimap_table(TAG_INDEX)?;
         let mut keys = Vec::new();
         let range = table.get(tag)?;
@@ -492,7 +721,7 @@ impl RedbStore {
 
     /// List every item key present in `GLOBAL_KEYS`.
     pub fn list_global(&self) -> Result<Vec<String>> {
-        let rtxn = self.db.begin_read()?;
+        let rtxn = self.db_handle().begin_read()?;
         let table = rtxn.open_table(GLOBAL_KEYS)?;
         let mut keys = Vec::new();
         for entry in table.iter()? {
@@ -505,7 +734,7 @@ impl RedbStore {
     /// List item keys indexed under `topic` in `SHARED_INDEX` (items shared
     /// with this topic).
     pub fn list_shared_with(&self, topic: &str) -> Result<Vec<String>> {
-        let rtxn = self.db.begin_read()?;
+        let rtxn = self.db_handle().begin_read()?;
         let table = rtxn.open_multimap_table(SHARED_INDEX)?;
         let mut keys = Vec::new();
         let range = table.get(topic)?;
@@ -522,7 +751,7 @@ impl RedbStore {
         self.list_all_keys_call_count
             .fetch_add(1, Ordering::Relaxed);
 
-        let rtxn = self.db.begin_read()?;
+        let rtxn = self.db_handle().begin_read()?;
         let table = rtxn.open_table(ITEMS)?;
         let mut keys = Vec::new();
         for entry in table.iter()? {
@@ -558,7 +787,18 @@ impl RedbStore {
     /// recovery path at startup.
     #[doc(hidden)]
     pub fn store_vector_bytes(&self, key: &str, bytes: &[u8]) -> Result<()> {
-        let wtxn = self.db.begin_write()?;
+        match self.store_vector_bytes_once(key, bytes) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.heal(error)?;
+                self.store_vector_bytes_once(key, bytes)
+            }
+        }
+    }
+
+    #[doc(hidden)]
+    fn store_vector_bytes_once(&self, key: &str, bytes: &[u8]) -> Result<()> {
+        let wtxn = self.db_handle().begin_write()?;
         {
             let mut vectors_table = wtxn.open_table(VECTORS)?;
             vectors_table.insert(key, bytes)?;
@@ -574,7 +814,7 @@ impl RedbStore {
     /// `tracing::warn!` is emitted rather than an error, matching the
     /// startup-rebuild contract (a bad row must never break reads).
     pub fn stored_vector(&self, key: &str) -> Result<Option<Vec<f32>>> {
-        let rtxn = self.db.begin_read()?;
+        let rtxn = self.db_handle().begin_read()?;
         let table = rtxn.open_table(VECTORS)?;
         match table.get(key)? {
             Some(guard) => {
@@ -600,7 +840,7 @@ impl RedbStore {
     /// method backs the startup HNSW rebuild in `AgentMemory::new`, which
     /// must never abort because of one bad row.
     pub fn all_vectors(&self) -> Result<Vec<(String, Vec<f32>)>> {
-        let rtxn = self.db.begin_read()?;
+        let rtxn = self.db_handle().begin_read()?;
         let table = rtxn.open_table(VECTORS)?;
         let mut vectors = Vec::new();
         for entry in table.iter()? {
@@ -630,7 +870,7 @@ impl RedbStore {
     /// never a fabricated zero record, so a caller can distinguish "no usage"
     /// from "usage of zero".
     pub fn read_usage(&self, key: &str) -> Result<Option<crate::types::UsageRecord>> {
-        let rtxn = self.db.begin_read()?;
+        let rtxn = self.db_handle().begin_read()?;
         let table = rtxn.open_table(USAGE)?;
         match table.get(key)? {
             Some(guard) => Ok(Some(bincode::deserialize(guard.value())?)),
@@ -648,7 +888,7 @@ impl RedbStore {
         &self,
         keys: &[String],
     ) -> Result<Vec<Option<crate::types::UsageRecord>>> {
-        let rtxn = self.db.begin_read()?;
+        let rtxn = self.db_handle().begin_read()?;
         let table = rtxn.open_table(USAGE)?;
         let mut results = Vec::with_capacity(keys.len());
         for key in keys {
@@ -665,10 +905,23 @@ impl RedbStore {
     /// Batched because the read path must not pay a store write per query; the
     /// caller accumulates deltas in memory and flushes them here.
     pub fn write_usage_batch(&self, records: &[(String, crate::types::UsageRecord)]) -> Result<()> {
+        match self.write_usage_batch_once(records) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.heal(error)?;
+                self.write_usage_batch_once(records)
+            }
+        }
+    }
+
+    fn write_usage_batch_once(
+        &self,
+        records: &[(String, crate::types::UsageRecord)],
+    ) -> Result<()> {
         if records.is_empty() {
             return Ok(());
         }
-        let wtxn = self.db.begin_write()?;
+        let wtxn = self.db_handle().begin_write()?;
         {
             let mut table = wtxn.open_table(USAGE)?;
             for (key, rec) in records {
@@ -685,7 +938,7 @@ impl RedbStore {
     /// only accessor to its `item` field (archive_census already exposed its
     /// timestamp; this is the first accessor for the body itself).
     pub fn get_archived(&self, key: &str) -> Result<Option<(MemoryItem, DateTime<Utc>)>> {
-        let rtxn = self.db.begin_read()?;
+        let rtxn = self.db_handle().begin_read()?;
         let table = rtxn.open_table(ARCHIVE)?;
         match table.get(key)? {
             Some(guard) => {
@@ -712,7 +965,17 @@ impl RedbStore {
     /// — see `AgentMemory::run_eviction`, the only path permitted to
     /// permanently delete.
     pub fn hard_delete_archived_unless_live(&self, key: &str) -> Result<ConditionalDelete> {
-        let wtxn = self.db.begin_write()?;
+        match self.hard_delete_archived_once(key) {
+            Ok(v) => Ok(v),
+            Err(error) => {
+                self.heal(error)?;
+                self.hard_delete_archived_once(key)
+            }
+        }
+    }
+
+    fn hard_delete_archived_once(&self, key: &str) -> Result<ConditionalDelete> {
+        let wtxn = self.db_handle().begin_write()?;
         let outcome;
         {
             let items_table = wtxn.open_table(ITEMS)?;
@@ -737,7 +1000,7 @@ impl RedbStore {
     }
 
     pub fn list_archived_older_than(&self, cutoff: DateTime<Utc>) -> Result<Vec<String>> {
-        let rtxn = self.db.begin_read()?;
+        let rtxn = self.db_handle().begin_read()?;
         let table = rtxn.open_table(ARCHIVE)?;
         let mut keys = Vec::new();
         for entry in table.iter()? {
@@ -784,7 +1047,7 @@ impl RedbStore {
     /// restore-in-progress, so it is a **lower bound on the exposure**, which is
     /// exactly what spec-08's E0 asks for and no more than the evidence supports.
     pub fn archive_census(&self) -> Result<ArchiveCensus> {
-        let rtxn = self.db.begin_read()?;
+        let rtxn = self.db_handle().begin_read()?;
         let archive_table = rtxn.open_table(ARCHIVE)?;
         let items_table = rtxn.open_table(ITEMS)?;
 
@@ -880,7 +1143,7 @@ impl RedbStore {
     /// Items are from: TOPIC_INDEX[topic] + GLOBAL_KEYS + SHARED_INDEX[topic].
     /// Each item is fetched from ITEMS, deduped, and sorted by importance descending.
     pub fn catalog(&self, topic: &str) -> Result<Vec<MemoryItem>> {
-        let rtxn = self.db.begin_read()?;
+        let rtxn = self.db_handle().begin_read()?;
 
         // Collect keys from TOPIC_INDEX
         let mut all_keys = Vec::new();
@@ -926,7 +1189,17 @@ impl RedbStore {
     /// Returns Ok((outcome: "created" or "enriched", embedding: raw bytes))
     /// so AgentMemory can re-index after upsert.
     pub fn upsert_insight(&self, item: &MemoryItem) -> Result<(String, Option<Vec<u8>>)> {
-        let wtxn = self.db.begin_write()?;
+        match self.upsert_insight_once(item) {
+            Ok(v) => Ok(v),
+            Err(error) => {
+                self.heal(error)?;
+                self.upsert_insight_once(item)
+            }
+        }
+    }
+
+    fn upsert_insight_once(&self, item: &MemoryItem) -> Result<(String, Option<Vec<u8>>)> {
+        let wtxn = self.db_handle().begin_write()?;
         let result = {
             let mut items_table = wtxn.open_table(ITEMS)?;
             let mut topic_table = wtxn.open_multimap_table(TOPIC_INDEX)?;
@@ -1070,9 +1343,10 @@ fn decode_vector(bytes: &[u8]) -> Option<Vec<f32>> {
         return None;
     }
     let mut embedding = Vec::with_capacity(bytes.len() / 4);
-    for chunk in bytes.chunks_exact(4) {
-        // chunks_exact(4) guarantees the try_into cannot fail.
-        embedding.push(f32::from_le_bytes(chunk.try_into().ok()?));
+    for chunk in bytes.as_chunks::<4>().0 {
+        // as_chunks::<4>() yields &[u8; 4] directly (len already proven a
+        // multiple of 4 above), so no try_into is needed.
+        embedding.push(f32::from_le_bytes(*chunk));
     }
     Some(embedding)
 }
@@ -1137,11 +1411,25 @@ impl RedbStore {
         entities: &[crate::entity_graph::EntityRecord],
         relations: &[crate::entity_graph::RelationRecord],
     ) -> Result<crate::entity_graph_io::GraphCounts> {
+        match self.replace_entity_graph_once(entities, relations) {
+            Ok(v) => Ok(v),
+            Err(error) => {
+                self.heal(error)?;
+                self.replace_entity_graph_once(entities, relations)
+            }
+        }
+    }
+
+    fn replace_entity_graph_once(
+        &self,
+        entities: &[crate::entity_graph::EntityRecord],
+        relations: &[crate::entity_graph::RelationRecord],
+    ) -> Result<crate::entity_graph_io::GraphCounts> {
         use crate::entity_graph::RelationRecord;
         use crate::entity_graph::normalise;
         use crate::store::schema;
 
-        let wtx = self.db.begin_write()?;
+        let wtx = self.db_handle().begin_write()?;
         let mut counts = crate::entity_graph_io::GraphCounts::default();
         {
             let mut et = wtx.open_table(schema::ENTITY)?;
@@ -1198,7 +1486,7 @@ impl RedbStore {
         use crate::entity_graph::RelationRecord;
         use crate::store::schema;
 
-        let rtx = self.db.begin_read()?;
+        let rtx = self.db_handle().begin_read()?;
         let mut entities: Vec<EntityRecord> = Vec::new();
         if let Ok(t) = rtx.open_table(schema::ENTITY) {
             for row in t.iter()? {
@@ -1245,7 +1533,7 @@ impl RedbStore {
     /// Read the entity graph's size straight from the tables.
     pub fn entity_graph_counts(&self) -> Result<crate::entity_graph_io::GraphCounts> {
         use crate::store::schema;
-        let rtx = self.db.begin_read()?;
+        let rtx = self.db_handle().begin_read()?;
         let entities = match rtx.open_table(schema::ENTITY) {
             Ok(t) => t.len().unwrap_or(0) as usize,
             Err(_) => 0,
@@ -1287,7 +1575,7 @@ impl RedbStore {
             ..Default::default()
         };
 
-        let rtx = self.db.begin_read()?;
+        let rtx = self.db_handle().begin_read()?;
 
         // 1. entities mentioned by the hit items.
         let mut seed: HashSet<String> = HashSet::new();

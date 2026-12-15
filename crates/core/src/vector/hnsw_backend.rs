@@ -61,6 +61,15 @@ const EF_CONSTRUCTION: usize = 200;
 const EF_SEARCH: usize = 64;
 
 /// Mutable inner state, held behind a single [`RwLock`] for thread safety.
+/// A write recorded while a rebuild is in flight: the key, and the embedding it carried (`None` for a removal).
+///
+/// Named rather than inlined because the type is the documentation here: `Option<Vec<f32>>` inside a `Vec` inside an
+/// `Option` inside a `Mutex` is a sentence clippy is right to refuse, and the reader needs the sentence.
+type JournalEntry = (String, Option<Vec<f32>>);
+
+/// The write journal: `None` when no rebuild is in flight, `Some(entries)` while one is.
+type WriteJournal = std::sync::Mutex<Option<Vec<JournalEntry>>>;
+
 struct Inner {
     /// The live HNSW graph (`None` until the first post-calibration flush).
     hnsw: Option<Hnsw<'static, f32, DistCosine>>,
@@ -81,6 +90,14 @@ struct Inner {
     /// `rebuild()`. Memory cost is O(n × dim / 4) vs. raw f32
     /// (i8 = 1 byte per element, f32 = 4 bytes per element).
     quantized_embeddings: HashMap<String, Vec<i8>>,
+    /// THE CODEBOOK THAT ENCODED `quantized_embeddings`, kept here so the two swap together (2026-12-13).
+    ///
+    /// They used to live in separate locks, and `rebuild` published the new codebook at the start while the old
+    /// `quantized_embeddings` stayed live until the swap at the end: for the whole duration of a build,
+    /// `get_embedding` dequantised vectors with a codebook that had never seen them, returning plausible-looking
+    /// garbage. A reader of `inner` now always gets the codebook its data was encoded with — the invariant is
+    /// structural, not a matter of publishing order.
+    quantization: Option<QuantizationCodebook>,
 }
 
 impl Inner {
@@ -93,6 +110,7 @@ impl Inner {
             next_id: 0,
             pending: Vec::new(),
             quantized_embeddings: HashMap::new(),
+            quantization: None,
         }
     }
 }
@@ -110,6 +128,14 @@ pub struct HnswBackend {
     /// embeddings have been buffered and [`QuantizationCodebook::fit`] has
     /// run; `Some` afterward.
     codebook: RwLock<Option<QuantizationCodebook>>,
+    /// WRITE JOURNAL, open only while a `rebuild` is in flight (2026-12-13).
+    ///
+    /// `rebuild` is handed a SNAPSHOT of the persisted vectors and swaps in a brand-new index at the end. Any write
+    /// that lands between the snapshot and the swap used to be applied to the OLD index and then thrown away with
+    /// it — silently, which is the worst kind of loss. While the journal is `Some`, every insert/remove is recorded
+    /// here and replayed against the new index immediately after the swap. `Some(vec![])` = a rebuild is running;
+    /// `None` = no rebuild, journal nothing.
+    journal: WriteJournal,
     /// Base directory for any on-disk persistence this backend needs.
     _data_dir: PathBuf,
     /// Number of raw embeddings to buffer before fitting the initial codebook.
@@ -117,6 +143,19 @@ pub struct HnswBackend {
 }
 
 impl HnswBackend {
+    /// Opens the write journal. **Call this BEFORE taking the snapshot you are about to pass to [`Self::rebuild`].**
+    ///
+    /// The window that matters is not "while rebuild runs" — it is "from the moment the snapshot is read until the new
+    /// index is installed". A write landing between the two used to be applied to the index that was about to be
+    /// thrown away, and there is no way for `rebuild` to see it: by then the snapshot no longer contains it. Opening
+    /// the journal first closes that gap, and it is idempotent so `rebuild` may open it again safely.
+    pub fn begin_rebuild(&self) {
+        let mut j = self.journal.lock().unwrap();
+        if j.is_none() {
+            *j = Some(Vec::new());
+        }
+    }
+
     /// Construct an empty backend, hinting at `expected_capacity` initial
     /// elements for HNSW graph sizing (a hint only — `hnsw_rs` grows
     /// dynamically beyond it).
@@ -128,6 +167,7 @@ impl HnswBackend {
         Self {
             inner: RwLock::new(None),
             codebook: RwLock::new(None),
+            journal: std::sync::Mutex::new(None),
             _data_dir: PathBuf::new(),
             calibration_sample_size: 256,
         }
@@ -140,6 +180,7 @@ impl HnswBackend {
         Self {
             inner: RwLock::new(None),
             codebook: RwLock::new(None),
+            journal: std::sync::Mutex::new(None),
             _data_dir: PathBuf::new(),
             calibration_sample_size,
         }
@@ -185,11 +226,20 @@ impl HnswBackend {
         }
 
         inner.hnsw = Some(hnsw);
+        // The codebook travels with the entries it encoded.
+        inner.quantization = Some(codebook.clone());
     }
 }
 
 impl VectorBackend for HnswBackend {
     fn insert(&self, key: &str, embedding: &[f32]) -> Result<()> {
+        // Record BEFORE touching the index: a write that arrives while `rebuild` is building must survive the swap.
+        {
+            let mut j = self.journal.lock().unwrap();
+            if let Some(entries) = j.as_mut() {
+                entries.push((key.to_string(), Some(embedding.to_vec())));
+            }
+        }
         let mut guard = self.inner.write().unwrap();
         let inner = guard.get_or_insert_with(Inner::new);
 
@@ -271,6 +321,13 @@ impl VectorBackend for HnswBackend {
     }
 
     fn remove(&self, key: &str) -> Result<()> {
+        // A deletion that lands during a rebuild must survive the swap as well.
+        {
+            let mut j = self.journal.lock().unwrap();
+            if let Some(entries) = j.as_mut() {
+                entries.push((key.to_string(), None));
+            }
+        }
         let mut guard = self.inner.write().unwrap();
         if let Some(inner) = guard.as_mut() {
             if let Some(&id) = inner.key_to_id.get(key) {
@@ -329,17 +386,38 @@ impl VectorBackend for HnswBackend {
     }
 
     fn rebuild(&self, items: &[(String, Vec<f32>)]) -> Result<()> {
+        // Idempotent: a caller that honoured the contract already called `begin_rebuild()` before snapshotting, which
+        // is the only way a write landing between the snapshot and this line can be caught.
+        self.begin_rebuild();
         if items.is_empty() {
             // Reset to fully empty state.
             *self.inner.write().unwrap() = None;
             *self.codebook.write().unwrap() = None;
+            // A rebuild that ends here must not leave the journal open, or every later write would accumulate in it
+            // forever.
+            *self.journal.lock().unwrap() = None;
             return Ok(());
         }
+
+        // A rebuild of a large store is minutes of single-threaded work (2026-12-13: a 1.6 GB store kept the
+        // process at one core for more than ten minutes with NOT ONE line in the journal, which is
+        // indistinguishable from a hang). These lines make the work visible while it happens: the cost is
+        // legitimate, the silence was not.
+        let started = std::time::Instant::now();
+        tracing::info!(
+            vectors = items.len(),
+            "index rebuild: start — fitting the codebook, then inserting every vector"
+        );
 
         // Fit a new codebook from all provided embeddings.
         let embeddings: Vec<Vec<f32>> = items.iter().map(|(_, e)| e.clone()).collect();
         let new_codebook = QuantizationCodebook::fit(&embeddings);
         *self.codebook.write().unwrap() = Some(new_codebook.clone());
+        tracing::info!(
+            vectors = items.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "index rebuild: codebook fitted"
+        );
 
         // Build a fresh HNSW graph.
         let capacity = items.len() + 1024;
@@ -352,21 +430,84 @@ impl VectorBackend for HnswBackend {
         );
 
         let mut new_inner = Inner::new();
-        for (key, emb) in items {
+        new_inner.quantization = Some(new_codebook.clone());
+        // The side maps and the codebook quantisation are cheap and sequential; the graph work is not. Build the
+        // pairs first so the expensive part can be handed to the crate's parallel insert in one call per batch.
+        let mut pairs: Vec<(&Vec<f32>, usize)> = Vec::with_capacity(items.len());
+        for (key, emb) in items.iter() {
             let id = new_inner.next_id;
             new_inner.next_id += 1;
             new_inner.key_to_id.insert(key.clone(), id);
             new_inner.id_to_key.insert(id, key.clone());
             // Quantize and preserve for get_embedding() retrieval.
-            let quantized = new_codebook.quantize(emb);
             new_inner
                 .quantized_embeddings
-                .insert(key.clone(), quantized);
-            hnsw.insert((emb.as_slice(), id));
+                .insert(key.clone(), new_codebook.quantize(emb));
+            pairs.push((emb, id));
+        }
+        tracing::info!(
+            vectors = pairs.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "index rebuild: side maps built — starting the graph insert"
+        );
+
+        // PARALLEL INSERT (2026-12-13). The sequential loop inserted one vector at a time and was measured at
+        // 90 -> 9.7 vectors/s as the graph grew: ~62 minutes for 39 645 vectors, every boot. `hnsw_rs` 0.3.4 ships
+        // `parallel_insert` (Rayon over the same `insert`, which takes `&self`), and its own doc says the number of
+        // insertions asked for should be "typically 1000 * the number of threads". The batch is therefore sized from
+        // the machine, and overridable for the measurement that decides whether it stays.
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let batch_size = std::env::var("AMEM_INDEX_BATCH")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(threads * 1000);
+
+        tracing::info!(
+            vectors = pairs.len(),
+            threads,
+            batch_size,
+            "index rebuild: parallel insert — batches of {batch_size} over {threads} threads"
+        );
+
+        let mut done = 0usize;
+        for chunk in pairs.chunks(batch_size) {
+            hnsw.parallel_insert(chunk);
+            done += chunk.len();
+            tracing::info!(
+                done,
+                total = pairs.len(),
+                pct = (done * 100) / pairs.len(),
+                elapsed_s = started.elapsed().as_secs(),
+                "index rebuild: progress"
+            );
         }
         new_inner.hnsw = Some(hnsw);
 
         *self.inner.write().unwrap() = Some(new_inner);
+
+        // Close the journal and replay it against the index just installed. Taken AFTER the swap, so a write arriving
+        // during the replay lands in the new index directly (the journal is `None` again) and cannot be lost either.
+        let replay = self.journal.lock().unwrap().take().unwrap_or_default();
+        if !replay.is_empty() {
+            tracing::info!(
+                writes = replay.len(),
+                "index rebuild: replaying writes that arrived during the build"
+            );
+            for (key, value) in replay {
+                match value {
+                    Some(embedding) => self.insert(&key, &embedding)?,
+                    None => self.remove(&key)?,
+                }
+            }
+        }
+        tracing::info!(
+            vectors = items.len(),
+            elapsed_s = started.elapsed().as_secs(),
+            "index rebuild: done — semantic search is available"
+        );
         Ok(())
     }
 
@@ -379,8 +520,21 @@ impl VectorBackend for HnswBackend {
                 match inner.quantized_embeddings.get(key) {
                     None => Ok(None),
                     Some(quantized) => {
-                        let codebook = self.codebook.read().unwrap();
-                        match codebook.as_ref() {
+                        // Prefer the codebook stored WITH these entries; fall back to the backend's current one only
+                        // for entries whose inner predates the co-location (a pre-calibration buffer is raw, so this
+                        // fallback should never be reached with quantised data).
+                        let owned;
+                        let codebook = match inner.quantization.as_ref() {
+                            Some(cb) => cb,
+                            None => {
+                                owned = self.codebook.read().unwrap();
+                                match owned.as_ref() {
+                                    Some(cb) => cb,
+                                    None => return Ok(None),
+                                }
+                            }
+                        };
+                        match Some(codebook) {
                             None => {
                                 // Codebook not yet fitted — should not happen for post-calibration items.
                                 // Return None as a safe fallback.

@@ -177,10 +177,22 @@ async fn retrieval_is_identical_with_and_without_the_graph() {
             "query {q:?}: the graph flag changed WHICH items are retrieved — \
              something in the retrieval path reads the graph after all"
         );
+        // SCORES COMPARED AT THE RESOLUTION THEY ARE COMPUTED AT (2026-12-15). The keys above are exact,
+        // because "which items come back" is a discrete claim that must hold bit for bit. The scores are
+        // `f32` widened with `as f64` (memory.rs:957), read out of two HNSW indexes built independently,
+        // so their last bits depend on float accumulation order: measured over five consecutive runs,
+        // 0.031754022068150624 vs 0.031754029710585704 — a few f32 ULPs, 2.4e-7 relative. Asserting
+        // exact equality on those was asserting a property the system never promised; it passed only
+        // while the two builds happened to agree. The tolerance is 1e-6 RELATIVE, which is ~8 ULPs at
+        // this magnitude and four orders of magnitude below any effect the graph flag could have on a
+        // score — a graph contribution changes the number structurally, not in its last bits.
         for ((k_on, s_on), (_, s_off)) in on.iter().zip(off.iter()) {
-            assert_eq!(
-                s_on, s_off,
-                "query {q:?} key {k_on}: scores differ ({s_on} vs {s_off})"
+            let tolerance = 1e-6 * s_on.abs().max(1e-12);
+            assert!(
+                (s_on - s_off).abs() <= tolerance,
+                "query {q:?} key {k_on}: scores differ by more than float noise \
+                 ({s_on} vs {s_off}, |Δ| = {} > tolerance {tolerance})",
+                (s_on - s_off).abs()
             );
         }
     }
@@ -226,6 +238,14 @@ async fn typed_search_is_identical_with_and_without_the_graph() {
     .await
     .expect("memory off");
     seed(&mem_off, corpus, "s5t").await;
+    // Flush BOTH stores before comparing (2026-12-15): the fulltext index commits on a background window,
+    // so without this the two stores are read at different generations and the test fails at random —
+    // measured: it was the single failing test in an `--all-features` gate run while passing alone.
+    // The sibling test above documents the same race ("a spurious 1-vs-4 result in this very test") and
+    // already flushes; this one was missing it, which is a check that fails for a reason unrelated to
+    // what it claims to test (the graph flag).
+    mem_on.flush().await.expect("flush on");
+    mem_off.flush().await.expect("flush off");
 
     let on: Vec<String> = mem_on
         .search_with_type("scheduler pooling", "s5t", 5, Some("insight".to_string()))

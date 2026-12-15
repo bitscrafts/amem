@@ -56,6 +56,16 @@ pub enum Command {
         action: EntityGraphAction,
     },
 
+    /// spec-31: WALK the entity graph — address a node by name, follow its edges, find a path, list the topics.
+    ///
+    /// A subcommand for the same reason as `entity-graph`: the production host has no repo checkout, so an
+    /// operator-run question has to be something the deployed binary can answer by itself.
+    #[cfg(feature = "entity-graph")]
+    Graph {
+        #[command(subcommand)]
+        action: GraphNavAction,
+    },
+
     Metrics {
         /// Print the trend report instead of writing to the series.
         ///
@@ -102,6 +112,55 @@ pub enum Command {
 /// line, `clap` resolves flags that follow it against the subcommand's own
 /// arguments, not the parent's (the same reason `metrics`'s `--log` /
 /// `--state-dir` are declared locally rather than reused from the top level).
+/// spec-31: the four navigation surfaces, as a command shape rather than four ad-hoc queries.
+#[cfg(feature = "entity-graph")]
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum GraphNavAction {
+    /// A node and, unless `--depth 0`, what touches it.
+    Node {
+        name: String,
+        #[arg(long, default_value_t = 1)]
+        depth: u8,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// Emit the whole view as one JSON object (the tab lines remain the default for grep-ability).
+        #[arg(long)]
+        json: bool,
+        #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
+        data_dir: PathBuf,
+    },
+    /// The one-hop neighbourhood, strongest edge first — the most common walk, so it has its own verb.
+    Neighbours {
+        name: String,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+        #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
+        data_dir: PathBuf,
+    },
+    /// Shortest path between two entities. Exits 3 when no path exists, so a script can branch on it.
+    Path {
+        from: String,
+        to: String,
+        #[arg(long, default_value_t = 3)]
+        max_hops: u8,
+        #[arg(long)]
+        json: bool,
+        #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
+        data_dir: PathBuf,
+    },
+    /// The topics the graph holds, derived from the item keys each entity carries.
+    Topics {
+        #[arg(long)]
+        json: bool,
+        #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
+        data_dir: PathBuf,
+    },
+}
+
+/// Entity-graph maintenance (spec-12): load the extraction cache into the store's graph tables, or read back what is
+/// materialised there.
 #[cfg(feature = "entity-graph")]
 #[derive(Debug, Clone, Subcommand)]
 pub enum EntityGraphAction {

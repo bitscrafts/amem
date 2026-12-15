@@ -51,6 +51,11 @@ pub struct GraphLaneQuery {
     /// behaviour) when omitted. `hops` outside `1..=3` is a 400, never
     /// silently clamped.
     pub hops: Option<u8>,
+    /// spec-27: also match relations by their own text and surface the items
+    /// they cite. Defaults to
+    /// [`agent_memory_core::graph_retrieval::DEFAULT_RELATION_TARGETS`] when
+    /// omitted.
+    pub relations: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -70,6 +75,23 @@ pub struct GraphLaneItemOut {
     /// spec-26: entity display names from one seed to the entity whose
     /// `.items` held this key.
     pub path: Vec<String>,
+    /// spec-27: `"{source} -> {target}: {description}"` for each matched
+    /// relation citing this item. Empty when relations are off.
+    pub via_relations: Vec<String>,
+    /// spec-27: `via_relations.len()`.
+    pub relation_count: usize,
+}
+
+/// spec-27: one relation matched by its own text. `strength` is deliberately
+/// absent — it is a saturated extraction value, not a confidence.
+#[derive(Debug, Serialize)]
+pub struct MatchedRelationOut {
+    pub source: String,
+    pub target: String,
+    pub description: String,
+    pub matched_terms: Vec<String>,
+    /// How many items provide this relation.
+    pub evidence_items: usize,
 }
 
 /// Response body. `lane` is `"ok"` when at least one item was returned,
@@ -81,6 +103,8 @@ pub struct GraphLaneResponse {
     pub query: String,
     pub lane: &'static str,
     pub items: Vec<GraphLaneItemOut>,
+    /// spec-27: relations matched by their own text; empty when off.
+    pub relations: Vec<MatchedRelationOut>,
     /// spec-26: every traversal counter, so a caller can see what the
     /// hop-bounded caps did.
     pub stats: agent_memory_core::graph_retrieval::LaneStats,
@@ -112,6 +136,9 @@ pub async fn graph_lane(
         hops: params
             .hops
             .unwrap_or(agent_memory_core::graph_retrieval::DEFAULT_HOPS),
+        relation_targets: params
+            .relations
+            .unwrap_or(agent_memory_core::graph_retrieval::DEFAULT_RELATION_TARGETS),
         ..LaneConfig::default()
     };
 
@@ -136,6 +163,19 @@ pub async fn graph_lane(
             hop: r.hop,
             seed_count: r.seed_count,
             path: r.path,
+            via_relations: r.via_relations,
+            relation_count: r.relation_count,
+        })
+        .collect();
+    let relations: Vec<MatchedRelationOut> = outcome
+        .relations
+        .into_iter()
+        .map(|m| MatchedRelationOut {
+            source: m.source,
+            target: m.target,
+            description: m.description,
+            matched_terms: m.matched_terms,
+            evidence_items: m.evidence_items.len(),
         })
         .collect();
 
@@ -145,6 +185,7 @@ pub async fn graph_lane(
         query: params.q,
         lane: lane_label,
         items,
+        relations,
         stats: outcome.stats,
     }))
 }

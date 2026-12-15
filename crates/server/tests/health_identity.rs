@@ -110,6 +110,73 @@ async fn get_health(router: &axum::Router) -> (axum::http::StatusCode, serde_jso
     (status, json)
 }
 
+/// A capability is reported as what the binary HAS, not as what the configuration asked for.
+///
+/// Measured cost of the defect this replaces: for 40 days `AGENT_MEMORY_ENTITY_GRAPH=true` was echoed by this endpoint
+/// while the binary had been built without the `entity-graph` feature — `/v1/memory/:topic/graph-context` answered 404
+/// and 4 667 hook firings carried `graph_chars=0`. So the body must always carry both halves (`enabled` and
+/// `available`), `serving` must be their conjunction, and a request the build cannot honour must name the mismatch and
+/// the remedy. The near-miss that must still pass: a build WITH the feature reports `available: true` and no mismatch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn health_reports_capability_not_configuration() {
+    let dir = workspace_tmp("r13-capability");
+    let state = make_state_at(dir).await;
+    let router = build_router(state);
+
+    let (status, body) = get_health(&router).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let flags = body
+        .get("flags")
+        .expect("health must carry a `flags` object");
+    let available = flags
+        .get("entity_graph_available")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or_else(|| panic!("flags.entity_graph_available must be a bool; got: {body}"));
+    let enabled = flags
+        .get("entity_graph_enabled")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or_else(|| panic!("flags.entity_graph_enabled must be a bool; got: {body}"));
+    let serving = flags
+        .get("entity_graph_serving")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or_else(|| panic!("flags.entity_graph_serving must be a bool; got: {body}"));
+
+    // The capability half is a compile-time fact, so the test asserts the exact value for THIS build: a binary built
+    // with the feature must never report `available: false`, and one built without it must never claim `true`.
+    assert_eq!(
+        available,
+        cfg!(feature = "entity-graph"),
+        "flags.entity_graph_available must equal what this build actually compiled in; got: {body}"
+    );
+    assert_eq!(
+        serving,
+        enabled && available,
+        "serving must be the conjunction of enabled and available, never an echo of `enabled` alone; got: {body}"
+    );
+
+    // The mismatch is stated only when it is real, and it carries an action — a flag without an effect is a trap, not
+    // information.
+    match (enabled, available) {
+        (true, false) => {
+            let m = flags
+                .get("entity_graph_mismatch")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_else(|| {
+                    panic!("a configured-but-absent graph must be named; got: {body}")
+                });
+            assert!(
+                m.contains("--features entity-graph"),
+                "the mismatch must name the exact remedy; got: {m}"
+            );
+        }
+        _ => assert!(
+            flags.get("entity_graph_mismatch").is_none(),
+            "no mismatch may be reported when the configuration is satisfiable; got: {body}"
+        ),
+    }
+}
+
 /// R13b: the health body carries store identity and content — the resolved
 /// data dir and a live item count — not just `status`.
 ///

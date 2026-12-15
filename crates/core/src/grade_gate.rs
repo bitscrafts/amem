@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::entity_graph::{EntityRecord, RelationRecord};
 use crate::entity_reader::{ReaderConfig, context_for_query};
 use crate::fulltext::FulltextIndex;
-use crate::graph_retrieval::GraphLaneRetrieved;
+use crate::graph_retrieval::{GraphLaneRetrieved, MatchedRelation};
 use crate::types::MemoryItem;
 
 /// The pre-registered bar. Fixed before the run.
@@ -113,7 +113,54 @@ pub fn build_lane_material(
     ranked: &[GraphLaneRetrieved],
     k_lane: usize,
 ) -> String {
-    let mut out = format!("{base_material}\n\nGRAPH LANE ITEMS:\n");
+    format!(
+        "{base_material}{}",
+        render_lane_block(base_keys, ranked, k_lane, false)
+    )
+}
+
+/// spec-27 R7: the `lane-rel` arm's `graph_material` — `base_material`, then
+/// a `GRAPH RELATIONS:` block (up to 5 matched relations, in match rank
+/// order, each with its evidence count), then the spec-26 lane block exactly
+/// as [`build_lane_material`] renders it, except that each item's
+/// parenthesised label gains `; relations {via_relations joined " | "}` when
+/// the item is cited by a matched relation.
+pub fn build_relation_lane_material(
+    base_material: &str,
+    base_keys: &HashSet<String>,
+    ranked: &[GraphLaneRetrieved],
+    relations: &[MatchedRelation],
+    k_lane: usize,
+) -> String {
+    let mut out = format!("{base_material}\n\nGRAPH RELATIONS:\n");
+    for m in relations.iter().take(MAX_RELATION_LINES) {
+        out.push_str(&format!(
+            "- {} -> {}: {} (evidence {} items)\n",
+            m.source,
+            m.target,
+            m.description,
+            m.evidence_items.len()
+        ));
+    }
+    if relations.is_empty() {
+        out.push_str("(none)\n");
+    }
+    out.push_str(&render_lane_block(base_keys, ranked, k_lane, true));
+    out
+}
+
+/// Relation lines shown in a `lane-rel` arm's material (spec-27 R7).
+pub const MAX_RELATION_LINES: usize = 5;
+
+/// The `\n\nGRAPH LANE ITEMS:\n...` block shared by both lane arms, so the
+/// `lane-h*` arms stay byte-identical to their spec-26 output.
+fn render_lane_block(
+    base_keys: &HashSet<String>,
+    ranked: &[GraphLaneRetrieved],
+    k_lane: usize,
+    with_relations: bool,
+) -> String {
+    let mut out = String::from("\n\nGRAPH LANE ITEMS:\n");
     let mut any = false;
     for r in ranked
         .iter()
@@ -121,12 +168,18 @@ pub fn build_lane_material(
         .take(k_lane)
     {
         any = true;
+        let relations_label = if with_relations && !r.via_relations.is_empty() {
+            format!("; relations {}", r.via_relations.join(" | "))
+        } else {
+            String::new()
+        };
         out.push_str(&format!(
-            "\n[item {}] (hop {}; via {}; path {})\n{}\n",
+            "\n[item {}] (hop {}; via {}; path {}{})\n{}\n",
             r.item.key,
             r.hop,
             r.matched_entities.join(", "),
             r.path.join(" -> "),
+            relations_label,
             trunc(&r.item.content, 1200)
         ));
     }
@@ -375,6 +428,8 @@ mod tests {
             hop,
             seed_count: matched.len(),
             path: path.iter().map(|s| s.to_string()).collect(),
+            via_relations: vec![],
+            relation_count: 0,
         }
     }
 

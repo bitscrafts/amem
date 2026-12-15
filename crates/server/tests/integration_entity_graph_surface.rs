@@ -182,6 +182,121 @@ async fn graph_context_route_reports_an_empty_graph_rather_than_fabricating() {
     assert_eq!(body["entities"].as_array().unwrap().len(), 0);
 }
 
+// ---- DEF-003: `:topic` is applied, not just accepted -----------------------------------------------------------------
+//
+// The seeded graph writes its items under `item/…`, so `item` is the topic that touches every entity and `workspace` is
+// a topic that touches none. That pair is the whole test: a filter that cannot fail proves nothing.
+
+/// `scope=topic` returns only entities carrying an item under the topic, and says how many it kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scope_topic_keeps_the_entities_under_the_topic() {
+    let dir = fresh_dir("def003-scope-topic");
+    seed_graph(&dir);
+    let router = build_router(make_state(dir, true).await);
+
+    let req = Request::builder()
+        .method("GET")
+        .uri("/v1/memory/item/graph-context?q=pi&scope=topic")
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+
+    assert_eq!(
+        body["scope"], "topic",
+        "the answer must declare the scope it applied: {body}"
+    );
+    assert_eq!(body["topic"], "item");
+    assert_eq!(
+        body["entities_in_scope"], 2,
+        "Pi and Ollama both carry item/… : {body}"
+    );
+    assert_eq!(body["entities_total"], 2);
+    let entities = body["entities"].as_array().unwrap();
+    assert!(
+        !entities.is_empty(),
+        "the topics' entities must survive the filter: {body}"
+    );
+    for e in entities {
+        let name = e["name"].as_str().unwrap_or_default();
+        assert!(
+            name == "Pi" || name == "Ollama",
+            "unexpected entity {name}: {body}"
+        );
+    }
+}
+
+/// The near-miss: a topic that touches nothing answers 200 with zero entities — not a 404, and not the whole graph.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_topic_that_touches_nothing_answers_empty_rather_than_everything() {
+    let dir = fresh_dir("def003-scope-empty");
+    seed_graph(&dir);
+    let router = build_router(make_state(dir, true).await);
+
+    let req = Request::builder()
+        .method("GET")
+        .uri("/v1/memory/workspace/graph-context?q=pi&scope=topic")
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "an empty scope is an answer, not an error"
+    );
+    let body = body_json(resp).await;
+    assert_eq!(body["entities_in_scope"], 0);
+    assert_eq!(body["entities_total"], 2);
+    assert_eq!(
+        body["entities"].as_array().unwrap().len(),
+        0,
+        "scope=topic must NOT fall back to the whole graph: {body}"
+    );
+}
+
+/// The default mode keeps every entity (the injection hook's recall) and still reports the topic.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_default_scope_keeps_the_recall_and_declares_the_topic() {
+    let dir = fresh_dir("def003-scope-default");
+    seed_graph(&dir);
+    let router = build_router(make_state(dir, true).await);
+
+    let req = Request::builder()
+        .method("GET")
+        .uri("/v1/memory/workspace/graph-context?q=pi")
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.oneshot(req).await.unwrap();
+    let body = body_json(resp).await;
+    assert_eq!(body["scope"], "all");
+    assert_eq!(body["topic"], "workspace");
+    assert!(
+        !body["entities"].as_array().unwrap().is_empty(),
+        "the default must not narrow the hook's context: {body}"
+    );
+}
+
+/// A scope value nobody honours is refused, not silently defaulted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_scope_value_is_a_bad_request() {
+    let dir = fresh_dir("def003-scope-bogus");
+    seed_graph(&dir);
+    let router = build_router(make_state(dir, true).await);
+
+    let req = Request::builder()
+        .method("GET")
+        .uri("/v1/memory/item/graph-context?q=pi&scope=everything")
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "a caller who typed a scope we do not implement must be told"
+    );
+}
+
 /// T3.4: loading the same cache twice yields identical counts, equal to the
 /// read-back from the tables — a loader that appends instead of replacing
 /// would double the counts on the second load.

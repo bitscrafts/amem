@@ -56,11 +56,18 @@ use crate::types::MemoryItem;
 /// Changed only by that measurement, never by taste.
 pub const DEFAULT_HOPS: u8 = 1;
 
+/// Whether the served lane also matches RELATIONS by their own text (spec-27).
+/// `false` keeps the served lane byte-for-byte spec-26's; relation matching is
+/// an explicit opt-in (`relations=true`) until spec-27's R10 frozen rule flips
+/// this after being measured. Changed only by that measurement, never by
+/// taste.
+pub const DEFAULT_RELATION_TARGETS: bool = false;
+
 /// Tunables for [`graph_lane_items_with`], named rather than inlined so a
 /// caller can see and vary them. Defaults are derived from the measured
 /// shape of the graph (spec-26 Verified Premises), not from taste — see
 /// that spec's Architecture section for the basis of each number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LaneConfig {
     /// Number of hops to traverse. Must be `1..=3`; any other value is
     /// rejected by [`LaneConfigError::HopsOutOfRange`] rather than clamped.
@@ -75,6 +82,18 @@ pub struct LaneConfig {
     /// An entity reached at hop >= 2 whose `item_degree` exceeds this still
     /// bridges the next hop, but contributes no items of its own.
     pub hub_item_limit: usize,
+    /// spec-27: also match relations by their own text and union their
+    /// `items`. Off by default ([`DEFAULT_RELATION_TARGETS`]).
+    pub relation_targets: bool,
+    /// A relation matches only when at least this many distinct surviving
+    /// query terms are in its match text. `1` matched 9/10 off-topic queries
+    /// in spec-27's emulation ("does it to everything"); `2` matched 0/10.
+    pub relation_min_terms: usize,
+    /// A query term whose relation document frequency exceeds this share of
+    /// all relations is too common to discriminate and is dropped (counted).
+    pub relation_max_term_df_share: f64,
+    /// Maximum matched relations kept, in rank order.
+    pub max_relations: usize,
 }
 
 impl Default for LaneConfig {
@@ -85,6 +104,10 @@ impl Default for LaneConfig {
             frontier_cap: 48,
             max_extra_candidates: 200,
             hub_item_limit: 25,
+            relation_targets: DEFAULT_RELATION_TARGETS,
+            relation_min_terms: 2,
+            relation_max_term_df_share: 0.02,
+            max_relations: 10,
         }
     }
 }
@@ -129,6 +152,160 @@ pub struct LaneStats {
     pub candidates_capped: usize,
     /// Total candidate items in the final output.
     pub candidates_total: usize,
+    /// spec-27: what relation matching did. All zero when
+    /// [`LaneConfig::relation_targets`] is off.
+    pub relations: RelationMatchStats,
+}
+
+/// Every drop relation matching makes — never silent (spec-27 R3). "The graph
+/// knows a relation but cannot prove it" is different from "no relation
+/// matched", so the two are counted apart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct RelationMatchStats {
+    /// Distinct query terms after stopword removal, before the df cap.
+    pub terms: usize,
+    /// Terms dropped because their relation document frequency exceeded
+    /// [`LaneConfig::relation_max_term_df_share`].
+    pub common_terms_ignored: usize,
+    /// Relations that satisfied the match rule, before zero-evidence
+    /// exclusion and the `max_relations` cap.
+    pub relations_matched: usize,
+    /// Matched relations dropped by [`LaneConfig::max_relations`].
+    pub relations_capped: usize,
+    /// Matched relations excluded because `items` was empty.
+    pub zero_evidence_skipped: usize,
+    /// Matched relations none of whose items resolved in the store. Counted
+    /// by `AgentMemory::graph_lane_retrieve_with`, never by the pure matcher.
+    pub no_live_evidence: usize,
+}
+
+/// A relation that matched the query by its own text (spec-27 R1).
+///
+/// Deliberately carries no `strength`: it is a max-kept extraction value
+/// saturated at 0.8-0.9, not a confidence (spec-27 R4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchedRelation {
+    pub source: String,
+    pub target: String,
+    pub description: String,
+    /// Surviving query terms found in the match text, in query order.
+    pub matched_terms: Vec<String>,
+    /// Item keys providing this relation (never empty here).
+    pub evidence_items: Vec<String>,
+}
+
+impl MatchedRelation {
+    /// The label an item cited by this relation carries in `via_relations`.
+    pub fn render(&self) -> String {
+        format!("{} -> {}: {}", self.source, self.target, self.description)
+    }
+}
+
+/// Split text into tokens the way `entity_reader`'s whole-token test does:
+/// separators are the non-alphanumeric characters normalisation keeps.
+fn match_tokens(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_' || c == '.'))
+        .filter(|t| !t.is_empty())
+}
+
+/// Match a query against relations by their own text (spec-27 R1): the
+/// high-level half of LightRAG's two-level retrieval.
+///
+/// A relation's match text is the token set of its normalised description,
+/// plus its `source`/`target` keys and the tokens of those keys. A term whose
+/// relation document frequency exceeds
+/// [`LaneConfig::relation_max_term_df_share`] of all relations is dropped. A
+/// relation matches iff at least [`LaneConfig::relation_min_terms`] distinct
+/// surviving terms are in its match text. Matches rank by `(matched terms
+/// desc, items.len() desc, edge_id asc)` and are capped at
+/// [`LaneConfig::max_relations`]. `strength` is never read (R4).
+///
+/// Pure function over the records, and independent of their input order.
+pub fn match_relations(
+    query: &str,
+    relations: &[RelationRecord],
+    cfg: &LaneConfig,
+) -> (Vec<MatchedRelation>, RelationMatchStats) {
+    let terms = entity_reader::query_terms(query, ReaderConfig::default().stopwords);
+    let mut stats = RelationMatchStats {
+        terms: terms.len(),
+        ..RelationMatchStats::default()
+    };
+    if terms.is_empty() || relations.is_empty() {
+        return (Vec::new(), stats);
+    }
+
+    // Per relation: which query terms its match text contains.
+    let hits: Vec<Vec<usize>> = relations
+        .iter()
+        .map(|r| {
+            let mut text: BTreeSet<&str> = BTreeSet::new();
+            let description = normalise(&r.description);
+            text.extend(match_tokens(&description));
+            text.insert(r.source.as_str());
+            text.insert(r.target.as_str());
+            text.extend(match_tokens(&r.source));
+            text.extend(match_tokens(&r.target));
+            terms
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| text.contains(t.as_str()))
+                .map(|(i, _)| i)
+                .collect()
+        })
+        .collect();
+
+    let mut df = vec![0usize; terms.len()];
+    for h in &hits {
+        for &i in h {
+            df[i] += 1;
+        }
+    }
+    let df_limit = cfg.relation_max_term_df_share * relations.len() as f64;
+    let surviving: Vec<bool> = df.iter().map(|&d| (d as f64) <= df_limit).collect();
+    stats.common_terms_ignored = surviving.iter().filter(|s| !**s).count();
+
+    let mut matched: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (ri, h) in hits.iter().enumerate() {
+        let kept: Vec<usize> = h.iter().copied().filter(|&i| surviving[i]).collect();
+        if kept.len() >= cfg.relation_min_terms {
+            matched.push((ri, kept));
+        }
+    }
+    stats.relations_matched = matched.len();
+
+    // A zero-evidence relation cannot prove anything: skipped and counted,
+    // never returned as a match with no items (R3).
+    let before = matched.len();
+    matched.retain(|(ri, _)| !relations[*ri].items.is_empty());
+    stats.zero_evidence_skipped = before - matched.len();
+
+    let edge = |r: &RelationRecord| RelationRecord::edge_id(&r.source, &r.target, &r.description);
+    matched.sort_by(|(a, ta), (b, tb)| {
+        let (ra, rb) = (&relations[*a], &relations[*b]);
+        tb.len()
+            .cmp(&ta.len())
+            .then_with(|| rb.items.len().cmp(&ra.items.len()))
+            .then_with(|| edge(ra).cmp(&edge(rb)))
+    });
+    let keep = matched.len().min(cfg.max_relations);
+    stats.relations_capped = matched.len() - keep;
+    matched.truncate(keep);
+
+    let out = matched
+        .into_iter()
+        .map(|(ri, kept)| {
+            let r = &relations[ri];
+            MatchedRelation {
+                source: r.source.clone(),
+                target: r.target.clone(),
+                description: r.description.clone(),
+                matched_terms: kept.iter().map(|&i| terms[i].clone()).collect(),
+                evidence_items: r.items.clone(),
+            }
+        })
+        .collect();
+    (out, stats)
 }
 
 /// One graph-lane candidate, before the store-backed final rank.
@@ -159,6 +336,12 @@ pub struct GraphLaneItem {
     /// sequence of NORMALISED names is chosen (the stored names are still
     /// display names).
     pub path: Vec<String>,
+    /// spec-27: `"{source} -> {target}: {description}"` for each matched
+    /// relation whose `items` contain this key, in match rank order. Empty
+    /// when relation matching is off.
+    pub via_relations: Vec<String>,
+    /// `via_relations.len()`, kept as a field so the ranking rule is visible.
+    pub relation_count: usize,
 }
 
 /// Walk the `.items` of the entities `entity_reader::context_for_query`
@@ -226,6 +409,21 @@ pub fn graph_lane_items_with(
     reader_cfg: ReaderConfig,
     lane: LaneConfig,
 ) -> Result<(Vec<GraphLaneItem>, LaneStats), LaneConfigError> {
+    graph_lane_run(query, entities, relations, reader_cfg, lane)
+        .map(|(items, stats, _)| (items, stats))
+}
+
+/// [`graph_lane_items_with`], also returning the relations matched by their
+/// own text (spec-27) — empty unless [`LaneConfig::relation_targets`] is on.
+/// The caller that needs to show them (`AgentMemory::graph_lane_retrieve_with`)
+/// calls this; everything else keeps the narrower signature.
+pub fn graph_lane_run(
+    query: &str,
+    entities: &[EntityRecord],
+    relations: &[RelationRecord],
+    reader_cfg: ReaderConfig,
+    lane: LaneConfig,
+) -> Result<(Vec<GraphLaneItem>, LaneStats, Vec<MatchedRelation>), LaneConfigError> {
     if !(1..=3).contains(&lane.hops) {
         return Err(LaneConfigError::HopsOutOfRange);
     }
@@ -389,6 +587,22 @@ pub fn graph_lane_items_with(
         }
     }
 
+    // spec-27: a matched relation is a path to the items it was extracted
+    // from. Not called at all when off, so the output equals spec-26's.
+    let mut matched_relations: Vec<MatchedRelation> = Vec::new();
+    let mut via: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if lane.relation_targets {
+        let (matched, rstats) = match_relations(query, relations, &lane);
+        stats.relations = rstats;
+        for m in &matched {
+            let label = m.render();
+            for item_key in &m.evidence_items {
+                via.entry(item_key.clone()).or_default().push(label.clone());
+            }
+        }
+        matched_relations = matched;
+    }
+
     let mut hop1_items: Vec<GraphLaneItem> = Vec::new();
     let mut extra_items: Vec<GraphLaneItem> = Vec::new();
 
@@ -418,6 +632,7 @@ pub fn graph_lane_items_with(
         }
         let path = best.map(|(_, p)| p).unwrap_or_default();
 
+        let via_relations = via.remove(key).unwrap_or_default();
         let item = GraphLaneItem {
             key: key.clone(),
             matched_entities,
@@ -425,6 +640,8 @@ pub fn graph_lane_items_with(
             hop: min_hop,
             seed_count,
             path,
+            relation_count: via_relations.len(),
+            via_relations,
         };
         if min_hop == 1 {
             hop1_items.push(item);
@@ -433,9 +650,24 @@ pub fn graph_lane_items_with(
         }
     }
 
+    // Relation-only items: cited by a matched relation, reached by no entity.
+    // Hop 1, never capped (like every hop-1 candidate).
+    for (key, via_relations) in via {
+        hop1_items.push(GraphLaneItem {
+            key,
+            matched_entities: Vec::new(),
+            entity_count: 0,
+            hop: 1,
+            seed_count: 0,
+            path: Vec::new(),
+            relation_count: via_relations.len(),
+            via_relations,
+        });
+    }
+
     let rank_key = |a: &GraphLaneItem, b: &GraphLaneItem| {
-        b.seed_count
-            .cmp(&a.seed_count)
+        (b.seed_count + b.relation_count)
+            .cmp(&(a.seed_count + a.relation_count))
             .then_with(|| a.hop.cmp(&b.hop))
             .then_with(|| b.entity_count.cmp(&a.entity_count))
             .then_with(|| a.key.cmp(&b.key))
@@ -453,7 +685,7 @@ pub fn graph_lane_items_with(
     out.sort_by(rank_key);
     stats.candidates_total = out.len();
 
-    Ok((out, stats))
+    Ok((out, stats, matched_relations))
 }
 
 /// A graph-lane candidate that survived the store lookup (the item still
@@ -467,17 +699,23 @@ pub struct GraphLaneRetrieved {
     pub hop: u8,
     pub seed_count: usize,
     pub path: Vec<String>,
+    /// spec-27: see [`GraphLaneItem::via_relations`].
+    pub via_relations: Vec<String>,
+    /// spec-27: `via_relations.len()`.
+    pub relation_count: usize,
 }
 
 /// The final rank: more distinct seeds first (the "connects X to Y"
 /// signal), then a smaller hop, then more matched entities at that hop,
 /// then higher importance, then more recent, then key for determinism —
 /// spec-26 R4. At `hops = 1`, `seed_count == entity_count` and every
-/// `hop == 1`, so this reduces to spec-24's original order.
+/// `hop == 1`, so this reduces to spec-24's original order. spec-27: the
+/// first key is `seed_count + relation_count`; with relations off
+/// `relation_count == 0` and nothing changes.
 pub fn rank_retrieved(mut items: Vec<GraphLaneRetrieved>) -> Vec<GraphLaneRetrieved> {
     items.sort_by(|a, b| {
-        b.seed_count
-            .cmp(&a.seed_count)
+        (b.seed_count + b.relation_count)
+            .cmp(&(a.seed_count + a.relation_count))
             .then_with(|| a.hop.cmp(&b.hop))
             .then_with(|| b.entity_count.cmp(&a.entity_count))
             .then_with(|| {
@@ -622,6 +860,8 @@ mod tests {
             hop: 1,
             seed_count: 2,
             path: vec!["A".into()],
+            via_relations: vec![],
+            relation_count: 0,
         };
         let more_important = GraphLaneRetrieved {
             item: test_item("high-importance-1-entity", 0.9, 0),
@@ -630,6 +870,8 @@ mod tests {
             hop: 1,
             seed_count: 1,
             path: vec!["A".into()],
+            via_relations: vec![],
+            relation_count: 0,
         };
         let more_recent = GraphLaneRetrieved {
             item: test_item("recent-1-entity", 0.1, 100),
@@ -638,6 +880,8 @@ mod tests {
             hop: 1,
             seed_count: 1,
             path: vec!["A".into()],
+            via_relations: vec![],
+            relation_count: 0,
         };
         let ranked = rank_retrieved(vec![
             more_important.clone(),
@@ -1203,6 +1447,359 @@ mod tests {
                     .unwrap();
             assert_eq!(a, b, "hops={hops}");
             assert_eq!(sa, sb, "hops={hops}");
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // spec-27: relations as retrieval targets
+    // ------------------------------------------------------------------
+
+    /// A and B, each with its own item, plus item/r which adds ONLY the
+    /// relation A -> B (so no entity reaches item/r).
+    fn rel_graph() -> (Vec<EntityRecord>, Vec<RelationRecord>) {
+        let mut b = GraphBuilder::new();
+        b.add_item(
+            "item/a",
+            &[("Alpha".into(), "CONCEPT".into(), "alpha service".into())],
+            &[],
+        );
+        b.add_item(
+            "item/b",
+            &[("Beta".into(), "CONCEPT".into(), "beta service".into())],
+            &[],
+        );
+        b.add_item(
+            "item/r",
+            &[],
+            &[(
+                "Alpha".into(),
+                "Beta".into(),
+                "deploy rollback broke the cron schedule".into(),
+                0.8,
+            )],
+        );
+        let (e, r, _) = b.finish();
+        (e, r)
+    }
+
+    /// One relation is far below the default 2% document-frequency cap, so
+    /// small fixtures lift the cap and keep every other default.
+    fn rel_lane(relation_targets: bool) -> LaneConfig {
+        LaneConfig {
+            relation_targets,
+            relation_max_term_df_share: 1.0,
+            ..LaneConfig::default()
+        }
+    }
+
+    #[test]
+    fn relmatch_relation_text_surfaces_an_item_no_entity_reaches() {
+        let (e, r) = rel_graph();
+        let (on, stats) = graph_lane_items_with(
+            "rollback cron",
+            &e,
+            &r,
+            ReaderConfig::default(),
+            rel_lane(true),
+        )
+        .unwrap();
+        let item = on
+            .iter()
+            .find(|i| i.key == "item/r")
+            .unwrap_or_else(|| panic!("item/r must be reached by the relation: {on:#?}"));
+        assert_eq!(item.relation_count, 1);
+        assert_eq!(item.via_relations.len(), 1);
+        assert!(item.via_relations[0].contains("rollback"));
+        assert!(item.matched_entities.is_empty());
+        assert_eq!((item.hop, item.seed_count), (1, 0));
+        assert!(item.path.is_empty());
+        assert_eq!(stats.relations.relations_matched, 1);
+
+        let (off, off_stats) = graph_lane_items_with(
+            "rollback cron",
+            &e,
+            &r,
+            ReaderConfig::default(),
+            rel_lane(false),
+        )
+        .unwrap();
+        assert!(off.is_empty(), "relations off: nothing reaches item/r");
+        assert_eq!(off_stats.relations, RelationMatchStats::default());
+    }
+
+    /// The acceptance test. A matcher that accepts ANY single term passes the
+    /// positive case above and matches nearly every off-topic query; this
+    /// one-term query must match nothing under the default `min_terms`.
+    #[test]
+    fn relmatch_single_term_does_not_match() {
+        let (e, r) = rel_graph();
+        let cfg = rel_lane(true);
+        let (matched, stats) = match_relations("rollback", &r, &cfg);
+        assert!(matched.is_empty(), "{matched:#?}");
+        assert_eq!(stats.relations_matched, 0);
+        let (items, lane_stats) =
+            graph_lane_items_with("rollback", &e, &r, ReaderConfig::default(), cfg).unwrap();
+        assert!(items.is_empty(), "{items:#?}");
+        assert_eq!(lane_stats.relations.relations_matched, 0);
+    }
+
+    #[test]
+    fn relmatch_common_term_is_ignored_and_counted() {
+        let mut b = GraphBuilder::new();
+        let mut relations: Vec<(String, String, String, f64)> = Vec::new();
+        for i in 0..100 {
+            relations.push((
+                format!("E{i:03}"),
+                format!("E{:03}", i + 1),
+                format!("service link{i}"),
+                0.8,
+            ));
+        }
+        relations.push(("E000".into(), "E002".into(), "service rollback".into(), 0.8));
+        let entities: Vec<(String, String, String)> = (0..=101)
+            .map(|i| (format!("E{i:03}"), "CONCEPT".to_string(), "e".to_string()))
+            .collect();
+        b.add_item("item/all", &entities, &relations);
+        let (_, r, _) = b.finish();
+        assert_eq!(r.len(), 101);
+
+        let (matched, stats) = match_relations("service rollback", &r, &LaneConfig::default());
+        assert_eq!(stats.terms, 2);
+        assert_eq!(
+            stats.common_terms_ignored, 1,
+            "'service' is in every relation"
+        );
+        assert!(
+            matched.is_empty(),
+            "one surviving term cannot match: {matched:#?}"
+        );
+        assert_eq!(stats.relations_matched, 0);
+    }
+
+    #[test]
+    fn relmatch_endpoint_keys_match_what_connects_x_to_y() {
+        let mut b = GraphBuilder::new();
+        b.add_item(
+            "item/p",
+            &[
+                ("Pi".into(), "TOOL".into(), "an agent CLI".into()),
+                ("Ollama".into(), "TOOL".into(), "an LLM provider".into()),
+            ],
+            &[("Pi".into(), "Ollama".into(), "uses as provider".into(), 0.9)],
+        );
+        let (_, r, _) = b.finish();
+        let (matched, _) = match_relations("pi ollama", &r, &rel_lane(true));
+        assert_eq!(matched.len(), 1);
+        assert_eq!(
+            matched[0].matched_terms,
+            vec!["pi".to_string(), "ollama".to_string()]
+        );
+        assert!(
+            !matched[0].description.contains("pi"),
+            "matched on the endpoint keys alone"
+        );
+    }
+
+    #[test]
+    fn relmatch_zero_evidence_relation_is_skipped_and_counted() {
+        let (e, mut r) = rel_graph();
+        // GraphBuilder never produces a zero-item relation; mutate one in.
+        r[0].items.clear();
+        let cfg = rel_lane(true);
+        let (matched, stats) = match_relations("rollback cron", &r, &cfg);
+        assert!(matched.is_empty());
+        assert_eq!(stats.zero_evidence_skipped, 1);
+        assert_eq!(stats.relations_matched, 1);
+        let (items, lane_stats) =
+            graph_lane_items_with("rollback cron", &e, &r, ReaderConfig::default(), cfg).unwrap();
+        assert!(items.is_empty());
+        assert_eq!(lane_stats.relations.zero_evidence_skipped, 1);
+    }
+
+    /// Entities Pi/Ollama with items a, b, c (as in `graph()`) plus relations
+    /// that a query can reach by text: one citing item/r only, one citing
+    /// item/a (already an entity candidate).
+    fn relation_rich_graph() -> (Vec<EntityRecord>, Vec<RelationRecord>) {
+        let mut b = GraphBuilder::new();
+        b.add_item(
+            "item/a",
+            &[
+                ("Pi".into(), "TOOL".into(), "An agent CLI tool".into()),
+                ("Ollama".into(), "TOOL".into(), "An LLM provider".into()),
+            ],
+            &[(
+                "Pi".into(),
+                "Ollama".into(),
+                "pi calls ollama for completions".into(),
+                0.9,
+            )],
+        );
+        b.add_item(
+            "item/b",
+            &[("Pi".into(), "TOOL".into(), "An agent CLI tool".into())],
+            &[],
+        );
+        b.add_item(
+            "item/c",
+            &[("Ollama".into(), "TOOL".into(), "An LLM provider".into())],
+            &[],
+        );
+        b.add_item(
+            "item/r",
+            &[],
+            &[(
+                "Pi".into(),
+                "Ollama".into(),
+                "rollback of the provider broke the cron run".into(),
+                0.8,
+            )],
+        );
+        let (e, r, _) = b.finish();
+        (e, r)
+    }
+
+    #[test]
+    fn relmatch_off_is_identical_to_the_one_hop_reference() {
+        let (e, r) = relation_rich_graph();
+        for query in [
+            "pi ollama",
+            "pi",
+            "rollback cron",
+            "ollama provider",
+            "zzzz",
+        ] {
+            let (got, stats) = graph_lane_items_with(
+                query,
+                &e,
+                &r,
+                ReaderConfig::default(),
+                LaneConfig {
+                    hops: 1,
+                    relation_targets: false,
+                    relation_max_term_df_share: 1.0,
+                    ..LaneConfig::default()
+                },
+            )
+            .unwrap();
+            let reference = one_hop_reference(query, &e, &r, ReaderConfig::default());
+            assert_eq!(got.len(), reference.len(), "query={query:?}");
+            for (g, (key, matched, count)) in got.iter().zip(reference.iter()) {
+                assert_eq!(&g.key, key, "query={query:?}");
+                assert_eq!(&g.matched_entities, matched, "query={query:?}");
+                assert_eq!(&g.entity_count, count, "query={query:?}");
+                assert_eq!(g.hop, 1, "query={query:?}");
+                assert!(g.via_relations.is_empty(), "query={query:?}");
+                assert_eq!(g.relation_count, 0, "query={query:?}");
+            }
+            assert_eq!(stats.relations, RelationMatchStats::default());
+        }
+    }
+
+    #[test]
+    fn relmatch_entity_candidates_survive_when_relations_on() {
+        let (e, r) = relation_rich_graph();
+        for query in [
+            "pi ollama",
+            "pi",
+            "ollama provider",
+            "rollback cron",
+            "pi calls ollama",
+            "zzzz",
+        ] {
+            let keys = |on: bool| -> BTreeSet<String> {
+                graph_lane_items_with(query, &e, &r, ReaderConfig::default(), rel_lane(on))
+                    .unwrap()
+                    .0
+                    .into_iter()
+                    .map(|i| i.key)
+                    .collect()
+            };
+            let (off, on) = (keys(false), keys(true));
+            assert!(
+                on.is_superset(&off),
+                "query={query:?} off={off:?} on={on:?}"
+            );
+        }
+        // The control: relations on really does add something here.
+        let (items, _) = graph_lane_items_with(
+            "rollback cron",
+            &e,
+            &r,
+            ReaderConfig::default(),
+            rel_lane(true),
+        )
+        .unwrap();
+        assert!(items.iter().any(|i| i.key == "item/r"));
+    }
+
+    #[test]
+    fn relmatch_strength_is_not_used() {
+        let build = |s_y: f64, s_z: f64| {
+            let mut b = GraphBuilder::new();
+            b.add_item(
+                "item/e",
+                &[
+                    ("X".into(), "CONCEPT".into(), "x".into()),
+                    ("Y".into(), "CONCEPT".into(), "y".into()),
+                    ("Z".into(), "CONCEPT".into(), "z".into()),
+                ],
+                &[],
+            );
+            b.add_item(
+                "item/p",
+                &[],
+                &[(
+                    "X".into(),
+                    "Y".into(),
+                    "deploy rollback broke cron".into(),
+                    s_y,
+                )],
+            );
+            b.add_item(
+                "item/q",
+                &[],
+                &[(
+                    "X".into(),
+                    "Z".into(),
+                    "deploy rollback broke cron".into(),
+                    s_z,
+                )],
+            );
+            b.finish()
+        };
+        let (e1, r1, _) = build(0.9, 0.1);
+        let (e2, r2, _) = build(0.1, 0.9);
+        let cfg = LaneConfig {
+            max_relations: 1,
+            ..rel_lane(true)
+        };
+        let a = graph_lane_run("deploy rollback", &e1, &r1, ReaderConfig::default(), cfg).unwrap();
+        let b = graph_lane_run("deploy rollback", &e2, &r2, ReaderConfig::default(), cfg).unwrap();
+        assert_eq!(a.0, b.0, "swapping strengths must not change the items");
+        assert_eq!(a.1, b.1, "...or the stats");
+        assert_eq!(a.2, b.2, "...or the matched relations");
+        assert_eq!(a.2.len(), 1);
+        assert_eq!(a.1.relations.relations_capped, 1);
+    }
+
+    #[test]
+    fn relmatch_deterministic_under_input_permutation() {
+        let (e, r) = relation_rich_graph();
+        let mut e_rev = e.clone();
+        e_rev.reverse();
+        let mut r_rev = r.clone();
+        r_rev.reverse();
+        for query in ["pi ollama", "rollback cron", "pi calls ollama provider"] {
+            let a = graph_lane_run(query, &e, &r, ReaderConfig::default(), rel_lane(true)).unwrap();
+            let b = graph_lane_run(
+                query,
+                &e_rev,
+                &r_rev,
+                ReaderConfig::default(),
+                rel_lane(true),
+            )
+            .unwrap();
+            assert_eq!(a, b, "query={query:?}");
         }
     }
 }

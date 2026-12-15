@@ -17,6 +17,8 @@ pub mod config;
 #[cfg(feature = "entity-graph")]
 pub mod entity_graph_cli;
 pub mod error;
+#[cfg(feature = "entity-graph")]
+pub mod graph_cli;
 pub mod identity;
 pub mod logging;
 pub mod metrics;

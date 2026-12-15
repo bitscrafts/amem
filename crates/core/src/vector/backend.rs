@@ -53,6 +53,12 @@ pub trait VectorBackend: Send + Sync {
     /// passes to compact the index, and by
     /// `QuantizationCodebook::refit`-triggered re-quantization.
     fn rebuild(&self, items: &[(String, Vec<f32>)]) -> Result<()>;
+    /// Opens the write journal before a caller reads the snapshot it will pass to `rebuild`.
+    ///
+    /// The window a rebuild must protect is "from the snapshot until the new index is installed", not
+    /// "while rebuild runs" — a write landing in the caller's own gap is invisible to `rebuild` and would be
+    /// thrown away with the old index. Backends that rebuild by swapping provide it; the default is a no-op.
+    fn begin_rebuild(&self) {}
 
     /// Number of live (non-deleted) entries currently in the index.
     fn len(&self) -> usize;

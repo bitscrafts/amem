@@ -69,6 +69,13 @@ pub struct StoreStats {
     /// Number of live (non-archived) items: the row count of the live
     /// store's `ITEMS` table.
     pub live_items: u64,
+
+    /// Register A25 (outage 2026-11-03): the store's redb handle was
+    /// re-opened mid-process after a storage I/O error (transient ENOSPC
+    /// poisoning). Surfaced by `GET /v1/health` as `store.was_healed` —
+    /// the 2026-10-30 outage register's defect 3 ("health green, writes
+    /// dead, nobody told") must not repeat even when silently healed.
+    pub was_healed: bool,
 }
 
 /// Backend-agnostic memory service: the **only** interface that
@@ -173,6 +180,12 @@ pub trait MemoryService: Send + Sync {
     /// health handler renders that as data (`store.available == false`)
     /// and keeps the endpoint at 200 — health is structurally unable to
     /// fail on storage unavailability.
+    /// Phase of the semantic index. Defaults to `Ready`: an implementation that does not build an index has nothing
+    /// to wait for, and every test double stays valid without a line of change.
+    fn index_phase(&self) -> IndexPhase {
+        IndexPhase::Ready
+    }
+
     async fn store_stats(&self) -> Result<StoreStats> {
         Err(crate::error::Error::Unsupported(
             "store_stats: this MemoryService has no local store to snapshot".to_string(),
@@ -193,9 +206,59 @@ pub trait MemoryService: Send + Sync {
         &self,
         _query: &str,
         _k: usize,
+        _topic: &str,
+        _mode: crate::entity_graph_nav::ScopeMode,
     ) -> Result<crate::entity_reader::GraphContext> {
         Err(crate::error::Error::Unsupported(
             "entity_graph_context: this MemoryService has no entity graph".to_string(),
+        ))
+    }
+
+    /// DEF-003: `(entities carrying an item under `topic`, entities in the graph)`. Reported beside every scoped answer
+    /// so a caller can see whether the topic discriminates at all — `40/40` means `scope=topic` changes nothing.
+    #[cfg(feature = "entity-graph")]
+    async fn entity_graph_scope_counts(
+        &self,
+        _topic: &str,
+        _mode: crate::entity_graph_nav::ScopeMode,
+    ) -> Result<(usize, usize)> {
+        Err(crate::error::Error::Unsupported(
+            "entity_graph_scope_counts: this MemoryService has no entity graph".to_string(),
+        ))
+    }
+
+    /// spec-31: a node and its neighbourhood, addressed by name. See [`AgentMemory::entity_graph_node`].
+    #[cfg(feature = "entity-graph")]
+    async fn entity_graph_node(
+        &self,
+        _name: &str,
+        _depth: u8,
+        _limit: usize,
+    ) -> Result<Option<crate::entity_graph_nav::NodeView>> {
+        Err(crate::error::Error::Unsupported(
+            "entity_graph_node: this MemoryService has no entity graph".to_string(),
+        ))
+    }
+
+    /// spec-31: a shortest path between two entities. See [`AgentMemory::entity_graph_path`].
+    #[cfg(feature = "entity-graph")]
+    async fn entity_graph_path(
+        &self,
+        _from: &str,
+        _to: &str,
+        _max_hops: u8,
+        _max_visited: usize,
+    ) -> Result<crate::entity_graph_nav::PathView> {
+        Err(crate::error::Error::Unsupported(
+            "entity_graph_path: this MemoryService has no entity graph".to_string(),
+        ))
+    }
+
+    /// spec-31: the topics the graph holds. See [`AgentMemory::entity_graph_topics`].
+    #[cfg(feature = "entity-graph")]
+    async fn entity_graph_topics(&self) -> Result<Vec<crate::entity_graph_nav::TopicEntry>> {
+        Err(crate::error::Error::Unsupported(
+            "entity_graph_topics: this MemoryService has no entity graph".to_string(),
         ))
     }
 
@@ -242,6 +305,9 @@ pub trait MemoryService: Send + Sync {
 pub struct GraphLaneOutcome {
     pub items: Vec<crate::graph_retrieval::GraphLaneRetrieved>,
     pub stats: crate::graph_retrieval::LaneStats,
+    /// spec-27: relations matched by their own text and still backed by at
+    /// least one live item. Empty unless `LaneConfig::relation_targets`.
+    pub relations: Vec<crate::graph_retrieval::MatchedRelation>,
 }
 
 /// Embedded persistent memory service, combining `redb` storage, hybrid
@@ -263,7 +329,53 @@ struct UsageDelta {
     last: Option<i64>,
 }
 
+/// Vectors read at construction, waiting for a background index rebuild (spec-29 item 1).
+///
+/// Returned by [`AgentMemory::new_deferring_rebuild`] and handed straight to [`AgentMemory::rebuild_index`]. It exists
+/// so the expensive part of starting the service can happen **after** the listener is bound: until then, searches are
+/// served by BM25 alone and `/health` says `vector_index: building`.
+/// What the semantic index is doing right now — the difference between "up" and "useful".
+///
+/// Added with spec-29 item 1: once the listener binds before the index is built, `/v1/health` must say which of the two
+/// the service is in, or a caller cannot tell a degraded-but-serving instance from a broken one. `Building` means
+/// searches are served by BM25 alone and are correct but not semantic; `Ready` means hybrid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexPhase {
+    /// The rebuild has not started or is in flight: BM25 answers, vector search does not.
+    Building,
+    /// The index is populated: hybrid retrieval.
+    Ready,
+}
+
+impl IndexPhase {
+    /// The wire name used by `/v1/health`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            IndexPhase::Building => "building",
+            IndexPhase::Ready => "ready",
+        }
+    }
+}
+
+pub struct PendingIndexRebuild {
+    vectors: Vec<(String, Vec<f32>)>,
+}
+
+impl PendingIndexRebuild {
+    /// Number of vectors that will be inserted — so a caller can log what it is about to do before doing it.
+    pub fn len(&self) -> usize {
+        self.vectors.len()
+    }
+
+    /// True when the store had nothing to index (a fresh deployment), so the caller can skip the background task.
+    pub fn is_empty(&self) -> bool {
+        self.vectors.is_empty()
+    }
+}
+
 pub struct AgentMemory {
+    /// Phase of the semantic index (spec-29 R1.2). `AtomicU8` so a background rebuild can flip it without a lock.
+    index_phase: std::sync::atomic::AtomicU8,
     /// Primary redb-backed storage layer (`ITEMS` + all index tables).
     store: RedbStore,
     /// Active vector backend (`HnswBackend` or, with the `qdrant` feature,
@@ -333,6 +445,62 @@ impl AgentMemory {
     /// creating) the persisted `ConceptGraph`, and verifying
     /// `embedder.dimension() == config.embedding_dim`.
     pub async fn new(config: MemoryConfig, embedder: Box<dyn Embedder>) -> Result<Self> {
+        let (memory, _pending) = Self::new_with(config, embedder, false).await?;
+        Ok(memory)
+    }
+
+    /// Constructs everything EXCEPT the semantic index, which is returned for the caller to rebuild in the background.
+    ///
+    /// This is spec-29 item 1: the listener can answer `/health` and serve BM25 results while the index builds, instead
+    /// of the whole service being down for the length of its own rebuild (measured 2026-12-13: 326 s with the parallel
+    /// insert, ~56 minutes before it).
+    ///
+    /// **Contract**: the write journal is opened here, BEFORE the vectors are read, so a write that lands while the
+    /// caller is still setting up cannot be lost when the index is eventually swapped in.
+    pub async fn new_deferring_rebuild(
+        config: MemoryConfig,
+        embedder: Box<dyn Embedder>,
+    ) -> Result<(Self, PendingIndexRebuild)> {
+        let (memory, pending) = Self::new_with(config, embedder, true).await?;
+        Ok((
+            memory,
+            PendingIndexRebuild {
+                vectors: pending.unwrap_or_default(),
+            },
+        ))
+    }
+
+    /// What the index is doing: `Building` until `rebuild_index` finishes (or immediately `Ready` when built inline).
+    pub fn index_phase(&self) -> IndexPhase {
+        match self.index_phase.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => IndexPhase::Ready,
+            _ => IndexPhase::Building,
+        }
+    }
+
+    /// Rebuilds the semantic index from vectors read at construction. Call from a background task.
+    pub async fn rebuild_index(&self, pending: PendingIndexRebuild) -> Result<()> {
+        if pending.vectors.is_empty() {
+            self.index_phase
+                .store(1, std::sync::atomic::Ordering::Relaxed);
+            tracing::info!("index rebuild: nothing to rebuild (empty store)");
+            return Ok(());
+        }
+        tokio::task::block_in_place(|| self.vector.rebuild(&pending.vectors))?;
+        self.index_phase
+            .store(1, std::sync::atomic::Ordering::Relaxed);
+        tracing::info!(
+            vectors = pending.vectors.len(),
+            "index rebuild: semantic search is available"
+        );
+        Ok(())
+    }
+
+    async fn new_with(
+        config: MemoryConfig,
+        embedder: Box<dyn Embedder>,
+        defer_rebuild: bool,
+    ) -> Result<(Self, Option<Vec<(String, Vec<f32>)>>)> {
         use crate::config::VectorBackendKind;
         use crate::vector::hnsw_backend::HnswBackend;
 
@@ -374,7 +542,15 @@ impl AgentMemory {
         // are skipped with a warning — corrupt/undecodable rows were
         // already skipped (also with a warning) inside
         // `RedbStore::all_vectors`. Startup never aborts on a bad row.
+        let mut pending_rebuild: Option<Vec<(String, Vec<f32>)>> = None;
+        // The journal opens BEFORE the snapshot is read: that, and not the rebuild itself, is the window in which a
+        // write would otherwise be applied to an index about to be discarded (spec-29 R1.3).
+        vector.begin_rebuild();
         let persisted_vectors = tokio::task::block_in_place(|| store.all_vectors())?;
+        tracing::info!(
+            vectors = persisted_vectors.len(),
+            "index rebuild: persisted vectors read from the store"
+        );
         if !persisted_vectors.is_empty() {
             let mut valid: Vec<(String, Vec<f32>)> = Vec::with_capacity(persisted_vectors.len());
             for (key, embedding) in persisted_vectors {
@@ -390,7 +566,12 @@ impl AgentMemory {
                 }
             }
             if !valid.is_empty() {
-                tokio::task::block_in_place(|| vector.rebuild(&valid))?;
+                if defer_rebuild {
+                    // Hand the vectors back instead of building: the caller owns the rebuild (and its timing).
+                    pending_rebuild = Some(valid);
+                } else {
+                    tokio::task::block_in_place(|| vector.rebuild(&valid))?;
+                }
             }
         }
 
@@ -482,21 +663,25 @@ impl AgentMemory {
             store_handle_for_usage.clone(),
         );
 
-        Ok(Self {
-            graph_enabled,
-            store,
-            vector,
-            fulltext,
-            graph,
-            embedder,
-            config,
-            pending_docs,
-            commit_notify,
-            commit_task,
-            usage_deltas,
-            #[cfg(feature = "llm")]
-            llm_config,
-        })
+        Ok((
+            Self {
+                index_phase: std::sync::atomic::AtomicU8::new(if defer_rebuild { 0 } else { 1 }),
+                graph_enabled,
+                store,
+                vector,
+                fulltext,
+                graph,
+                embedder,
+                config,
+                pending_docs,
+                commit_notify,
+                commit_task,
+                usage_deltas,
+                #[cfg(feature = "llm")]
+                llm_config,
+            },
+            pending_rebuild,
+        ))
     }
 
     /// Store (or overwrite, if `key` already exists) a memory item.
@@ -988,17 +1173,94 @@ impl AgentMemory {
         &self,
         query: &str,
         k: usize,
+        topic: &str,
+        mode: crate::entity_graph_nav::ScopeMode,
     ) -> Result<crate::entity_reader::GraphContext> {
         let query = query.to_string();
+        let topic = topic.to_string();
         tokio::task::block_in_place(|| {
             let (entities, relations) = self.store.dump_entity_graph()?;
+            // DEF-003: `:topic` used to be accepted and ignored. It is applied here, before selection, so the `k`
+            // entities the caller gets are the `k` that belong to the topic first — scoping after selection would
+            // return fewer than `k` whenever the topic is narrow.
+            let scoped = crate::entity_graph_nav::scope_graph(&entities, &relations, &topic, mode);
             let cfg = crate::entity_reader::ReaderConfig {
                 max_entities: k,
                 ..Default::default()
             };
             Ok(crate::entity_reader::context_for_query(
-                &query, &entities, &relations, cfg,
+                &query,
+                &scoped.entities,
+                &scoped.relations,
+                cfg,
             ))
+        })
+    }
+
+    /// DEF-003: see [`MemoryService::entity_graph_scope_counts`].
+    #[cfg(feature = "entity-graph")]
+    pub async fn entity_graph_scope_counts(
+        &self,
+        topic: &str,
+        mode: crate::entity_graph_nav::ScopeMode,
+    ) -> Result<(usize, usize)> {
+        let topic = topic.to_string();
+        tokio::task::block_in_place(|| {
+            let (entities, relations) = self.store.dump_entity_graph()?;
+            let scoped = crate::entity_graph_nav::scope_graph(&entities, &relations, &topic, mode);
+            Ok((scoped.in_scope, scoped.total))
+        })
+    }
+
+    /// spec-31: a node and its one-hop neighbourhood, by name.
+    ///
+    /// `Ok(None)` means the entity is not in the graph; an entity with no relations is `Ok(Some(...))` with an empty
+    /// neighbourhood, because "unknown" and "isolated" are different answers.
+    #[cfg(feature = "entity-graph")]
+    pub async fn entity_graph_node(
+        &self,
+        name: &str,
+        depth: u8,
+        limit: usize,
+    ) -> Result<Option<crate::entity_graph_nav::NodeView>> {
+        let name = name.to_string();
+        tokio::task::block_in_place(|| {
+            let (entities, relations) = self.store.dump_entity_graph()?;
+            Ok(crate::entity_graph_nav::node_view(
+                &name, &entities, &relations, depth, limit,
+            ))
+        })
+    }
+
+    /// spec-31: shortest path between two entities, bounded by hops and by work.
+    #[cfg(feature = "entity-graph")]
+    pub async fn entity_graph_path(
+        &self,
+        from: &str,
+        to: &str,
+        max_hops: u8,
+        max_visited: usize,
+    ) -> Result<crate::entity_graph_nav::PathView> {
+        let (from, to) = (from.to_string(), to.to_string());
+        tokio::task::block_in_place(|| {
+            let (entities, relations) = self.store.dump_entity_graph()?;
+            Ok(crate::entity_graph_nav::shortest_path(
+                &from,
+                &to,
+                &entities,
+                &relations,
+                max_hops,
+                max_visited,
+            ))
+        })
+    }
+
+    /// spec-31: the topics present in the graph, derived from the item keys each entity carries.
+    #[cfg(feature = "entity-graph")]
+    pub async fn entity_graph_topics(&self) -> Result<Vec<crate::entity_graph_nav::TopicEntry>> {
+        tokio::task::block_in_place(|| {
+            let (entities, _relations) = self.store.dump_entity_graph()?;
+            Ok(crate::entity_graph_nav::topics(&entities))
         })
     }
 
@@ -1057,14 +1319,15 @@ impl AgentMemory {
         let query = query.to_string();
         tokio::task::block_in_place(|| {
             let (entities, relations) = self.store.dump_entity_graph()?;
-            let (candidates, stats) = crate::graph_retrieval::graph_lane_items_with(
-                &query,
-                &entities,
-                &relations,
-                crate::entity_reader::ReaderConfig::default(),
-                lane,
-            )
-            .map_err(|e| crate::error::Error::InvalidConfig(e.to_string()))?;
+            let (candidates, mut stats, matched_relations) =
+                crate::graph_retrieval::graph_lane_run(
+                    &query,
+                    &entities,
+                    &relations,
+                    crate::entity_reader::ReaderConfig::default(),
+                    lane,
+                )
+                .map_err(|e| crate::error::Error::InvalidConfig(e.to_string()))?;
 
             let mut retrieved = Vec::with_capacity(candidates.len());
             for c in candidates {
@@ -1079,7 +1342,27 @@ impl AgentMemory {
                         hop: c.hop,
                         seed_count: c.seed_count,
                         path: c.path,
+                        via_relations: c.via_relations,
+                        relation_count: c.relation_count,
                     });
+                }
+            }
+
+            // spec-27 R3: a matched relation none of whose items resolves is
+            // dropped and counted — "the graph knows it but cannot prove it".
+            let mut relations = Vec::with_capacity(matched_relations.len());
+            for m in matched_relations {
+                let mut live = false;
+                for key in &m.evidence_items {
+                    if self.store.get_item(key)?.is_some() {
+                        live = true;
+                        break;
+                    }
+                }
+                if live {
+                    relations.push(m);
+                } else {
+                    stats.relations.no_live_evidence += 1;
                 }
             }
 
@@ -1088,6 +1371,7 @@ impl AgentMemory {
             Ok(GraphLaneOutcome {
                 items: ranked,
                 stats,
+                relations,
             })
         })
     }
@@ -2224,6 +2508,10 @@ impl MemoryService for AgentMemory {
         AgentMemory::search_with_type(self, query, topic, k, type_filter).await
     }
 
+    fn index_phase(&self) -> IndexPhase {
+        AgentMemory::index_phase(self)
+    }
+
     async fn store_stats(&self) -> Result<StoreStats> {
         AgentMemory::store_stats(self).await
     }
@@ -2233,8 +2521,10 @@ impl MemoryService for AgentMemory {
         &self,
         query: &str,
         k: usize,
+        topic: &str,
+        mode: crate::entity_graph_nav::ScopeMode,
     ) -> Result<crate::entity_reader::GraphContext> {
-        AgentMemory::entity_graph_context(self, query, k).await
+        AgentMemory::entity_graph_context(self, query, k, topic, mode).await
     }
 
     #[cfg(feature = "entity-graph")]
@@ -2244,6 +2534,41 @@ impl MemoryService for AgentMemory {
         k: usize,
     ) -> Result<Vec<crate::graph_retrieval::GraphLaneRetrieved>> {
         AgentMemory::graph_lane_retrieve(self, query, k).await
+    }
+
+    #[cfg(feature = "entity-graph")]
+    async fn entity_graph_scope_counts(
+        &self,
+        topic: &str,
+        mode: crate::entity_graph_nav::ScopeMode,
+    ) -> Result<(usize, usize)> {
+        AgentMemory::entity_graph_scope_counts(self, topic, mode).await
+    }
+
+    #[cfg(feature = "entity-graph")]
+    async fn entity_graph_node(
+        &self,
+        name: &str,
+        depth: u8,
+        limit: usize,
+    ) -> Result<Option<crate::entity_graph_nav::NodeView>> {
+        AgentMemory::entity_graph_node(self, name, depth, limit).await
+    }
+
+    #[cfg(feature = "entity-graph")]
+    async fn entity_graph_path(
+        &self,
+        from: &str,
+        to: &str,
+        max_hops: u8,
+        max_visited: usize,
+    ) -> Result<crate::entity_graph_nav::PathView> {
+        AgentMemory::entity_graph_path(self, from, to, max_hops, max_visited).await
+    }
+
+    #[cfg(feature = "entity-graph")]
+    async fn entity_graph_topics(&self) -> Result<Vec<crate::entity_graph_nav::TopicEntry>> {
+        AgentMemory::entity_graph_topics(self).await
     }
 
     #[cfg(feature = "entity-graph")]

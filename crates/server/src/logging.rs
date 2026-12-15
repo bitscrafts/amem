@@ -136,6 +136,7 @@ mod tests {
             data_dir: Some("/abs/resolved/data".to_string()),
             db_file: Some("/abs/resolved/data/agent-memory.redb".to_string()),
             live_items: 444,
+            was_healed: false,
         }
     }
 

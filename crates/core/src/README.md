@@ -118,6 +118,31 @@ against what a 40-question sample can actually resolve). See
 `specs/26h-default-hops.py` for the measured table and the constant's
 current value's justification.
 
+## Graph-lane relation matching (spec-27)
+
+`graph_retrieval.rs`'s `match_relations` makes a relation a retrieval target
+by its own text — the high-level half of LightRAG's two-level retrieval; the
+entity lane above is the low-level half. A relation's match text is the token
+set of its normalised description plus its `source`/`target` keys (and their
+tokens), so "what connects X to Y" matches the X→Y relation on its endpoints
+alone. A relation matches only when at least `relation_min_terms` (2)
+distinct query terms are in it, after terms whose relation document
+frequency exceeds `relation_max_term_df_share` (2% of all relations) are
+dropped as too common; `min_terms = 1` matched 9 of 10 off-topic queries in
+spec-27's emulation, `2` matched none. Matches rank by matched-term count,
+then evidence-item count, then edge id, and are capped at `max_relations`
+(10). A matched relation's `items` are unioned into the lane's candidates;
+each such item carries `via_relations`/`relation_count`, and the lane ranks
+by `seed_count + relation_count` first, which reduces to spec-26's order when
+`relation_targets` is off. Every drop is counted in
+`LaneStats::relations` (`RelationMatchStats`): common terms ignored,
+matches capped, zero-evidence relations skipped, and — counted by
+`AgentMemory::graph_lane_retrieve_with` — relations none of whose items still
+resolve in the store. `strength` is deliberately never read: it is a max-kept
+LLM extraction value saturated at 0.8–0.9, not a confidence. The served
+default `DEFAULT_RELATION_TARGETS` is `false` until spec-27's R10 frozen rule
+(`specs/checks/27r-default-relations.py`) promotes it after a measured G5.
+
 ## Condensations (spec-08)
 
 `crate::condense` defines a **condensation**: an ordinary `MemoryItem`, keyed

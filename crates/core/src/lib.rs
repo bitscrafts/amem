@@ -68,6 +68,8 @@ pub mod entity_graph;
 #[cfg(feature = "entity-graph")]
 pub mod entity_graph_io;
 #[cfg(feature = "entity-graph")]
+pub mod entity_graph_nav;
+#[cfg(feature = "entity-graph")]
 pub mod entity_reader;
 pub mod error;
 pub mod eval;
@@ -96,7 +98,7 @@ pub mod llm;
 pub use config::{MemoryConfig, VectorBackendKind};
 pub use consolidate::{ConsolidateOptions, ConsolidationReport};
 pub use error::{Error, Result};
-pub use memory::{AgentMemory, MemoryService, StoreStats};
+pub use memory::{AgentMemory, IndexPhase, MemoryService, PendingIndexRebuild, StoreStats};
 pub use types::{
     ConflictResolutionPlan, MemoryItem, MemoryScope, Metadata, ResolutionOption, UsageKind,
     UsageRecord,

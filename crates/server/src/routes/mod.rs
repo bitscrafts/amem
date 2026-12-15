@@ -7,6 +7,8 @@ pub mod consolidate;
 pub mod graph_context;
 #[cfg(feature = "entity-graph")]
 pub mod graph_lane;
+#[cfg(feature = "entity-graph")]
+mod graph_navigation;
 pub mod health;
 pub mod insights;
 pub mod items;
@@ -105,6 +107,7 @@ pub fn build_router(state: AppState) -> Router {
     let router = maybe_register_graph_context_route(router);
     // spec-24: same pattern, same feature gate, same runtime flag.
     let router = maybe_register_graph_lane_route(router);
+    let router = maybe_register_graph_navigation_routes(router);
 
     router
         // Apply auth middleware to all routes defined above.
@@ -158,5 +161,23 @@ fn maybe_register_graph_lane_route(router: Router<AppState>) -> Router<AppState>
 
 #[cfg(not(feature = "entity-graph"))]
 fn maybe_register_graph_lane_route(router: Router<AppState>) -> Router<AppState> {
+    router
+}
+
+/// spec-31: the navigation surfaces — a node by name, a path between nodes, the topics the graph holds.
+///
+/// Registered by the same compile-time seam as the other graph routes: without the `entity-graph` feature the paths do
+/// not exist at all, which is what makes a 404 here mean "not compiled in" rather than "no data".
+#[cfg(feature = "entity-graph")]
+fn maybe_register_graph_navigation_routes(router: Router<AppState>) -> Router<AppState> {
+    use axum::routing::get;
+    router
+        .route("/v1/graph/node/:name", get(graph_navigation::graph_node))
+        .route("/v1/graph/path", get(graph_navigation::graph_path))
+        .route("/v1/graph/topics", get(graph_navigation::graph_topics))
+}
+
+#[cfg(not(feature = "entity-graph"))]
+fn maybe_register_graph_navigation_routes(router: Router<AppState>) -> Router<AppState> {
     router
 }

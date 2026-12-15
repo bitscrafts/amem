@@ -636,3 +636,271 @@ async fn multihop_empty_subgraph_query_never_changes_base_search_results() {
         "search results must be byte-identical after the empty-subgraph hops=3 control"
     );
 }
+
+// ---------------------------------------------------------------------------
+// spec-27: relations as retrieval targets
+// ---------------------------------------------------------------------------
+
+/// `seed_graph`'s Pi/Ollama pair plus:
+///
+/// - `item/rel-r`: provides ONLY the relation Pi -> Ollama "rollback of the
+///   provider broke the cron run", so no entity reaches it.
+/// - `item/ghost`: provides ONLY the relation Pi -> Ollama "ghost migration
+///   failed silently", and is never stored (an archived/evicted key).
+/// - 60 filler relations. Matching drops a term whose document frequency is
+///   above 2% of all relations, so a tiny graph would drop every term and the
+///   matcher could never be exercised through the route's fixed defaults.
+fn seed_relation_graph(dir: &Path) {
+    let store = RedbStore::open(dir).expect("open store to seed graph");
+    let mut b = GraphBuilder::new();
+    b.add_item(
+        "item/pi-a",
+        &[
+            ("Pi".into(), "TOOL".into(), "an agent CLI tool".into()),
+            (
+                "Ollama".into(),
+                "TOOL".into(),
+                "the LLM provider pi uses".into(),
+            ),
+        ],
+        &[(
+            "Pi".into(),
+            "Ollama".into(),
+            "pi uses ollama as its provider".into(),
+            0.9,
+        )],
+    );
+    b.add_item(
+        "item/pi-b",
+        &[("Pi".into(), "TOOL".into(), "an agent CLI tool".into())],
+        &[],
+    );
+    b.add_item(
+        "item/rel-r",
+        &[],
+        &[(
+            "Pi".into(),
+            "Ollama".into(),
+            "rollback of the provider broke the cron run".into(),
+            0.8,
+        )],
+    );
+    b.add_item(
+        "item/ghost",
+        &[],
+        &[(
+            "Pi".into(),
+            "Ollama".into(),
+            "ghost migration failed silently".into(),
+            0.8,
+        )],
+    );
+    let fillers: Vec<(String, String, String)> = (0..=60)
+        .map(|i| {
+            (
+                format!("F{i:02}"),
+                "CONCEPT".to_string(),
+                "filler".to_string(),
+            )
+        })
+        .collect();
+    let filler_relations: Vec<(String, String, String, f64)> = (0..60)
+        .map(|i| {
+            (
+                format!("F{i:02}"),
+                format!("F{:02}", i + 1),
+                format!("filler number{i}"),
+                0.5,
+            )
+        })
+        .collect();
+    b.add_item("item/filler", &fillers, &filler_relations);
+    let (entities, relations, _stats) = b.finish();
+    store
+        .replace_entity_graph(&entities, &relations)
+        .expect("seed graph");
+}
+
+async fn relation_router(name: &str) -> axum::Router {
+    let dir = fresh_dir(name);
+    seed_relation_graph(&dir);
+    let concrete = AgentMemory::new(config_for(dir), Box::new(MockEmbedder::new(8)))
+        .await
+        .expect("AgentMemory::new");
+    for (key, content) in [
+        ("item/pi-a", "pi orchestrates agents via ollama"),
+        ("item/pi-b", "pi is a CLI tool"),
+        ("item/rel-r", "the provider rollback broke the cron run"),
+    ] {
+        concrete
+            .store_insight(key, content, meta())
+            .await
+            .expect("store item");
+    }
+    concrete.flush().await.expect("flush for search visibility");
+    let memory: Arc<dyn MemoryService> = Arc::new(concrete);
+    build_router(AppState {
+        memory,
+        bearer_token: None,
+        entity_graph_enabled: true,
+    })
+}
+
+async fn get_json(router: &axum::Router, uri: &str) -> serde_json::Value {
+    let req = Request::builder()
+        .method("GET")
+        .uri(uri)
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+    body_json(resp).await
+}
+
+async fn get_bytes(router: &axum::Router, uri: &str) -> axum::body::Bytes {
+    let req = Request::builder()
+        .method("GET")
+        .uri(uri)
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.clone().oneshot(req).await.unwrap();
+    assert!(resp.status().is_success(), "{uri}");
+    axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap()
+}
+
+/// R5: without `relations` the response is spec-26's plus empty/zero new
+/// fields; with `relations=true` the relation-only item appears, labelled,
+/// and `stats.relations` carries the counters.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn relmatch_route_returns_relations_and_labels_only_when_asked() {
+    let router = relation_router("relmatch-route").await;
+
+    let off = get_json(
+        &router,
+        "/v1/memory/workspace/graph-lane?q=pi%20rollback%20cron&k=10",
+    )
+    .await;
+    assert_eq!(off["relations"], serde_json::json!([]), "{off}");
+    let off_items = off["items"].as_array().unwrap();
+    assert!(!off_items.is_empty(), "the entity lane must still answer");
+    for item in off_items {
+        assert_eq!(item["via_relations"], serde_json::json!([]), "{item}");
+        assert_eq!(item["relation_count"], 0, "{item}");
+    }
+    assert!(
+        !off_items.iter().any(|i| i["key"] == "item/rel-r"),
+        "no entity reaches item/rel-r: {off}"
+    );
+    assert_eq!(off["stats"]["relations"]["relations_matched"], 0, "{off}");
+
+    let on = get_json(
+        &router,
+        "/v1/memory/workspace/graph-lane?q=pi%20rollback%20cron&k=10&relations=true",
+    )
+    .await;
+    let relations = on["relations"].as_array().unwrap();
+    assert!(!relations.is_empty(), "{on}");
+    assert!(
+        relations[0].get("strength").is_none(),
+        "strength must not be emitted: {on}"
+    );
+    assert_eq!(relations[0]["evidence_items"], 1, "{on}");
+    let r = on["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["key"] == "item/rel-r")
+        .unwrap_or_else(|| panic!("item/rel-r must surface via its relation: {on}"));
+    assert_eq!(r["relation_count"], 1, "{r}");
+    assert!(
+        r["via_relations"][0].as_str().unwrap().contains("rollback"),
+        "{r}"
+    );
+    assert_eq!(r["matched_entities"], serde_json::json!([]), "{r}");
+    let stats = &on["stats"]["relations"];
+    for field in [
+        "terms",
+        "common_terms_ignored",
+        "relations_matched",
+        "relations_capped",
+        "zero_evidence_skipped",
+        "no_live_evidence",
+    ] {
+        assert!(stats.get(field).is_some(), "stats.relations.{field}: {on}");
+    }
+    // Every entity-lane candidate survives.
+    for item in off_items {
+        assert!(
+            on["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["key"] == item["key"]),
+            "entity candidate {} lost when relations on: {on}",
+            item["key"]
+        );
+    }
+}
+
+/// R3-STORE: a matched relation whose only item key was never stored is
+/// dropped from `relations` and counted, not returned with no evidence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn relmatch_relation_with_no_live_items_is_dropped_and_counted() {
+    let router = relation_router("relmatch-no-live").await;
+    let body = get_json(
+        &router,
+        "/v1/memory/workspace/graph-lane?q=ghost%20migration&k=10&relations=true",
+    )
+    .await;
+    assert_eq!(body["relations"], serde_json::json!([]), "{body}");
+    assert_eq!(body["stats"]["relations"]["no_live_evidence"], 1, "{body}");
+    assert_eq!(body["stats"]["relations"]["relations_matched"], 1, "{body}");
+    assert_eq!(body["lane"], "empty", "{body}");
+}
+
+/// N1: relations on (with hops=3) must not change what `search` returns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn relmatch_relations_on_never_changes_base_search_results() {
+    let router = relation_router("relmatch-base-unchanged").await;
+    let search = "/v1/memory/workspace/search?q=pi&k=10";
+    let before = get_bytes(&router, search).await;
+    assert!(
+        !serde_json::from_slice::<serde_json::Value>(&before).unwrap()["results"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "search must return real results for this comparison to mean anything"
+    );
+    let lane = get_json(
+        &router,
+        "/v1/memory/workspace/graph-lane?q=pi&relations=true&hops=3",
+    )
+    .await;
+    assert_eq!(lane["lane"], "ok", "{lane}");
+    let after = get_bytes(&router, search).await;
+    assert_eq!(
+        before, after,
+        "search must be byte-identical around the lane"
+    );
+}
+
+/// N1-CONTROL: a relations query that matches nothing is an empty lane and
+/// still leaves `search` untouched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn relmatch_unmatched_relations_query_never_changes_base_search_results() {
+    let router = relation_router("relmatch-unmatched").await;
+    let search = "/v1/memory/workspace/search?q=pi&k=10";
+    let before = get_bytes(&router, search).await;
+    let lane = get_json(
+        &router,
+        "/v1/memory/workspace/graph-lane?q=zzzz%20qqqq&relations=true",
+    )
+    .await;
+    assert_eq!(lane["lane"], "empty", "{lane}");
+    assert_eq!(lane["relations"], serde_json::json!([]), "{lane}");
+    let after = get_bytes(&router, search).await;
+    assert!(!before.is_empty());
+    assert_eq!(before, after);
+}

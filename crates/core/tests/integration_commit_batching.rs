@@ -10,7 +10,7 @@
 
 mod test_support;
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use agent_memory_core::config::{MemoryConfig, VectorBackendKind};
 use agent_memory_core::embedder::MockEmbedder;
@@ -63,10 +63,14 @@ fn content_for(i: usize) -> String {
     format!("synthetic insight number {i} covering vectors graphs retrieval and consolidation")
 }
 
-/// Storing 100 items must complete well under 2 s (dev profile, generous
-/// bound). With a full tantivy commit + fsync per document (the Phase 2
-/// behavior) this takes many seconds; with batched background commits it
-/// is bounded by embedding + redb writes only.
+/// Storing 100 items must not commit the fulltext index once per document.
+///
+/// THE BOUND IS THE COMMIT COUNT, NOT THE WALL CLOCK (2026-12-15). It used to be `elapsed < 10s`, and
+/// that assertion failed the gate while a sibling project was compiling beside this one: the loop
+/// takes ~1.5 s on an idle disk and >10 s under that load. A bound that moves with the machine's load
+/// measures the machine, not the code — and it fails exactly as a real regression would, so the two are
+/// indistinguishable. The commits are counted instead: before Phase 3 this number was **100** (one per
+/// store); batching makes it one per 500 ms window, so `< 100` separates the two on any machine.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_store_100_items_fast() {
     let _serial = SERIAL.lock().await;
@@ -84,13 +88,21 @@ async fn test_store_100_items_fast() {
             .unwrap_or_else(|e| panic!("store_insight({i}) failed: {e}"));
     }
     let elapsed = start.elapsed();
+    let during = memory.fulltext_commit_count();
 
     assert!(
-        elapsed < Duration::from_secs(10),
-        "storing 100 items took {elapsed:?} (>= 10s) — regression in per-item \
-         fulltext commit speed detected (baseline: ~23s for per-document commit, \
-         so 10s still catches regressions while tolerating parallel-suite fsync \
-         contention from sibling test binaries)"
+        during < 100,
+        "storing 100 items made {during} fulltext commits before any flush — that is \
+         one commit per document (batched commits instead: ~elapsed/500 ms, so a handful). \
+         The loop took {elapsed:?}."
+    );
+
+    memory.flush().await.expect("flush");
+    let after = memory.fulltext_commit_count();
+    assert!(
+        after - during <= 2,
+        "one explicit flush made {} fulltext commits after 100 stores (expected exactly 1)",
+        after - during
     );
 }
 
@@ -137,6 +149,7 @@ async fn test_commit_batching() {
     let _serial = SERIAL.lock().await;
     let (memory, _dir) = make_memory("commit-batching").await;
 
+    let loop_start = Instant::now();
     for i in 0..100 {
         memory
             .store_insight(
@@ -148,17 +161,26 @@ async fn test_commit_batching() {
             .unwrap_or_else(|e| panic!("store_insight({i}) failed: {e}"));
     }
     memory.flush().await.expect("flush");
+    let loop_elapsed = loop_start.elapsed();
 
-    // Bound arithmetic: every store is one durable redb fsync (~10 ms on
-    // this machine), so the 100-store loop takes ~1.2-1.8 s — more than
-    // one 500 ms commit window. Worst case while the loop stays under the
-    // 2 s bound enforced by `test_store_100_items_fast`: three timer-window
-    // commits (0.5 s / 1.0 s / 1.5 s) plus the explicit flush = 4. Compare
-    // with exactly 100 (one per document) before Phase 3.
+    // THE BOUND IS DERIVED FROM THE BATCHING DESIGN, NOT FROM ONE MACHINE'S SPEED (2026-12-15).
+    // It used to be the literal `<= 4`, from "100 stores take 1.2-1.8 s, so three 500 ms windows plus the flush".
+    // That arithmetic is a property of the DISK, not of the code: measured in an `--all-features` gate run the
+    // same loop took longer, the timer fired five times, the count was 5, and the check failed — while the
+    // batching it exists to protect was working perfectly (5 commits for 100 documents, not 100).
+    // So: commits may be one per elapsed 500 ms window, plus the explicit flush, plus one in flight — AND, on
+    // any machine and any load, strictly fewer than one per document (the regression this catches: 100).
     let commits = memory.fulltext_commit_count();
+    let windows = (loop_elapsed.as_millis() / 500) as usize + 1;
+    let allowed = windows + 2;
     assert!(
-        commits <= 4,
-        "expected <= 4 fulltext commits for 100 stores + flush (batched); got {commits}"
+        commits <= allowed,
+        "expected at most {allowed} fulltext commits ({windows} 500 ms windows in {loop_elapsed:?} + flush + 1 \
+         in flight) for 100 stores; got {commits}"
+    );
+    assert!(
+        commits < 100,
+        "one fulltext commit per document is the pre-Phase-3 behaviour; got {commits} for 100 stores"
     );
 
     // Sanity: after the flush everything is searchable.
@@ -168,7 +190,10 @@ async fn test_commit_batching() {
         .expect("retrieve_semantic");
     assert!(
         !results.is_empty(),
-        "post-flush search returned nothing for a populated index"
+        "post-flush search returned nothing for a populated index \
+         (fulltext commits={commits}, elapsed since the loop began={loop_elapsed:?}). \
+         Both lanes empty is the shape of a read landing in a rebuild/swap window, not of a \
+         missing document — diagnose before relaxing this."
     );
 }
 

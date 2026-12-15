@@ -381,6 +381,11 @@ pub struct GraphLaneInput {
     /// input error, not a fail-open empty lane.
     #[serde(default)]
     pub hops: Option<u8>,
+    /// spec-27: also match relations by their own text and surface the items
+    /// they cite (default
+    /// `agent_memory_core::graph_retrieval::DEFAULT_RELATION_TARGETS`).
+    #[serde(default)]
+    pub relations: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -833,9 +838,13 @@ impl AgentMemoryTools {
     /// Input: `query` (required), `k` (default 5), optional `exclude_keys`
     /// (comma-separated) so a caller can pass the keys it already has and receive
     /// only the graph's *incremental* items, and optional `hops` (spec-26;
-    /// default `agent_memory_core::graph_retrieval::DEFAULT_HOPS`).
+    /// default `agent_memory_core::graph_retrieval::DEFAULT_HOPS`) and optional
+    /// `relations` (spec-27; default
+    /// `agent_memory_core::graph_retrieval::DEFAULT_RELATION_TARGETS`).
     /// Output: `{ "lane": "ok|empty", "items": [ { ..item, matched_entities,
-    /// entity_count, hop, seed_count, path } ], "stats": { .. } }`.
+    /// entity_count, hop, seed_count, path, via_relations, relation_count } ],
+    /// "relations": [ { source, target, description, matched_terms,
+    /// evidence_items } ], "stats": { .. } }`.
     ///
     /// Fail-open, like the rest of the graph surface: an unavailable graph returns
     /// an empty lane, never an error — a sparse graph must not break a session.
@@ -850,7 +859,9 @@ impl AgentMemoryTools {
                            keyword lookup. Returns items the plain search may miss; pass exclude_keys \
                            with keys you already have to get only the incremental ones. \
                            `hops` (1-3) controls traversal depth beyond the directly matched entities; \
-                           hops > 1 is opt-in and unmeasured-by-default."
+                           hops > 1 is opt-in and unmeasured-by-default. \
+                           `relations` (bool) also matches relations by their own text and \
+                           returns the items they were extracted from."
     )]
     pub async fn graph_lane(
         &self,
@@ -888,6 +899,9 @@ impl AgentMemoryTools {
         }
         let lane = agent_memory_core::graph_retrieval::LaneConfig {
             hops,
+            relation_targets: input
+                .relations
+                .unwrap_or(agent_memory_core::graph_retrieval::DEFAULT_RELATION_TARGETS),
             ..agent_memory_core::graph_retrieval::LaneConfig::default()
         };
         match self
@@ -918,13 +932,36 @@ impl AgentMemoryTools {
                             obj.insert("hop".into(), serde_json::json!(h.hop));
                             obj.insert("seed_count".into(), serde_json::json!(h.seed_count));
                             obj.insert("path".into(), serde_json::json!(h.path));
+                            obj.insert("via_relations".into(), serde_json::json!(h.via_relations));
+                            obj.insert(
+                                "relation_count".into(),
+                                serde_json::json!(h.relation_count),
+                            );
                         }
                         v
                     })
                     .collect();
+                let relations: Vec<serde_json::Value> = outcome
+                    .relations
+                    .iter()
+                    .map(|m| {
+                        serde_json::json!({
+                            "source": m.source,
+                            "target": m.target,
+                            "description": m.description,
+                            "matched_terms": m.matched_terms,
+                            "evidence_items": m.evidence_items.len(),
+                        })
+                    })
+                    .collect();
                 let lane_label = if items.is_empty() { "empty" } else { "ok" };
-                serde_json::json!({ "lane": lane_label, "items": items, "stats": outcome.stats })
-                    .to_string()
+                serde_json::json!({
+                    "lane": lane_label,
+                    "items": items,
+                    "relations": relations,
+                    "stats": outcome.stats,
+                })
+                .to_string()
             }
             Err(e) => {
                 // Fail-open by design: an unavailable/sparse graph yields an empty

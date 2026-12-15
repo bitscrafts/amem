@@ -59,6 +59,11 @@ async fn main() -> anyhow::Result<()> {
                 let code = agent_memory_server::entity_graph_cli::run(action);
                 std::process::exit(code);
             }
+            #[cfg(feature = "entity-graph")]
+            agent_memory_server::config::Command::Graph { action } => {
+                let code = agent_memory_server::graph_cli::run(action);
+                std::process::exit(code);
+            }
             agent_memory_server::config::Command::Metrics {
                 report,
                 append,
@@ -143,8 +148,29 @@ async fn main() -> anyhow::Result<()> {
 
     // Coerce AgentMemory to Arc<dyn MemoryService> at the construction boundary —
     // every downstream module (routes, handlers) only sees the trait object.
-    let memory: Arc<dyn agent_memory_core::MemoryService> =
-        Arc::new(construct_memory(&data_dir, &config).await?);
+    //
+    // Startup phases are logged, and timed, because the expensive part happens here: `construct_memory`
+    // rebuilds the semantic index from every persisted vector before the listener exists (measured
+    // 2026-12-13: over ten minutes on a 1.6 GB store, with no line in the journal — a legitimate cost that
+    // looked exactly like a hung process). A boot that says what it is doing is the difference between
+    // "starting" and "dead".
+    let boot = std::time::Instant::now();
+    tracing::info!(data_dir = %data_dir.display(), "startup: constructing memory — the index rebuild moves to the background (spec-29 R1.1)");
+    let (memory_concrete, pending_index) = construct_memory_deferred(&data_dir, &config).await?;
+    tracing::info!(
+        elapsed_s = boot.elapsed().as_secs(),
+        pending_vectors = pending_index.len(),
+        "startup: memory constructed (index phase: {})",
+        memory_concrete.index_phase().as_str()
+    );
+    // Two handles on one object: the trait object the routes use, and the concrete one the background task needs to
+    // call `rebuild_index` (which is deliberately not part of `MemoryService` — a route has no business rebuilding).
+    let memory_owner = Arc::new(memory_concrete);
+    let memory: Arc<dyn agent_memory_core::MemoryService> = memory_owner.clone();
+    tracing::info!(
+        elapsed_s = boot.elapsed().as_secs(),
+        "startup: memory constructed"
+    );
 
     // R13d: the identity this service announces is DERIVED from the live
     // store — the open `redb` handle's own resolved directory and its live
@@ -162,42 +188,58 @@ async fn main() -> anyhow::Result<()> {
     let addr = format!("{}:{}", config.bind_addr, config.bind_port);
     logging::log_identity(&addr, &store_stats);
 
+    tracing::info!(
+        elapsed_s = boot.elapsed().as_secs(),
+        "startup: binding the listener"
+    );
     let listener = tokio::net::TcpListener::bind(&addr).await?;
+    tracing::info!(
+        elapsed_s = boot.elapsed().as_secs(),
+        "startup: listening — the service can be probed from here on (index phase: {})",
+        memory_owner.index_phase().as_str()
+    );
+
+    // The rebuild runs HERE: after the listener exists, so `/health` answers and BM25 serves while it builds. If it
+    // fails, the service stays up in `building` and says so — a failed index is a degraded service, not a dead one.
+    if !pending_index.is_empty() {
+        let owner = memory_owner.clone();
+        tokio::spawn(async move {
+            tracing::info!(
+                vectors = pending_index.len(),
+                "startup: index rebuild started in the background"
+            );
+            if let Err(error) = owner.rebuild_index(pending_index).await {
+                tracing::error!(error = %error, "startup: index rebuild FAILED — the service stays up, serving BM25 only; /v1/health reports vector_index.phase=building");
+            }
+        });
+    }
+
     axum::serve(listener, router).await?;
 
     Ok(())
 }
 
-/// Construct the [`agent_memory_core::AgentMemory`] this server wraps,
-/// from `config`.
-///
-/// Sketch (see the `TODO(deps)` note in `Cargo.toml`): build an
-/// `agent_memory_core::MemoryConfig { data_dir: config.data_dir.clone(),
-/// ..Default::default() }`, a `Box<dyn agent_memory_core::embedder::Embedder>`
-/// (production: `FastEmbedEmbedder::new(..)`, which requires enabling the
-/// `fastembed-onnx` feature on this crate's `agent-memory-core` dependency
-/// — currently not enabled; `MockEmbedder` is an acceptable interim
-/// stand-in for local/dev use), then
-/// `agent_memory_core::AgentMemory::new(memory_config, embedder).await?`.
-async fn construct_memory(
+/// Build the `AgentMemory` WITHOUT its semantic index rebuild, which the caller runs after the listener is bound
+/// (spec-29 R1.1). The returned `PendingIndexRebuild` carries the vectors, and the write journal was opened
+/// before they were read, so a write landing while the service starts cannot be lost by the later swap.
+async fn construct_memory_deferred(
     data_dir: &std::path::Path,
     config: &ServerConfig,
-) -> anyhow::Result<agent_memory_core::AgentMemory> {
+) -> anyhow::Result<(
+    agent_memory_core::AgentMemory,
+    agent_memory_core::PendingIndexRebuild,
+)> {
     let memory_config = agent_memory_core::MemoryConfig {
         data_dir: data_dir.to_path_buf(),
-        // spec-05: forwarded from the CLI/env so the graph can be switched off
-        // without a code change (its only reader is unrouted, so off is free).
         concept_graph_enabled: config.concept_graph_enabled,
         ..Default::default()
     };
-    // Load AllMiniLML6V2 (384-dim) via fastembed-onnx.  try_new is a blocking
-    // call (ONNX session init + model download on first run) so we bridge it
-    // via block_in_place.
     let embedder: Box<dyn agent_memory_core::embedder::Embedder> =
         tokio::task::block_in_place(|| {
             agent_memory_core::embedder::FastEmbedEmbedder::default_model()
                 .map(|e| Box::new(e) as Box<dyn agent_memory_core::embedder::Embedder>)
         })?;
-    let memory = agent_memory_core::AgentMemory::new(memory_config, embedder).await?;
-    Ok(memory)
+    let (memory, pending) =
+        agent_memory_core::AgentMemory::new_deferring_rebuild(memory_config, embedder).await?;
+    Ok((memory, pending))
 }

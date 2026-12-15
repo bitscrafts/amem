@@ -49,6 +49,7 @@
 //!   entity_grade <data_dir> <questions.jsonl> [n] [--dry]
 //!   entity_grade <data_dir> <questions.jsonl> [n] --dump-inputs <out.jsonl>
 //!   entity_grade <data_dir> <questions.jsonl> [n] --ingest-scores <scores.jsonl>
+//!   entity_grade <data_dir> <queries.jsonl> 0 --relation-share <out.tsv>
 //!
 //! `--dry` does everything except call the judges: it reports the question set,
 //! the retrieval hit rate on gold, and the context sizes, so the harness can be
@@ -77,7 +78,8 @@ use agent_memory_core::fulltext::FulltextIndex;
 use agent_memory_core::grade_gate::{self, RetrievalContext, ScoreLine};
 use agent_memory_core::graph_lane::load_corpus;
 use agent_memory_core::graph_retrieval::{
-    GraphLaneRetrieved, LaneConfig, LaneStats, rank_retrieved,
+    DEFAULT_HOPS, GraphLaneRetrieved, LaneConfig, LaneStats, MatchedRelation, RelationMatchStats,
+    match_relations, rank_retrieved,
 };
 use agent_memory_core::llm::{LlmApi, LlmConfig, OllamaClient};
 use agent_memory_core::store::RedbStore;
@@ -94,11 +96,14 @@ const K_LANE: usize = 4;
 /// `entity_reader::context_for_query` rendering (unchanged, byte-identical
 /// output); `LaneHops(n)` builds `graph_material` from
 /// `graph_retrieval::graph_lane_items_with(hops = n)` via
-/// `grade_gate::build_lane_material`.
+/// `grade_gate::build_lane_material`. spec-27: `LaneRel` is the lane at
+/// `DEFAULT_HOPS` with `relation_targets = true`, rendered by
+/// `grade_gate::build_relation_lane_material`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GraphArm {
     Reader,
     LaneHops(u8),
+    LaneRel,
 }
 
 impl GraphArm {
@@ -108,6 +113,7 @@ impl GraphArm {
             "lane-h1" => Some(GraphArm::LaneHops(1)),
             "lane-h2" => Some(GraphArm::LaneHops(2)),
             "lane-h3" => Some(GraphArm::LaneHops(3)),
+            "lane-rel" => Some(GraphArm::LaneRel),
             _ => None,
         }
     }
@@ -119,6 +125,7 @@ impl GraphArm {
             GraphArm::LaneHops(2) => "lane-h2",
             GraphArm::LaneHops(3) => "lane-h3",
             GraphArm::LaneHops(_) => unreachable!("LaneConfig::hops is always 1..=3"),
+            GraphArm::LaneRel => "lane-rel",
         }
     }
 }
@@ -137,6 +144,14 @@ struct LaneDumpStats {
     hub_items_skipped: Vec<usize>,
     candidates_capped: Vec<usize>,
     latency_ms: Vec<f64>,
+    /// spec-27: matched relations rendered into the material (`lane-rel`).
+    relations_in_material: Vec<usize>,
+    relation_terms: Vec<usize>,
+    relation_common_terms_ignored: Vec<usize>,
+    relation_relations_matched: Vec<usize>,
+    relation_relations_capped: Vec<usize>,
+    relation_zero_evidence_skipped: Vec<usize>,
+    relation_no_live_evidence: Vec<usize>,
 }
 
 fn mean(xs: &[usize]) -> f64 {
@@ -172,6 +187,7 @@ fn p95(xs: &[f64]) -> f64 {
 /// here).
 fn build_lane_graph_material(
     hops: u8,
+    relation_targets: bool,
     question: &str,
     base_material: &str,
     ctx: &RetrievalContext,
@@ -179,11 +195,12 @@ fn build_lane_graph_material(
 ) -> String {
     let lane = LaneConfig {
         hops,
+        relation_targets,
         ..LaneConfig::default()
     };
     let t0 = Instant::now();
-    let (candidates, stats): (_, LaneStats) =
-        agent_memory_core::graph_retrieval::graph_lane_items_with(
+    let (candidates, stats, matched): (_, LaneStats, Vec<MatchedRelation>) =
+        agent_memory_core::graph_retrieval::graph_lane_run(
             question,
             ctx.entities,
             ctx.relations,
@@ -203,15 +220,36 @@ fn build_lane_graph_material(
                 hop: c.hop,
                 seed_count: c.seed_count,
                 path: c.path,
+                via_relations: c.via_relations,
+                relation_count: c.relation_count,
             });
         }
     }
     let ranked = rank_retrieved(retrieved);
 
+    // The same live-evidence rule `AgentMemory::graph_lane_retrieve_with`
+    // applies: a matched relation none of whose items resolves is dropped
+    // and counted, never shown.
+    let mut rstats: RelationMatchStats = stats.relations.clone();
+    let mut live: Vec<MatchedRelation> = Vec::with_capacity(matched.len());
+    for m in matched {
+        if m.evidence_items
+            .iter()
+            .any(|k| ctx.items_by_key.contains_key(k))
+        {
+            live.push(m);
+        } else {
+            rstats.no_live_evidence += 1;
+        }
+    }
+
     let hits = ctx.index.search(question, ctx.top_k).unwrap_or_default();
     let base_keys: HashSet<String> = hits.into_iter().map(|(k, _)| k).collect();
-    let graph_material =
-        grade_gate::build_lane_material(base_material, &base_keys, &ranked, K_LANE);
+    let graph_material = if relation_targets {
+        grade_gate::build_relation_lane_material(base_material, &base_keys, &ranked, &live, K_LANE)
+    } else {
+        grade_gate::build_lane_material(base_material, &base_keys, &ranked, K_LANE)
+    };
 
     stats_out.graph_chars.push(graph_material.chars().count());
     stats_out.candidates_total.push(stats.candidates_total);
@@ -221,6 +259,25 @@ fn build_lane_graph_material(
     stats_out.hub_items_skipped.push(stats.hub_items_skipped);
     stats_out.candidates_capped.push(stats.candidates_capped);
     stats_out.latency_ms.push(elapsed_ms);
+    stats_out
+        .relations_in_material
+        .push(live.len().min(grade_gate::MAX_RELATION_LINES));
+    stats_out.relation_terms.push(rstats.terms);
+    stats_out
+        .relation_common_terms_ignored
+        .push(rstats.common_terms_ignored);
+    stats_out
+        .relation_relations_matched
+        .push(rstats.relations_matched);
+    stats_out
+        .relation_relations_capped
+        .push(rstats.relations_capped);
+    stats_out
+        .relation_zero_evidence_skipped
+        .push(rstats.zero_evidence_skipped);
+    stats_out
+        .relation_no_live_evidence
+        .push(rstats.no_live_evidence);
 
     graph_material
 }
@@ -277,10 +334,19 @@ fn main() {
         .unwrap_or_else(|| "reader".to_string());
     let graph_arm = GraphArm::parse(&graph_arm_raw).unwrap_or_else(|| {
         eprintln!(
-            "FATAL: unknown --graph-arm {graph_arm_raw:?}; expected reader|lane-h1|lane-h2|lane-h3"
+            "FATAL: unknown --graph-arm {graph_arm_raw:?}; expected reader|lane-h1|lane-h2|lane-h3|lane-rel"
         );
         std::process::exit(2);
     });
+    // spec-27 R8: `--relation-share <out.tsv>` -- a no-LLM, no-corpus mode.
+    // `qfile` holds `{"question", "group"}` lines, not graded questions.
+    if let Some(out_path) = args
+        .iter()
+        .position(|a| a == "--relation-share")
+        .and_then(|i| args.get(i + 1))
+    {
+        std::process::exit(run_relation_share(&dir, &qfile, out_path));
+    }
     let top_k: usize = 5;
 
     println!("=============== GRADED-ANSWER EVAL (G5) ===============");
@@ -736,9 +802,15 @@ fn run_dump_inputs(
     for (i, q) in questions.iter().take(n).enumerate() {
         if let Some(mut m) = grade_gate::build_question_materials(i, &q.question, &q.gold_key, ctx)
         {
-            if let GraphArm::LaneHops(hops) = graph_arm {
+            let lane_arm = match graph_arm {
+                GraphArm::Reader => None,
+                GraphArm::LaneHops(hops) => Some((hops, false)),
+                GraphArm::LaneRel => Some((DEFAULT_HOPS, true)),
+            };
+            if let Some((hops, relation_targets)) = lane_arm {
                 m.graph_material = build_lane_graph_material(
                     hops,
+                    relation_targets,
                     &q.question,
                     &m.base_material,
                     ctx,
@@ -778,6 +850,102 @@ fn run_dump_inputs(
         println!("lat_ms_mean\t{:.3}", mean_f64(&lane_stats.latency_ms));
         println!("lat_ms_p95\t{:.3}", p95(&lane_stats.latency_ms));
     }
+
+    if graph_arm == GraphArm::LaneRel {
+        // spec-27 R7: the hop count this arm ran at, and what relation
+        // matching did, as key<TAB>value lines for `27r-arm-dump.sh`.
+        println!("hops\t{DEFAULT_HOPS}");
+        println!(
+            "mean_relations_in_material\t{:.2}",
+            mean(&lane_stats.relations_in_material)
+        );
+        println!(
+            "mean_relation_terms\t{:.2}",
+            mean(&lane_stats.relation_terms)
+        );
+        println!(
+            "mean_common_terms_ignored\t{:.2}",
+            mean(&lane_stats.relation_common_terms_ignored)
+        );
+        println!(
+            "mean_relations_matched\t{:.2}",
+            mean(&lane_stats.relation_relations_matched)
+        );
+        println!(
+            "mean_relations_capped\t{:.2}",
+            mean(&lane_stats.relation_relations_capped)
+        );
+        println!(
+            "mean_zero_evidence_skipped\t{:.2}",
+            mean(&lane_stats.relation_zero_evidence_skipped)
+        );
+        println!(
+            "mean_no_live_evidence\t{:.2}",
+            mean(&lane_stats.relation_no_live_evidence)
+        );
+    }
+}
+
+/// spec-27 R8: for each query, how many relations the OLD method surfaced
+/// (`context_for_query`, `max_entities = 6` -- the call the hook made before
+/// the lane) against how many `match_relations` matches with `LaneConfig`
+/// defaults and `relation_targets = true` (zero-evidence already excluded).
+/// Writes `idx<TAB>group<TAB>baseline_rels<TAB>new_rels<TAB>query` rows and
+/// returns the process exit code. No judge call, no corpus load.
+fn run_relation_share(dir: &str, queries_path: &str, out_path: &str) -> i32 {
+    let text = match std::fs::read_to_string(queries_path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("FATAL: cannot read queries {queries_path:?}: {e}");
+            return 2;
+        }
+    };
+    let rows: Vec<serde_json::Value> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    if rows.is_empty() {
+        eprintln!("FATAL: no queries parsed from {queries_path:?}");
+        return 2;
+    }
+    let store = RedbStore::open(std::path::Path::new(dir)).expect("store");
+    let (entities, relations) = store.dump_entity_graph().expect("graph");
+    println!(
+        "relation_share graph\t{} entities, {} relations",
+        entities.len(),
+        relations.len()
+    );
+
+    let baseline_cfg = ReaderConfig {
+        max_entities: 6,
+        ..ReaderConfig::default()
+    };
+    let lane = LaneConfig {
+        relation_targets: true,
+        ..LaneConfig::default()
+    };
+    let mut out = String::new();
+    for (i, row) in rows.iter().enumerate() {
+        let query = row["question"].as_str().unwrap_or("");
+        let group = row["group"].as_str().unwrap_or("log");
+        let baseline_rels = context_for_query(query, &entities, &relations, baseline_cfg)
+            .relations
+            .len();
+        let (matched, _) = match_relations(query, &relations, &lane);
+        out.push_str(&format!(
+            "{i}\t{group}\t{baseline_rels}\t{}\t{}\n",
+            matched.len(),
+            query.replace(['\t', '\n'], " ")
+        ));
+    }
+    if let Err(e) = std::fs::write(out_path, out) {
+        eprintln!("FATAL: cannot write {out_path:?}: {e}");
+        return 2;
+    }
+    println!("relation_share_rows\t{}", rows.len());
+    println!("relation_share_out\t{out_path}");
+    0
 }
 
 /// R4: `--ingest-scores <scores.jsonl>` -- reads back the judged scores,

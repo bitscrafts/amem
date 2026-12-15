@@ -23,6 +23,12 @@ pub enum ApiError {
     #[error("bad request: {0}")]
     BadRequest(String),
 
+    /// spec-31: an addressed thing does not exist — a named entity absent from the graph. Distinct from
+    /// `BadRequest` (the request was well formed) and from a route being disabled: the caller asked a fair question
+    /// and the answer is "not here", with the remedy in the message.
+    #[error("not found: {0}")]
+    NotFound(String),
+
     /// spec-12 R3: `GET /v1/memory/:topic/graph-context` refuses when
     /// `AGENT_MEMORY_ENTITY_GRAPH` is off. `404`, not `200` with an empty
     /// body — the two must be distinguishable (the route existing but
@@ -52,6 +58,7 @@ impl IntoResponse for ApiError {
             ApiError::Core(agent_memory_core::Error::NotFound(_)) => StatusCode::NOT_FOUND,
             ApiError::Core(agent_memory_core::Error::InvalidConfig(_)) => StatusCode::BAD_REQUEST,
             ApiError::BadRequest(_) => StatusCode::BAD_REQUEST,
+            ApiError::NotFound(_) => StatusCode::NOT_FOUND,
             #[cfg(feature = "entity-graph")]
             ApiError::EntityGraphDisabled => StatusCode::NOT_FOUND,
             _ => StatusCode::INTERNAL_SERVER_ERROR,

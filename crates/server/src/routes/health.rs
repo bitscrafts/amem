@@ -39,6 +39,17 @@ pub async fn health(State(state): State<AppState>) -> Json<Value> {
                 "live_items": stats.live_items,
                 "empty": empty,
             });
+            // Register A25: a healed store (handle re-opened mid-process after
+            // a storage error) is surfaced here so the degradation never
+            // passes unnoticed — including when the heal silently succeeded.
+            if stats.was_healed {
+                store["was_healed"] = json!(true);
+                store["heal_note"] = json!(
+                    "the redb handle was re-opened after a storage I/O error; \
+                     writes recovered. check disk space (df -h) and the amem journal \
+                     for the original error."
+                );
+            }
             // Pointed note (same contract as `build.hint`): name the field to
             // check and the action, so a model reading this does not have to
             // infer what "0 items" implies.
@@ -78,15 +89,38 @@ pub async fn health(State(state): State<AppState>) -> Json<Value> {
     // stores that both reported healthy (R13). Values are embedded at compile
     // time by `build.rs`, and `identity` is the same single string
     // `amem --version` prints, so a script can compare one field.
+    // CAPABILITY vs CONFIGURATION (2026-12-13). This endpoint used to report `entity_graph_enabled` — the value of
+    // `AGENT_MEMORY_ENTITY_GRAPH` — with a comment that a "config flag with no effect is still worth showing". It is
+    // not: for 40 days the unit asked for the graph, this endpoint echoed `true`, and the binary had been built without
+    // the `entity-graph` feature, so `/v1/memory/:topic/graph-context` answered 404 and 4 667 hook firings carried
+    // `graph_chars=0`. The value was an echo of an intention, not a measurement of a capability. Now the build reports
+    // what the binary *has*, and a request it cannot honour is stated as a mismatch with the remedy.
+    let graph_available = cfg!(feature = "entity-graph");
+    let graph_enabled = state.entity_graph_enabled;
+    let mut flags = json!({
+        "entity_graph_enabled": graph_enabled,
+        "entity_graph_available": graph_available,
+        "entity_graph_serving": graph_enabled && graph_available,
+    });
+    if graph_enabled && !graph_available {
+        flags["entity_graph_mismatch"] = json!(
+            "AGENT_MEMORY_ENTITY_GRAPH is true but this binary was built WITHOUT the `entity-graph` feature, so \
+             /v1/memory/:topic/graph-context returns 404 and the graph lane contributes nothing. action: rebuild with \
+             `cargo build -p agent-memory-server --features entity-graph` (and make it a default feature so no build \
+             can drop it again), then restart the service."
+        );
+    }
+
     Json(json!({
         "status": "ok",
         "service": "amem",
         "mounts": { "rest": "/v1/*", "mcp": "/mcp" },
         "build": crate::identity::identity_json(),
         "store": store,
-        // spec-12: always reported, even in a build compiled without the
-        // `entity-graph` feature (where the flag has no route to gate) — a
-        // config flag with no effect is still worth showing.
-        "flags": { "entity_graph_enabled": state.entity_graph_enabled },
+        // spec-29 R1.2: "up" and "useful" are different questions. `building` means BM25 is answering and semantic
+        // search is not ready yet — a caller that cannot tell the two apart will read a correct-but-degraded answer as
+        // a complete one.
+        "vector_index": { "phase": state.memory.index_phase().as_str() },
+        "flags": flags,
     }))
 }

@@ -155,3 +155,60 @@ required-features = ["entity-graph", "llm"]
 name = "integration_entity_graph_status"
 path = "tests/integration_entity_graph_status.rs"
 required-features = ["entity-graph"]
+
+# ---- feature matrix made explicit (2026-12-14) -------------------------------------------------
+# These targets USE the `llm`-gated fields (`ConsolidateOptions::llm_config`, `::disable_llm`) and the
+# `LlmConfig`/stub-server helpers. Without this declaration they are compiled for every feature set, so
+# `cargo test -p agent-memory-core --features entity-graph` fails with E0560 on a field that exists only
+# under `llm` -- which is how 20 lines of real coverage got deleted instead of the matrix being named.
+# Declared, the target is simply not built when `llm` is off, and the gate (`--all-features`) still runs it.
+
+[[test]]
+name = "integration_consolidate"
+path = "tests/integration_consolidate.rs"
+required-features = ["llm"]
+
+[[test]]
+name = "integration_evict"
+path = "tests/integration_evict.rs"
+required-features = ["llm"]
+
+[[test]]
+name = "integration_infer_types"
+path = "tests/integration_infer_types.rs"
+required-features = ["llm"]
+
+[[test]]
+name = "integration_merge_reindex"
+path = "tests/integration_merge_reindex.rs"
+required-features = ["llm"]
+
+[[test]]
+name = "integration_stale_tag_reindex"
+path = "tests/integration_stale_tag_reindex.rs"
+required-features = ["llm"]
+
+[[test]]
+name = "integration_synthesis_llm"
+path = "tests/integration_synthesis_llm.rs"
+required-features = ["llm"]
+
+[[test]]
+name = "integration_usage"
+path = "tests/integration_usage.rs"
+required-features = ["llm"]
+
+[[test]]
+name = "integration_validation_failure"
+path = "tests/integration_validation_failure.rs"
+required-features = ["llm"]
+
+[[example]]
+name = "precision_viability"
+path = "examples/precision_viability.rs"
+required-features = ["fastembed-onnx"]
+
+[[example]]
+name = "synthesis_probe"
+path = "examples/synthesis_probe.rs"
+required-features = ["fastembed-onnx", "llm"]

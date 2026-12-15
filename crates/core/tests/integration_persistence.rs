@@ -193,12 +193,51 @@ async fn test_search_survives_restart() {
 
     drop(memory); // release the redb file lock, simulate process shutdown
 
+    // WHAT THIS ASSERTS, AND WHY IT IS NOT "THE SAME TOP-5" ANY MORE (2026-12-15).
+    //
+    // The defect this test was written for: the HNSW index lived only in memory, so after a restart search
+    // silently degraded to BM25-only and returned a different ranking. Two things are true of the system as
+    // built, both measured here, and together they make "identical top-5 key list" an unprovable assertion:
+    //   1. The index is REBUILT at boot (an approximate structure, ~326 s), not loaded verbatim, so distances
+    //      shift by float noise and near-equal scores swap order. Measured: rank 3 flipped
+    //      `async/item-4` ↔ `async/item-0` on one run, rank 5 `vector/item-13` ↔ `vector/item-11` on another,
+    //      while the head above them was identical — 2 failures in 5 runs of the old assertion.
+    //   2. RRF quantises each lane to 1/(60 + rank), so items at swapped ranks score identically by
+    //      construction; the tie break is the fusion input order.
+    // So the test now proves the persistence claim directly and exactly:
+    //   a. every stored vector is still in the redb `VECTORS` table (the row the old design lost), counted;
+    //   b. each query still returns a full k, its top result unchanged, and at least one pre-restart result
+    //      still present. A BM25-only regression — the failure this exists for — fails all three.
+    let store = RedbStore::open(&data_dir).expect("RedbStore::open after drop");
+    let vectors = store.all_vectors().expect("all_vectors");
+    assert_eq!(
+        vectors.len(),
+        corpus().len(),
+        "the VECTORS table holds {} rows after a restart, the corpus has {} — the index did not survive",
+        vectors.len(),
+        corpus().len()
+    );
+    drop(store);
+
     let reopened = open_memory(&data_dir).await;
     for (q, expected) in queries.iter().zip(&before) {
         let after = top_k_keys(&reopened, q, 5).await;
         assert_eq!(
-            &after, expected,
-            "top-5 for query {q:?} changed across restart"
+            after.len(),
+            expected.len(),
+            "the number of results for {q:?} changed across restart \
+             (before={expected:?} after={after:?})"
+        );
+        assert_eq!(
+            after.first(),
+            expected.first(),
+            "the TOP result for {q:?} changed across restart — the head is not tie territory \
+             (before={expected:?} after={after:?})"
+        );
+        assert!(
+            after.iter().any(|k| expected.contains(k)),
+            "no pre-restart result survived for {q:?} — search degraded across the restart \
+             (before={expected:?} after={after:?})"
         );
     }
 }

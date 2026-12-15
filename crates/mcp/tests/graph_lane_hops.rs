@@ -124,6 +124,7 @@ async fn multihop_graph_lane_tool_accepts_hops_and_labels_hop() {
         k: Some(10),
         exclude_keys: None,
         hops: Some(2),
+        relations: None,
     };
     let raw = tools
         .graph_lane(Parameters(input), rmcp::model::Extensions::new())
@@ -148,6 +149,7 @@ async fn multihop_graph_lane_tool_accepts_hops_and_labels_hop() {
         k: Some(10),
         exclude_keys: None,
         hops: Some(9),
+        relations: None,
     };
     let bad_raw = tools
         .graph_lane(Parameters(bad_input), rmcp::model::Extensions::new())
@@ -158,5 +160,134 @@ async fn multihop_graph_lane_tool_accepts_hops_and_labels_hop() {
         bad_body,
         serde_json::json!({ "error": "hops must be 1..=3" }),
         "{bad_body}"
+    );
+}
+
+/// X, Y and a relation-only item. Matching drops a term whose document
+/// frequency is above 2% of all relations, so 60 filler relations keep the
+/// default thresholds meaningful on a fixture this small.
+fn seed_relation_graph(dir: &Path) {
+    let store = RedbStore::open(dir).expect("open store to seed graph");
+    let mut b = GraphBuilder::new();
+    b.add_item(
+        "item/x",
+        &[("Xray".into(), "CONCEPT".into(), "x concept".into())],
+        &[],
+    );
+    b.add_item(
+        "item/y",
+        &[("Yankee".into(), "CONCEPT".into(), "y concept".into())],
+        &[],
+    );
+    b.add_item(
+        "item/rel-r",
+        &[],
+        &[(
+            "Xray".into(),
+            "Yankee".into(),
+            "rollback broke the cron schedule".into(),
+            0.8,
+        )],
+    );
+    let fillers: Vec<(String, String, String)> = (0..=60)
+        .map(|i| {
+            (
+                format!("F{i:02}"),
+                "CONCEPT".to_string(),
+                "filler".to_string(),
+            )
+        })
+        .collect();
+    let filler_relations: Vec<(String, String, String, f64)> = (0..60)
+        .map(|i| {
+            (
+                format!("F{i:02}"),
+                format!("F{:02}", i + 1),
+                format!("filler number{i}"),
+                0.5,
+            )
+        })
+        .collect();
+    b.add_item("item/filler", &fillers, &filler_relations);
+    let (entities, relations, _stats) = b.finish();
+    store
+        .replace_entity_graph(&entities, &relations)
+        .expect("seed graph");
+}
+
+/// R5-MCP: `relations` is opt-in. Off (and by default) the `relations` array
+/// is empty and no item is labelled; on, the relation-only item surfaces
+/// with its label and the matched relation is listed without `strength`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn relmatch_graph_lane_tool_relations_opt_in() {
+    let dir = fresh_dir("relations-tool");
+    seed_relation_graph(&dir);
+    let concrete = AgentMemory::new(config_for(dir), Box::new(MockEmbedder::new(8)))
+        .await
+        .expect("AgentMemory::new");
+    for (key, content) in [
+        ("item/x", "xray concept content"),
+        ("item/y", "yankee concept content"),
+        ("item/rel-r", "the rollback broke the cron schedule"),
+    ] {
+        concrete
+            .store_insight(key, content, meta())
+            .await
+            .expect("store item");
+    }
+    concrete.flush().await.expect("flush for visibility");
+    let memory: Arc<dyn MemoryService> = Arc::new(concrete);
+    let tools = AgentMemoryTools::new(memory, None);
+
+    let call = |relations: Option<bool>| {
+        let tools = tools.clone();
+        async move {
+            let raw = tools
+                .graph_lane(
+                    Parameters(GraphLaneInput {
+                        query: "xray rollback cron".to_string(),
+                        k: Some(10),
+                        exclude_keys: None,
+                        hops: None,
+                        relations,
+                    }),
+                    rmcp::model::Extensions::new(),
+                )
+                .await;
+            serde_json::from_str::<serde_json::Value>(&raw).expect("valid JSON")
+        }
+    };
+
+    for off in [Some(false), None] {
+        let body = call(off).await;
+        assert_eq!(body["relations"], serde_json::json!([]), "{body}");
+        let items = body["items"].as_array().expect("items array");
+        assert!(
+            !items.is_empty(),
+            "the entity lane must still answer: {body}"
+        );
+        assert!(!items.iter().any(|i| i["key"] == "item/rel-r"), "{body}");
+        for item in items {
+            assert_eq!(item["relation_count"], 0, "{item}");
+        }
+    }
+
+    let body = call(Some(true)).await;
+    let relations = body["relations"].as_array().expect("relations array");
+    assert_eq!(relations.len(), 1, "{body}");
+    assert!(relations[0].get("strength").is_none(), "{body}");
+    assert_eq!(relations[0]["evidence_items"], 1, "{body}");
+    let r = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["key"] == "item/rel-r")
+        .unwrap_or_else(|| panic!("item/rel-r must surface via its relation: {body}"));
+    assert_eq!(r["relation_count"], 1, "{r}");
+    assert!(r["via_relations"][0].as_str().unwrap().contains("rollback"));
+    assert!(
+        body["stats"]["relations"]
+            .get("relations_matched")
+            .is_some()
     );
 }

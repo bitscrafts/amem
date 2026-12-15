@@ -28,7 +28,11 @@ tracing-subscriber = { workspace = true }
 clap = { workspace = true }
 
 [features]
-default = []
+# 2026-12-13: `entity-graph` is a DEFAULT feature. It was not for 40 days, and a plain `cargo build` therefore
+# compiled the graph out of the deployed binary while the unit set AGENT_MEMORY_ENTITY_GRAPH=true and /health echoed
+# it back: 4 667 hook firings carried graph_chars=0 before anyone noticed. A capability that the product is
+# configured to use must not depend on remembering a flag at build time. `cargo xtask features` guards this line.
+default = ["entity-graph"]
 # spec-12: compiles the `amem entity-graph load|status` subcommand and the
 # `GET /v1/memory/:topic/graph-context` route. Forwards to
 # `agent-memory-core`'s own `entity-graph` feature (off by default there too),
