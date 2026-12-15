@@ -428,9 +428,36 @@ pub fn graph_lane_run(
     if !(1..=3).contains(&lane.hops) {
         return Err(LaneConfigError::HopsOutOfRange);
     }
-
     let ctx = entity_reader::context_for_query(query, entities, relations, reader_cfg);
+    graph_lane_after_ctx(query, ctx, entities, relations, lane)
+}
 
+/// [`graph_lane_run`] over precomputed entity tokens (NEED-011): the seed selection is the same function,
+/// matched against token sets instead of re-normalising every entity per request.
+pub fn graph_lane_run_indexed(
+    query: &str,
+    entities: &[EntityRecord],
+    relations: &[RelationRecord],
+    tokens: &[&entity_reader::EntityTokens],
+    reader_cfg: ReaderConfig,
+    lane: LaneConfig,
+) -> Result<(Vec<GraphLaneItem>, LaneStats, Vec<MatchedRelation>), LaneConfigError> {
+    if !(1..=3).contains(&lane.hops) {
+        return Err(LaneConfigError::HopsOutOfRange);
+    }
+    let ctx =
+        entity_reader::context_for_query_indexed(query, entities, relations, tokens, reader_cfg);
+    graph_lane_after_ctx(query, ctx, entities, relations, lane)
+}
+
+/// The lane body, after the seeds (`ctx`) have been selected.
+fn graph_lane_after_ctx(
+    query: &str,
+    ctx: entity_reader::GraphContext,
+    entities: &[EntityRecord],
+    relations: &[RelationRecord],
+    lane: LaneConfig,
+) -> Result<(Vec<GraphLaneItem>, LaneStats, Vec<MatchedRelation>), LaneConfigError> {
     let by_key: BTreeMap<String, &EntityRecord> =
         entities.iter().map(|e| (normalise(&e.name), e)).collect();
 

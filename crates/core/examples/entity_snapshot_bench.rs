@@ -81,6 +81,77 @@ fn main() {
         "the two paths must return the same rendered context"
     );
 
+    // Where a graph-context request spends its time, per stage, on the same store.
+    let t = Instant::now();
+    let scoped = agent_memory_core::entity_graph_nav::scope_graph(
+        snap.corpus_entities(),
+        snap.corpus_relations(),
+        "workspace",
+        agent_memory_core::entity_graph_nav::ScopeMode::All,
+    );
+    println!(
+        "scope_graph(corpus): {:.1} ms (in_scope={}, total={})",
+        t.elapsed().as_secs_f64() * 1000.0,
+        scoped.in_scope,
+        scoped.total
+    );
+    let lane = agent_memory_core::graph_retrieval::LaneConfig::default();
+    let t = Instant::now();
+    let outcome = agent_memory_core::graph_retrieval::graph_lane_run(
+        "redb single writer",
+        snap.corpus_entities(),
+        snap.corpus_relations(),
+        ReaderConfig::default(),
+        lane,
+    );
+    println!(
+        "graph_lane_run(corpus): {:.1} ms (candidates={})",
+        t.elapsed().as_secs_f64() * 1000.0,
+        outcome.as_ref().map(|o| o.0.len()).unwrap_or(0)
+    );
+
+    // NEED-011: the indexed path the service now uses (precomputed token sets).
+    let toks: Vec<&agent_memory_core::entity_reader::EntityTokens> =
+        snap.corpus_tokens().iter().collect();
+    let mut indexed_ctx = Vec::new();
+    for _ in 0..20 {
+        let t = Instant::now();
+        let ctx = agent_memory_core::entity_reader::context_for_query_indexed(
+            "redb single writer",
+            snap.corpus_entities(),
+            snap.corpus_relations(),
+            &toks,
+            ReaderConfig {
+                max_entities: 6,
+                ..Default::default()
+            },
+        );
+        indexed_ctx.push((t.elapsed().as_secs_f64() * 1000.0, ctx.render().len()));
+    }
+    indexed_ctx.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    println!(
+        "graph-context (indexed tokens):      median {:.1} ms (p50 of 20)",
+        indexed_ctx[10].0
+    );
+    assert_eq!(
+        indexed_ctx[0].1, snap_ctx[0].1,
+        "the indexed path must render the same context as the dump path"
+    );
+    let t = Instant::now();
+    let r = agent_memory_core::graph_retrieval::graph_lane_run_indexed(
+        "redb single writer",
+        snap.corpus_entities(),
+        snap.corpus_relations(),
+        &toks,
+        ReaderConfig::default(),
+        agent_memory_core::graph_retrieval::LaneConfig::default(),
+    );
+    println!(
+        "graph_lane_run_indexed(corpus): {:.1} ms (candidates={})",
+        t.elapsed().as_secs_f64() * 1000.0,
+        r.as_ref().map(|o| o.0.len()).unwrap_or(0)
+    );
+
     // node + path on the snapshot
     let some = snap
         .entities()

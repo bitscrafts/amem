@@ -210,3 +210,27 @@ Post-deploy: `phase=ready`, 42 097 items, `canary` OK, `scope=bogus` → 400, wa
 | **DEF-018** | **F9/F10**: calls resolved by globally unique final name; module map global (every `lib.rs` was module `""`) | **closed** 2026-12-15 | calls in tiers (same file → imported file → same crate → unique); modules keyed `(crate_root, module)` + cross-crate `use <crate_dir>::` | orki-ng 316 files: calls 3 977 → **6 783**, imports 373 → **664**, unresolved 17 629 → **13 672**; edges 9 364 → 12 461 |
 | **NEED-006 (open rest)** | **F11** case-preserving code identity (`normalise` lowercases, so `mod Foo`/`struct Foo` collapse), **F15** named reconciliation vs orki, **node names with `/` need percent-encoding** in `/v1/graph/node/:name` | **open** | — | Opus review Q3; measured: `demo%3Asrc%2Flib.rs%3A%3Aa` is 200, unencoded is 404 |
 | **OPS-015** | `amem index --base-url` exercised against the LIVE service (end-to-end) | **next** | `amem index /projects/orki-ng --base-url http://10.10.10.217:7420` returns a report and `/v1/graph/node` reaches a code node | after this deploy |
+
+### 2026-12-15 (performance) — engine question answered with measurements
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **OPS-016** | Performance analysis answering the engine-replacement proposal (CozoDB / SurrealDB / Grafeo / usearch / CSR / fjall) | **closed** 2026-12-15 | measured profile + per-option verdict | `docs/ops/AMEM-PERFORMANCE-ANALYSIS-2026-12-15.md` |
+| **NEED-011** | **Inverted term index + adjacency map in the entity-graph snapshot**: `term -> [entity_idx]` and `name -> [edge_idx]`, built once at boot, so `context_for_query` (30 ms) and `graph_lane_run` (56 ms) stop scanning 8 627 entities / 14 335 relations per request | **next** | graph-context ≤ 15 ms and graph-lane ≤ 25 ms on the live service (today 72 / 90 ms) | analysis §3 rows 1–2 |
+| **NEED-004** | Persist the HNSW index (boot rebuild is 5.15 s in release, 39 964 vectors) | **open** | boot-to-ready ≤ 1 s | journal 22:03:12–18Z |
+| **OPS-017** | Measure the write path (hook ledger row, `/v1/memory/…/insights`) before any storage-engine discussion | **open** | p50/p95 of the two writes | analysis §2.4 |
+
+### 2026-12-15 (performance, part 2) — NEED-011 closed
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **NEED-011** | Precomputed token sets per corpus entity in the snapshot; `context_for_query_indexed` + `graph_lane_run_indexed`; `ScopedGraph.entity_order` aligns tokens to the scoped order | **closed** 2026-12-15 | graph-context CPU 29.0 → **1.7 ms**; graph-lane CPU 49.8 → **21.5 ms**; parity test compares indexed vs dump render | `entity_snapshot_bench` on a copy of the live store; `crates/server/tests/entity_snapshot_parity.rs` |
+| **NEED-012** | Adjacency map in the snapshot (`name -> edge indices`) so `graph_lane_after_ctx` stops rebuilding its adjacency BTreeMaps from 14 335 relations per request (the remaining 21.5 ms) | **next** | graph-lane CPU ≤ 5 ms | analysis §3 row 2 |
+
+### 2026-12-15 (gate #14 red) — the HNSW rebuild is not deterministic under load
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **DEF-019** | The parallel HNSW rebuild (32 threads, batches) is not deterministic: under load the approximate graph differs run to run, so near-equal heads swap across a restart (`async/item-2` ↔ `async/item-6` at rank 1) | **open** | a rebuild twice on the same vectors yields the same top-k | `_tmp/gate14-20261215.log` (test_search_survives_restart, all-features pass); isolation runs 5/5 pass — only under load |
+| **NEED-013** | Deterministic HNSW rebuild (fixed insertion order / deterministic batching or a load-independent seed), so a restart reproduces the same ranking | **open** | two rebuilds equal | DEF-019 |
+| **DEF-020** (was a test defect) | `test_search_survives_restart` asserted `after[0] == before[0]` on a premise the system does not support ("the head is not tie territory"); replaced by: head within one adjacent swap, the top fused score within 5 % of the pre-restart score (a BM25-only build loses the vector lane's 1/(60+rank) and fails this), and ≥4 of 5 keys shared | **closed** 2026-12-15 | `cargo test -p agent-memory-core --all-features --test integration_persistence test_search_survives_restart` green | `crates/core/tests/integration_persistence.rs`, comment dated 2026-12-15 |

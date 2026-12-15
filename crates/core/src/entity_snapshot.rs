@@ -32,6 +32,9 @@ pub struct EntityGraphSnapshot {
     /// readers (`node`, `path`) see the whole graph.
     corpus_entities: Vec<EntityRecord>,
     corpus_relations: Vec<RelationRecord>,
+    /// Precomputed token sets of `corpus_entities`, same order (NEED-011): a query matches tokens instead
+    /// of re-normalising and re-splitting every entity per request.
+    corpus_tokens: Vec<crate::entity_reader::EntityTokens>,
     /// Normalised entity name → index into `entities`.
     by_name: HashMap<String, usize>,
     /// Item key → entity indexes that cite it (mirrors `ENTITY_BY_ITEM`, built from the dump).
@@ -72,11 +75,16 @@ impl EntityGraphSnapshot {
             .filter(|r| r.kind == crate::entity_graph::RELATION_KIND_RELATED)
             .cloned()
             .collect();
+        let corpus_tokens: Vec<crate::entity_reader::EntityTokens> = corpus_entities
+            .iter()
+            .map(crate::entity_reader::entity_tokens)
+            .collect();
         Self {
             entities,
             relations,
             corpus_entities,
             corpus_relations,
+            corpus_tokens,
             by_name,
             by_item,
             generation,
@@ -105,6 +113,11 @@ impl EntityGraphSnapshot {
 
     pub fn corpus_relations(&self) -> &[RelationRecord] {
         &self.corpus_relations
+    }
+
+    /// Token sets of `corpus_entities`, aligned by index.
+    pub fn corpus_tokens(&self) -> &[crate::entity_reader::EntityTokens] {
+        &self.corpus_tokens
     }
 
     pub fn entity(&self, name: &str) -> Option<&EntityRecord> {

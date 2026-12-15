@@ -1294,10 +1294,18 @@ impl AgentMemory {
                 max_entities: k,
                 ..Default::default()
             };
-            Ok(crate::entity_reader::context_for_query(
+            // NEED-011: match against the snapshot's precomputed token sets, aligned to the scoped order.
+            let all_tokens = snap.corpus_tokens();
+            let toks: Vec<&crate::entity_reader::EntityTokens> = scoped
+                .entity_order
+                .iter()
+                .map(|&i| &all_tokens[i])
+                .collect();
+            Ok(crate::entity_reader::context_for_query_indexed(
                 &query,
                 &scoped.entities,
                 &scoped.relations,
+                &toks,
                 cfg,
             ))
         })
@@ -1467,11 +1475,14 @@ impl AgentMemory {
         let snap = self.entity_snapshot();
         tokio::task::block_in_place(|| {
             let (entities, relations) = (snap.corpus_entities(), snap.corpus_relations());
+            let toks: Vec<&crate::entity_reader::EntityTokens> =
+                snap.corpus_tokens().iter().collect();
             let (candidates, mut stats, matched_relations) =
-                crate::graph_retrieval::graph_lane_run(
+                crate::graph_retrieval::graph_lane_run_indexed(
                     &query,
                     entities,
                     relations,
+                    &toks,
                     crate::entity_reader::ReaderConfig::default(),
                     lane,
                 )

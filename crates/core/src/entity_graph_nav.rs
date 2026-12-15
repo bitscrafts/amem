@@ -287,6 +287,9 @@ pub struct ScopedGraph {
     pub in_scope: usize,
     /// Entities in the graph before scoping — `in_scope`/`total` is the effect of the scope, in numbers.
     pub total: usize,
+    /// Indices into the input `entities` slice, in the order of `entities` above — so a caller that holds a
+    /// per-entity array (the snapshot's token sets, NEED-011) can align it without re-deriving it.
+    pub entity_order: Vec<usize>,
 }
 
 /// Apply `:topic` to the graph. `topic` is matched against the first path segment of each entity's item keys, which is
@@ -307,17 +310,36 @@ pub fn scope_graph(
             // Stable partition: in-topic first, everything else after. Nothing is dropped, so a caller that relied on
             // the old recall still gets the same set — only the order (and therefore which `k` fit) improves.
             let mut ordered: Vec<EntityRecord> = Vec::with_capacity(total);
-            ordered.extend(entities.iter().filter(|e| touches(e)).cloned());
-            ordered.extend(entities.iter().filter(|e| !touches(e)).cloned());
+            let mut order: Vec<usize> = Vec::with_capacity(total);
+            for (i, e) in entities.iter().enumerate() {
+                if touches(e) {
+                    ordered.push(e.clone());
+                    order.push(i);
+                }
+            }
+            for (i, e) in entities.iter().enumerate() {
+                if !touches(e) {
+                    ordered.push(e.clone());
+                    order.push(i);
+                }
+            }
             ScopedGraph {
                 entities: ordered,
                 relations: relations.to_vec(),
                 in_scope,
                 total,
+                entity_order: order,
             }
         }
         ScopeMode::Topic => {
-            let kept: Vec<EntityRecord> = entities.iter().filter(|e| touches(e)).cloned().collect();
+            let mut kept: Vec<EntityRecord> = Vec::new();
+            let mut order: Vec<usize> = Vec::new();
+            for (i, e) in entities.iter().enumerate() {
+                if touches(e) {
+                    kept.push(e.clone());
+                    order.push(i);
+                }
+            }
             let names: std::collections::HashSet<&str> =
                 kept.iter().map(|e| e.name.as_str()).collect();
             let rels: Vec<RelationRecord> = relations
@@ -330,6 +352,7 @@ pub fn scope_graph(
                 relations: rels,
                 in_scope,
                 total,
+                entity_order: order,
             }
         }
     }

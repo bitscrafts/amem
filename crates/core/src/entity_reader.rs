@@ -143,6 +143,127 @@ pub fn query_terms(query: &str, stopwords: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// An entity's text, normalised and split once — so a query does not re-normalise and re-split the whole
+/// corpus on every request (NEED-011: `context_for_query` was measured at 30.3 ms over 8 627 entities).
+#[derive(Debug, Clone, Default)]
+pub struct EntityTokens {
+    pub name: std::collections::HashSet<String>,
+    pub desc: std::collections::HashSet<String>,
+}
+
+/// The token set `token_contains` looks for: the text normalised, split on the same separators
+/// (non-alphanumeric except `-`, `_`, `.`), empty tokens dropped.
+pub fn token_set(text: &str) -> std::collections::HashSet<String> {
+    normalise(text)
+        .split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_' || c == '.'))
+        .filter(|t| !t.is_empty())
+        .map(|t| t.to_string())
+        .collect()
+}
+
+/// Precompute both token sets for one entity.
+pub fn entity_tokens(e: &EntityRecord) -> EntityTokens {
+    EntityTokens {
+        name: token_set(&e.name),
+        desc: token_set(&e.description),
+    }
+}
+
+/// [`context_for_query`], over precomputed token sets (`tokens[i]` belongs to `entities[i]`).
+///
+/// The matching rule is the original `token_contains`: a query term matches when it equals a token of the
+/// name (or the whole name), else a token of the description. Everything after the match (ranking, relation
+/// filter, unmatched terms) is shared with [`context_for_query`] so the two cannot drift — a parity test
+/// compares them on the live store.
+pub fn context_for_query_indexed(
+    query: &str,
+    entities: &[EntityRecord],
+    relations: &[RelationRecord],
+    tokens: &[&EntityTokens],
+    cfg: ReaderConfig,
+) -> GraphContext {
+    let terms = query_terms(query, cfg.stopwords);
+    if terms.is_empty() {
+        return GraphContext::default();
+    }
+    let mut matched: Vec<ContextEntity> = Vec::new();
+    let mut matched_terms: HashSet<String> = HashSet::new();
+    for (i, e) in entities.iter().enumerate() {
+        if !e.is_described() {
+            continue;
+        }
+        let Some(&tk) = tokens.get(i) else {
+            continue;
+        };
+        let mut hits: Vec<String> = Vec::new();
+        let mut name_match = false;
+        for t in &terms {
+            if tk.name.contains(t) {
+                hits.push(t.clone());
+                name_match = true;
+                matched_terms.insert(t.clone());
+            } else if tk.desc.contains(t) {
+                hits.push(t.clone());
+                matched_terms.insert(t.clone());
+            }
+        }
+        if !hits.is_empty() {
+            matched.push(ContextEntity {
+                entity: e.clone(),
+                matched_terms: hits,
+                name_match,
+            });
+        }
+    }
+    finish_context(matched, matched_terms, terms, relations, cfg)
+}
+
+/// The shared tail of both context builders: rank, truncate, keep the relations among the chosen, report the
+/// terms that matched nothing.
+fn finish_context(
+    mut matched: Vec<ContextEntity>,
+    matched_terms: HashSet<String>,
+    terms: Vec<String>,
+    relations: &[RelationRecord],
+    cfg: ReaderConfig,
+) -> GraphContext {
+    matched.sort_by(|a, b| {
+        b.name_match
+            .cmp(&a.name_match)
+            .then_with(|| b.matched_terms.len().cmp(&a.matched_terms.len()))
+            .then_with(|| b.entity.relation_degree.cmp(&a.entity.relation_degree))
+            .then_with(|| a.entity.name.cmp(&b.entity.name))
+    });
+    matched.truncate(cfg.max_entities);
+
+    let chosen_keys: HashSet<String> = matched.iter().map(|c| normalise(&c.entity.name)).collect();
+    let mut rels: Vec<RelationRecord> = relations
+        .iter()
+        .filter(|r| chosen_keys.contains(&r.source) && chosen_keys.contains(&r.target))
+        .cloned()
+        .collect();
+    rels.sort_by(|a, b| {
+        b.strength
+            .partial_cmp(&a.strength)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.source.cmp(&b.source))
+            .then_with(|| a.target.cmp(&b.target))
+    });
+    rels.truncate(cfg.max_relations);
+
+    let unmatched_terms: Vec<String> = terms
+        .iter()
+        .filter(|t| !matched_terms.contains(*t))
+        .cloned()
+        .collect();
+
+    GraphContext {
+        entities: matched,
+        relations: rels,
+        unmatched_terms,
+    }
+}
+
 /// Select graph context for a query, from an in-memory graph.
 ///
 /// Pure function over the records: no store, no I/O, so it is trivially
@@ -195,45 +316,7 @@ pub fn context_for_query(
         }
     }
 
-    // Ranking: a name match beats a description-only match; then more matched
-    // terms; then a better-connected entity; then name for determinism.
-    matched.sort_by(|a, b| {
-        b.name_match
-            .cmp(&a.name_match)
-            .then_with(|| b.matched_terms.len().cmp(&a.matched_terms.len()))
-            .then_with(|| b.entity.relation_degree.cmp(&a.entity.relation_degree))
-            .then_with(|| a.entity.name.cmp(&b.entity.name))
-    });
-    matched.truncate(cfg.max_entities);
-
-    // Relations among the SELECTED entities only: an edge to something the
-    // caller is not being shown is noise.
-    let chosen_keys: HashSet<String> = matched.iter().map(|c| normalise(&c.entity.name)).collect();
-    let mut rels: Vec<RelationRecord> = relations
-        .iter()
-        .filter(|r| chosen_keys.contains(&r.source) && chosen_keys.contains(&r.target))
-        .cloned()
-        .collect();
-    rels.sort_by(|a, b| {
-        b.strength
-            .partial_cmp(&a.strength)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.source.cmp(&b.source))
-            .then_with(|| a.target.cmp(&b.target))
-    });
-    rels.truncate(cfg.max_relations);
-
-    let unmatched_terms: Vec<String> = terms
-        .iter()
-        .filter(|t| !matched_terms.contains(*t))
-        .cloned()
-        .collect();
-
-    GraphContext {
-        entities: matched,
-        relations: rels,
-        unmatched_terms,
-    }
+    finish_context(matched, matched_terms, terms, relations, cfg)
 }
 
 /// True when `hay` contains `needle` as a whole token (separators are the

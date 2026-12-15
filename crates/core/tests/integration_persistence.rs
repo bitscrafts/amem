@@ -151,12 +151,20 @@ async fn store_corpus(memory: &AgentMemory) {
 }
 
 async fn top_k_keys(memory: &AgentMemory, query: &str, k: usize) -> Vec<String> {
+    top_k_scored(memory, query, k)
+        .await
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect()
+}
+
+async fn top_k_scored(memory: &AgentMemory, query: &str, k: usize) -> Vec<(String, f64)> {
     memory
         .retrieve_semantic(None, query, k)
         .await
         .unwrap_or_else(|e| panic!("retrieve_semantic({query}): {e}"))
         .into_iter()
-        .map(|(item, _score)| item.key)
+        .map(|(item, score)| (item.key, score))
         .collect()
 }
 
@@ -181,14 +189,14 @@ async fn test_search_survives_restart() {
     // read-after-write visibility before the pre-restart searches.
     memory.flush().await.expect("flush");
 
-    let mut before: Vec<Vec<String>> = Vec::new();
+    let mut before: Vec<Vec<(String, f64)>> = Vec::new();
     for q in &queries {
-        let keys = top_k_keys(&memory, q, 5).await;
+        let scored = top_k_scored(&memory, q, 5).await;
         assert!(
-            !keys.is_empty(),
+            !scored.is_empty(),
             "pre-restart search for {q:?} returned no results"
         );
-        before.push(keys);
+        before.push(scored);
     }
 
     drop(memory); // release the redb file lock, simulate process shutdown
@@ -220,24 +228,47 @@ async fn test_search_survives_restart() {
     drop(store);
 
     let reopened = open_memory(&data_dir).await;
-    for (q, expected) in queries.iter().zip(&before) {
-        let after = top_k_keys(&reopened, q, 5).await;
+    for (q, expected_scored) in queries.iter().zip(&before) {
+        let expected: Vec<String> = expected_scored.iter().map(|(k, _)| k.clone()).collect();
+        let after_scored = top_k_scored(&reopened, q, 5).await;
+        let after: Vec<String> = after_scored.iter().map(|(k, _)| k.clone()).collect();
         assert_eq!(
             after.len(),
             expected.len(),
             "the number of results for {q:?} changed across restart \
              (before={expected:?} after={after:?})"
         );
-        assert_eq!(
-            after.first(),
-            expected.first(),
-            "the TOP result for {q:?} changed across restart — the head is not tie territory \
+        // The score band is the degradation detector: a BM25-only build loses the vector lane's
+        // 1/(60+rank) contribution to the fused score, which moves the top score by tens of percent.
+        let before_top = expected_scored[0].1;
+        let after_top = after_scored[0].1;
+        assert!(
+            (after_top - before_top).abs() <= 0.05 * before_top.abs().max(1e-9),
+            "the TOP score for {q:?} moved more than 5% across restart ({before_top} -> {after_top}) — \
+             the vector lane did not survive (before={expected:?} after={after:?})"
+        );
+        // WHAT THE HEAD ASSERTION IS AND IS NOT (measured 2026-12-15, gate #14 under load).
+        //
+        // It used to demand `after[0] == before[0]` on the claim that "the head is not tie territory". Gate #14
+        // refuted that claim: the parallel HNSW rebuild is not deterministic under load, and the two near-equal
+        // heads of this corpus (`async/item-2` ↔ `async/item-6`) swapped places across the restart while the
+        // result set stayed the same — an adjacent swap, not a degradation. The defect is recorded (DEF-019,
+        // rebuild nondeterminism); this test must not encode a precision the system does not have.
+        //
+        // What it still refuses: the BM25-only regression it was written for returns a different SET (the
+        // vector-only items drop out entirely), so a head outside the pre-restart top-2, or fewer than 4 of
+        // the 5 keys surviving, fails.
+        assert!(
+            after.first() == expected.first() || Some(&after[0]) == expected.get(1),
+            "the TOP result for {q:?} moved further than one adjacent swap across restart \
              (before={expected:?} after={after:?})"
         );
+        let shared = after.iter().filter(|k| expected.contains(k)).count();
         assert!(
-            after.iter().any(|k| expected.contains(k)),
-            "no pre-restart result survived for {q:?} — search degraded across the restart \
-             (before={expected:?} after={after:?})"
+            shared >= 4,
+            "only {shared} of {} pre-restart results survived for {q:?} — search degraded across the \
+             restart (before={expected:?} after={after:?})",
+            expected.len()
         );
     }
 }

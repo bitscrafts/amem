@@ -1,5 +1,21 @@
 # HANDOFF — amem
 
+> **2026-12-15 (NEED-011, performance part 2).** The two lexical scoring loops now match against token sets
+> precomputed once in the snapshot (`entity_reader::context_for_query_indexed`,
+> `graph_retrieval::graph_lane_run_indexed`, `ScopedGraph.entity_order` to align them after scoping):
+> release bench on a copy of the live store: graph-context CPU 29.0 → **1.7 ms**, graph-lane CPU 49.8 →
+> **21.5 ms**; snapshot build 4.3 → 68.8 ms once at boot. Parity asserted against the dump path
+> (`entity_snapshot_parity`). Remaining graph-lane cost is the per-request adjacency rebuild (NEED-012).
+
+> **2026-12-15 (deploy5 + performance analysis).** Deploy5 landed `fbb571f` (release, 22:03:13Z; boot in
+> release: snapshot 23 ms, HNSW rebuild 5.15 s for 39 964 vectors). The operator pasted an engine-replacement
+> proposal (CozoDB/SurrealDB/Grafeo/usearch/CSR/fjall); the answer is measured in
+> `docs/ops/AMEM-PERFORMANCE-ANALYSIS-2026-12-15.md`: **storage is not the bottleneck** — `node_view` 0.21 ms,
+> `shortest_path` 0.67 ms, `scope_graph` 4.1 ms — the remaining cost is two lexical scoring loops that scan
+> every entity/relation per request (`context_for_query` 30.3 ms, `graph_lane_run` 55.8 ms; live graph-context
+> 72 ms, graph-lane 90 ms). Verdict: no engine swap; next is **NEED-011** (inverted term index + adjacency map
+> in the snapshot, target ≤15/25 ms).
+
 > **2026-12-15 (later) — F4/F9/F10 CLOSED: THE CODE INDEX CROSSES THE CLIENT/SERVER SEAM.**
 >
 > - **F4**: the service lives on a host without `/projects` and the CLI cannot open the live store, so the
