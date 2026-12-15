@@ -1,4 +1,5 @@
 # amem — spec-12: the entity-graph lane's own gate, its judge population, and its opt-in surface
+#: depends=- status=pending block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: the lane the user's original idea produced is implemented and measured, but its

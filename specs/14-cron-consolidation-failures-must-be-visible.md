@@ -1,4 +1,5 @@
 # amem — spec-14: consolidation failures must be visible (log the API error, keep the body)
+#: depends=- status=done block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: the nightly consolidation has returned HTTP 500 on the last two nights (2026-09-26, 2026-09-27) and **the evidence was destroyed both times**, so the cause is still unknown while the store goes unmaintained.

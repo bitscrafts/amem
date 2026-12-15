@@ -1,4 +1,5 @@
 # amem — spec-01: idle-time condensation v1
+#: depends=- status=done block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: memory only ever decays — nothing re-ranks what normal tasks deposit, so task start gets worse over time, not better.

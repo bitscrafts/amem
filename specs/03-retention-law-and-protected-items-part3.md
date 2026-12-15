@@ -1,4 +1,5 @@
 # amem — spec-03: Retention law and protected items (part 3/3)
+#: depends=- status=pending block=-
 
 **Part 3 — stop the hard-delete.** Enables a long archive grace period so nothing
 is destroyed while the retention law beds in. **No Rust change.**

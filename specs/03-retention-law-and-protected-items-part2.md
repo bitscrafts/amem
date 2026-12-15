@@ -1,4 +1,5 @@
 # amem — spec-03: Retention law and protected items (part 2/3)
+#: depends=- status=pending block=-
 
 **Part 2 — the retention law.** Replaces the single global half-life with a
 per-kind ladder, and stops query-time decay from erasing old-but-true memories.

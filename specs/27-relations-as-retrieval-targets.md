@@ -1,4 +1,5 @@
 # amem — spec-27: relations as retrieval targets
+#: depends=- status=running block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: relations are display-only today. 37 of the last 80 pre-2026-09-29 firings carried entities

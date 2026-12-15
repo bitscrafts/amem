@@ -2,6 +2,76 @@
 
 **Intervention CLOSED 2026-09-24.** Status: **PRODUCTION READY** (two recorded non-blockers).
 
+> **2026-12-15 — GATE GREEN, DEPLOYED, AND THE GRAPH CAN BE WALKED.** This picks up the session that died at
+> 21:12:58Z on 2026-12-14 with its binary build killed mid-flight and nothing deployed.
+>
+> **Verified first, by measurement, not by the previous session's report.** DEF-003 was real (9/9 route tests) but
+> not in production; DEF-007 was real (clippy 0) but the tree was ALSO red on `fmt` (8 hunks, 2 files) and on dead
+> code, so the gate still refused; DEF-008 was a **misdiagnosis** — `ConsolidateOptions::disable_llm` is
+> `#[cfg(feature = "llm")]`, so `--features entity-graph` cannot compile any test that sets it, and the earlier
+> "fix" had deleted 20 `disable_llm: true` lines, i.e. deleted the coverage to quieten the compiler. Those lines are
+> restored and the eight `llm`-dependent test targets declare `required-features = ["llm"]`.
+>
+> **Gate, component by component** (`cargo xtask gate`, 09:23Z): usage-check OK · lint OK (findings=0 from JSON) ·
+> fmt OK · features OK · test OK — 49 binaries/512 passed (default) and 51/533 (`--all-features`) · canary OK after
+> the deploy. Five defects were fixed to get there, all recorded in `docs/ops/QUEUE-MASTER.md` (DEF-009 the untagged
+> rustdoc fence that broke a doctest; DEF-010 the deploy script's literal `$HOME` that `scp` cannot expand; DEF-011
+> the shared test directory that made two suites kill each other's tantivy writer; DEF-012 four assertions that
+> measured the machine instead of the code; OPS-010 the gate's refusal that named no failing binary — now it prints
+> each failure block).
+>
+> **Deployed** `scripts/deploy-amem.sh` 09:28Z: `sha256 fa54400747548aad…`, backup `amem.bak-20261215T092835Z`,
+> port answered in 10 s, `health ok, graph serving, topics present`. **Walked on the real store**, recorded in
+> `_tmp/spec31-walk-20261215T093246Z.md`: 170 topics · `node Gate` (7 relations, 3 items) · `path Gate → pidag →
+> 03-multi-project-workspace` (`found:true, hops:2`) · unknown entity → 404 · item text fetched via
+> `/v1/memory/pidag/items/<full key>`.
+>
+> **Closed in this intervention.** The tree certified by `cargo xtask gate` (11:48:41Z, all six components green on
+> 49/512 + 51/533 tests and the live canary) is committed on `experiment/auto-20260804-230002` — the commit history
+> is `git log` from `ecfaeac`, split into the gate itself, the graph work, and the records. The tree is clean after
+> it; `_tmp/autonomy/gate-pass.txt` holds the staged tree hash the pre-commit hook accepted.
+>
+> **Open, in order:** (1) **OPS-011** — `amem graph` cannot open the LIVE store while the service holds the redb
+> write lock (`Database already open`, exit 2); it works on a copy. Fix: read-only open or a `--base-url` mode over
+> the routes. (2) **OPS-012** — `gate` includes `canary`, which probes the DEPLOYED binary, so the gate cannot be
+> green before a deploy; today's order was repo-side green → deploy → canary → gate. (3) NEED-006, NEED-007,
+> NEED-008, NEED-003, NEED-004, DEF-004, DEF-005 remain open as listed in the queue.
+
+> **2026-12-14 — THE GRAPH BECOMES ADDRESSABLE (spec-31), AND TWO REDS THAT BLOCK THE GATE.** The operator's verdict
+> that started this: *«que nos serve um grafo que não conseguimos navegar?»*.
+>
+> **What was wrong, corrected mid-work.** An earlier note in this session claimed `graph-context` returns "a flat list
+> with no edges". **It does not** — measured with `curl` on the live service: it returns a subgraph, `entities[]` *and*
+> `relations[]` (`source`, `target`, `description`, `strength`). The defect was never missing edges; it was missing
+> **addressing**: no node lookup, no walk from a discovered neighbour, no path, no topic listing.
+>
+> **Landed (uncommitted, not yet gate-green):**
+> - `crates/core/src/entity_graph_nav.rs` — `node_view` (unknown → `None`, isolated → `Some` with no edges),
+>   `shortest_path` (BFS bounded by hops **and** by visited nodes, `truncated` kept distinct from `not found`),
+>   `topics` (derived from item-key prefixes). 7 unit tests in-module.
+> - `crates/server/src/routes/graph_navigation.rs` — `/v1/graph/node/:name`, `/v1/graph/path`, `/v1/graph/topics`,
+>   registered behind the `entity-graph` feature seam; `ApiError::NotFound` added and mapped to 404.
+> - `crates/server/src/graph_cli.rs` — `amem graph node|neighbours|path|topics`, tab output plus `--json`,
+>   **exit 3 = no path** so a script can branch without parsing.
+> - `crates/server/tests/graph_navigation.rs` — 4 route tests with the near-misses each answer shape must not collapse.
+> - `specs/31-a-graph-you-can-walk.md` — with R5: the acceptance is a recorded walk the operator can repeat, **not** a 200.
+>
+> **Verified:** `cargo check -p agent-memory-server --features entity-graph` → rc 0. Unit and route tests written but
+> **not yet run to green** (the shared target lock is held by other sessions' workspace builds).
+>
+> **Two reds stand, recorded and not waived (`docs/ops/QUEUE-MASTER.md`):**
+> - **DEF-007** — `cargo clippy -p agent-memory-core --all-targets` reports 5 findings; `cargo xtask gate` refuses.
+> - **DEF-008** — the core crate's integration tests **do not compile**: `E0560`, `ConsolidateOptions` has no field
+>   `disable_llm`, **23 occurrences across 8 test files**. Consequence: `cargo xtask test` cannot pass, so the gate
+>   cannot go green. Not fixed here because another session is mid-work in those files.
+>
+> **Tooling defect found and fixed:** `xtask/src/falsify.rs` had not compiled since 22:40 the previous evening (a
+> renamed binding), so `cargo xtask lint` was failing **inside the tool** and read like a broken repo. See AGENTS.md:
+> after editing `xtask/`, run it.
+>
+> **Live service at 02:45Z, unchanged by all of this:** `vector_index.phase=ready`, `entity_graph_serving=true`,
+> build `0.1.0+ecfaeac.dirty`, `/v1/memory/workspace/graph-context?q=amem` → 3 entities, 1 relation.
+
 > **2026-10-03 — THE GRAPH MADE TO PARTICIPATE, AND THE MEASUREMENT THAT SAYS IT STILL DOES NOT EARN A
 > RANKING LANE.** The arc's goal (user, verbatim): *"we need a system fully working with a graph rag …
 > we need a hermes and implementation agent memory! and it should use a graph to facilitate its work!"*.

@@ -1,4 +1,5 @@
 # amem — spec-23: the graph must earn its place — fix the three measured failure classes
+#: depends=- status=pending block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: **this is the spec that serves the goal.** Our memory is functional; the graph is the part that is

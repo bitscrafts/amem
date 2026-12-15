@@ -1,4 +1,5 @@
 # spec-09 AMENDMENT — implement opus's ordered fixes 1–5
+#: depends=- status=- block=-
 
 Append this as **spec-09b** (`specs/10-graph-lane-pair-the-arms-and-fix-the-round-trip.md`).
 It executes, in opus's stated order, the fixes its re-review requires before ANY

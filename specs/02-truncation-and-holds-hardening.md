@@ -1,4 +1,5 @@
 # amem — spec-02: truncation recovery, holds inbox hardening, counter parity
+#: depends=- status=pending block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: fixes a knowledge-loss regression introduced by commit `e8c42d4`

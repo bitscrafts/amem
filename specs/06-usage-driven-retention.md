@@ -1,4 +1,5 @@
 # amem — spec-06: usage-driven retention (consume the `USAGE` counters)
+#: depends=- status=pending block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: spec-04 shipped read-side counters **write-only**; nothing consumes them. An item read daily decays exactly like one never opened since it was written — the inversion the memory-design review calls "the single biggest defect in the memory model, and it is currently deleting data".

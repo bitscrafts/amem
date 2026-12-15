@@ -1,4 +1,5 @@
 # amem — spec-18: recall must not waste top-3 slots on bookkeeping, and the pool scope is a measured decision
+#: depends=- status=pending block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: the hook injects 3 items into every model call; if a slot is spent on an activity echo

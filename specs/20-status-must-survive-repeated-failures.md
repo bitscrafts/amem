@@ -1,4 +1,5 @@
 # amem — spec-20: the failure alert must survive repeated failures
+#: depends=- status=done block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: **HIGH.** The alert added by spec-19 goes **silent after ten failures** — precisely the prolonged

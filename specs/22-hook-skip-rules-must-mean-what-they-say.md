@@ -1,4 +1,5 @@
 # amem — spec-22: the hook's housekeeping rules must mean what they say
+#: depends=- status=done block=-
 
 - **Project**: `/projects/amem` (+ the hook it tracks at `deploy/hermes/agent-memory-pre.sh`)
 - **Priority**: two rules in the hook do **not** do what the commit and the comments claim: one can never fire,

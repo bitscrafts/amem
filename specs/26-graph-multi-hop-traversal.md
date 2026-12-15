@@ -1,4 +1,5 @@
 # amem — spec-26: graph multi-hop traversal
+#: depends=- status=review block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: the lane walks one hop (entity → its items), so it cannot surface "what connects X to Y". This spec adds bounded multi-hop traversal and measures whether it earns a default.

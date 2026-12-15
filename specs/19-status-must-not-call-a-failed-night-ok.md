@@ -1,4 +1,5 @@
 # amem — spec-19: the daily status must not report a failed night as ok
+#: depends=- status=done block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: the re-review's highest-ranked next step after spec-14: the diagnostic is now preserved, but

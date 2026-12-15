@@ -1,4 +1,5 @@
 # amem — spec-03 SHARED: conventions binding every part
+#: depends=- status=- block=-
 
 Every part of spec-03 references this file instead of restating it. If a part
 needs to deviate, it says so explicitly and gives the reason.

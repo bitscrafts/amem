@@ -1,4 +1,5 @@
 # amem — spec-25: graph communities and hierarchical summaries
+#: depends=- status=pending block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: amem has the local (entity) half of GraphRAG and none of the global half — 0 community

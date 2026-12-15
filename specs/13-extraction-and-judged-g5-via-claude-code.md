@@ -1,4 +1,5 @@
 # amem — spec-13: complete the extraction and run the judged G5 — through Claude Code
+#: depends=- status=pending block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: the entity graph covers 905 of 1187 corpus items (76.2%). The remaining 282 have no

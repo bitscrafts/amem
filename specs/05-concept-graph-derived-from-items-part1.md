@@ -1,4 +1,5 @@
 # Spec: concept graph v2 — part 1 of 3 (extraction)
+#: depends=- status=- block=-
 
 **Project**: `/projects/amem`
 **Part**: 1 of 3

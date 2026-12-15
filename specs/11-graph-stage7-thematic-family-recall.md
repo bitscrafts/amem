@@ -1,4 +1,5 @@
 # Spec: concept graph — stage 7, the thematic (family) recall gate
+#: depends=- status=pending block=-
 
 **Project**: `/projects/amem`
 **Phase**: stage 7 of the opus graph re-plan (`docs/04-development/2026-09-25-opus-concept-graph-replan.txt`)

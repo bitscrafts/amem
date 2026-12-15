@@ -1,4 +1,5 @@
 # amem — spec-09: Graph lane: a harness that can see the lane, and a df that counts items
+#: depends=- status=pending block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: the graph's value is currently unmeasured because the harness cannot

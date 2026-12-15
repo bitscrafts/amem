@@ -1,4 +1,5 @@
 # amem — spec-17: re-judge the 40 G5 materials in BOTH orders before any product decision on the graph lane
+#: depends=- status=pending block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: the current graph-lane verdict (+0.44 vs +0.50, FAIL) was measured with a **slot-order confound** — slot B won 10 of 13 decisive calls — so the number deciding a shipped feature may be a judge artefact.

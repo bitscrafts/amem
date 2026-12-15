@@ -1,4 +1,5 @@
 # amem — spec-03: Retention law and protected items (part 1/3)
+#: depends=- status=pending block=-
 
 **Part 1 — protection + observability.** Adds a `pinned` tag convention and one
 report counter. **Changes NO archive decision for unpinned items.**

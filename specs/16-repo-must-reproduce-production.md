@@ -1,4 +1,5 @@
 # amem — spec-16: the repo must reproduce production (deploy drift)
+#: depends=- status=done block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: a routine deploy from this repo would silently **remove the entity-graph lane from production** — the deploy builds default features and the repo's unit omits the flag that production sets.

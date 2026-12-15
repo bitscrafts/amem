@@ -1,4 +1,5 @@
 # amem — spec-07: memory synthesis (register C39 stage 6)
+#: depends=- status=pending block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: consolidation merges, re-scores and archives, but **nothing ever writes an item that says more than its sources** — "a fact saves a lookup; a synthesis saves a decision", and the store saves none.

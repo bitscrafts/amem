@@ -1,0 +1,181 @@
+# QUEUE-MASTER — amem
+
+**Rule**: every row has an id, a state, a criterion and an evidence path. State lives in the row, never in the id.
+Prefixes: `DEF` (a defect in what exists), `NEED` (something that does not exist yet), `OPS` (tooling, gates, records),
+`RUN` (one dispatch). Numbers are never reused. The order of this file is the order of work.
+
+**Why this file exists** (operator, 2026-12-13): **«ponha os topicos em uma queue! quero tudo implementado e testado!»**
+
+Source of the rows: `specs/28`, `specs/29`, `specs/30`, and the four reviews of 2026-12-13 under
+`/projects/_tmp/amem-opus-20261213/` (run2 graph+scratch, run3 boot, run4 operability).
+
+---
+
+## In flight
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+
+## Next, in order
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **NEED-001** | **Serve while building** (spec-29 item 1): listener first, rebuild on a background thread, `/health` `vector_index: building\|ready`, BM25 answers during the build; the two races closed (lost writes on swap; codebook published before its data); consolidation refuses during a build. | ready to dispatch | `/health` in <20 s on the real store; a search during `building` returns BM25 results; a test per race | spec-29 R1.1–R1.4 |
+| **NEED-005** | (progress 00:18:02Z) **Code written, compiling green, tests running.** `crates/core/src/entity_graph_nav.rs` — `node_view` (404 vs empty neighbourhood kept distinct), `shortest_path` (BFS, bounded by hops AND by visited nodes, `truncated` separated from `not found`), `topics` (derived from item-key prefixes, and the response says so). Wired through the `MemoryService` trait (default `Unsupported` + explicit bridge in `impl MemoryService for AgentMemory` — without the bridge the routes would have tested the default). Routes `/v1/graph/node/:name`, `/v1/graph/path`, `/v1/graph/topics` behind the `entity-graph` feature seam; `ApiError::NotFound` added and mapped to 404. `cargo check -p agent-memory-server --features entity-graph` = rc 0. STILL OPEN: the 7 unit tests must pass, the CLI (`amem graph …`) is not written, and the recorded walk-through does not exist — the spec's R5 acceptance is not met until the operator can walk it himself. | **CLOSED 2026-12-15** — routes and CLI live; walk recorded in `_tmp/spec31-walk-20261215T093246Z.md` (170 topics · `node Gate` · `path Gate→pidag→03-multi-project-workspace`, 2 hops · unknown entity → 404). Unit tests 11/11 (nav 7 + scope 4), route tests 9/9. What remains of R5 is only the operator's own repetition, and the commands are in that file. |
+| **DEF-003** | `GET /v1/memory/{topic}/graph-context` accepts `:topic` and **does not use it** — the graph is corpus-wide, so a per-topic question cannot be answered. | **CLOSED 2026-12-15** — `scope=all|topic` on the LIVE service; `scope=bogus` → 400 (it answered 200 while `:topic` was ignored); `topic` and the applied scope are echoed in the body; 9/9 route tests. | route tests per mode (scoped/unscoped) once a topic index exists | `crates/server/src/routes/graph_context.rs:13-15` |
+| **NEED-002** | **Topic index** (G5): `TopicIndex` with scoped and unscoped modes and bridges; the Hermes hook sends a real topic (project or cwd) or omits it to receive `topics_touched`. | open — E3 experiment first | E3 recorded; **re-judged in both orders against the +0.50 bar** | run4 Q2/G5 |
+| **NEED-003** | **Maintenance runner** (G4): lease, idle gate, `MAINT_JOBS`, resume-on-boot; compression/refit, re-index, graph rebuild and re-order run in the idle hours and **prove they ran**. | open | an interrupted job resumes from its cursor (test); coverage rises overnight with no 5xx and no hook p95 regression | run4 Q3/G4 |
+| **NEED-006** | **Codebase indexing as an amem feature** (operator, 2026-12-13: *«outra coisa importante para ser registada é a indexação de codebases! … graphify, e outros, isso poderia ser uma feature do amem!»*; and his standing decision of 2026-12-02: *«inclusive o uso no amem! grafo no grafo :)"»* — the code graph is stored **in amem** as items + relations so that ANY session asks *"what does this change touch?"* through `mcp__agent_memory__graph/search`, with node and trail uninstalled). Research already paid for: graphify indexes `orki-ng` in **4 s → 7 781 nodes / 16 487 edges** and models the variant relation (`case_of`), which is the shape and the performance bar. | **open — the biggest missing capability, and it is blocked by spec-30's own parking list** | (a) `amem index <path>` in the **binary**, Rust, no node/python runtime — a product capability, not a script; (b) file, symbol, `calls`, `contains`, `imports`, `case_of` stored as items + **typed relations** in the store; (c) **incremental**: a re-index touches only files whose hash changed, and it runs in the idle window from NEED-003; (d) one question answered from amem alone, with graphify and node uninstalled: *"what does this change touch?"* for a real diff; (e) index of `orki-ng` within **2× of orki's measured 1 022 ms** (575 files, `defs 4052 / edges 11524`, `reparsed:0` warm — measured today, better than graphify's 4 s), counts reconciled on the same tree the same day, and the reference implementation for all five verbs is `orki graph build\|grep\|skeleton\|callers\|blast`, proven working on this tree | operator decision 2026-12-02 (`amem-hosts-the-code-graph`, `orki-blast-radius-is-a-feature`); graphify measurement in that record; `crates/core/src/relations` |
+| **NEED-007** | **Incremental update of a codebase subgraph** (operator, 2026-12-13: *«esse subgrafo de uma codebase deve poder ser atualizado!»*). The update unit is the **file**, and the whole design turns on one decision: **a node's identity is `repo:path::symbol_path`** — never a line number and never a content hash. Lines and hashes are attributes, so an edit moves them without orphaning every edge that points at the node. Same for edges: an edge is owned by the file that declares it, so re-extracting that file replaces exactly its edges and nothing else. | **open — same priority as NEED-006, and it is the acceptance that makes it a feature rather than a dump** | (a) touch one file → only that file is re-extracted (count the parses, print them); (b) **inbound edges from untouched files survive** — the test edits one function body and asserts a call from another file still resolves; (c) a deleted file's nodes **and its owned edges disappear**, and nothing dangles; (d) a renamed symbol removes the old node and adds the new one, with the rename visible as one edge, not a ghost; (e) after N single-file updates the graph equals a full re-index **byte for byte** (the parity test, same shape as DEF-005); (f) a file change is picked up by hash **or** mtime — and the test proves the hash path, because mtime lies after a checkout | operator, 2026-12-13; NEED-006; `crates/orki-graph/src/blast.rs:34-112` (the site/def shape orki already models) |
+| **NEED-008** | **The code graph refreshes on a commit — through a queue, never synchronously** (operator, 2026-12-13: *«também podemos pensar no grafo do codebase ser atualizado quando de um commit, o que acha?»*). A commit is not the unit of change of a working tree: a rebase makes twenty commits in two seconds and `git checkout` swaps hundreds of files without one, so a synchronous `post-commit` indexer turns a rebase into a storm — and one of those runs will collide with a boot. The hook therefore **enqueues** (`path, hash`, idempotent) and the maintenance job from NEED-003 **drains** it, re-hashing each path and skipping what is already indexed. | **open — depends on NEED-006/007; the queue is cheap, the discipline is the feature** | (a) `post-commit` enqueues the changed paths and **exits 0 unconditionally** — the index is derived data and must never fail or block a commit (a rule that blocks the user's gesture is a breakdown); (b) `post-merge` / `post-checkout` enqueue the diff between the two trees, however large, because it is a queue; (c) the drain indexes the **working tree**, not HEAD — an agent reads files on disk, so an index built from committed content describes a version nobody is looking at; (d) a duplicate enqueue costs nothing (hash check), proven by a test that enqueues the same path three times; (e) an idle sweep catches anything the hooks missed, and a row records when the graph was last reconciled with the tree; (f) the whole path is measured against orki's bar: a one-file commit must add **no perceptible cost** to the commit (time the hook) | operator, 2026-12-13; NEED-006/007; `orki graph build` measured 2026-12-13: 575 files / 1 022 ms / `reparsed:0` warm |
+| **NEED-004** | **Persist the index** (spec-29 item 2): `file_dump`/`load_hnsw`, bound to this store by path + an id in `META`, reconciled by a hash of the 40 k keys; dump written to a temp name and renamed. | open | a restart reaches `ready` in <30 s with a valid dump; a mismatched dump triggers the background build instead | spec-29 R2.1–R2.4 |
+| **DEF-007** | **The tree does not pass its own lint gate.** Measured 2026-12-13 on the working tree: `cargo clippy -p agent-memory-core --all-targets` reports **5 findings** — `unused import: crate::consolidate::HashMap`, `fn fnv1a_hex is never used`, `very complex type used`, `fn item is never used`, `fn plan is never used`. The gate was falsified the same day and it *does* see a planted defect; what it cannot do is go green on this tree. | **CLOSED 2026-12-15** — `cargo xtask lint` reports `verdict OK findings=0` (counted from `--message-format=json`) in consecutive gate runs. Honestly recorded: the tree was also red on `fmt` (8 hunks, 2 files) and on dead code (`construct_memory`, 34 lines), which the gate refused on separately — both fixed in the same pass, neither waived. | zero findings from `cargo xtask lint`, then `cargo xtask falsify` prints `tree clean` for both cases | `cargo clippy -p agent-memory-core --all-targets`, 2026-12-13; `xtask/src/falsify.rs` |
+| **DEF-008** | **The core crate's integration tests do not compile.** `cargo test -p agent-memory-core --features entity-graph` stops with `E0560: struct ConsolidateOptions has no field named disable_llm`, and a grep finds **23 occurrences across 8 test files** (`integration_consolidate` 5, `integration_infer_types` 6, `integration_evict` 4, `integration_validation_failure` 3, …) — left behind when the field was removed from the struct. Consequence: **no integration test of this crate can run**, so `cargo xtask test` cannot pass, so the gate cannot go green. Found 2026-12-14T00:25Z while trying to run a new unit test; the failing files are not ones this session touched. | **CLOSED 2026-12-15, with the diagnosis corrected.** The field was never removed: `ConsolidateOptions::disable_llm` is `#[cfg(feature = "llm")]`, so `--features entity-graph` cannot compile any test that sets it — which is what `E0560` was saying. The earlier repair deleted the 20 `disable_llm: true` lines, i.e. made the command compile by deleting the coverage. Lines restored; the eight `llm`-dependent test targets now declare `required-features = ["llm"]`, so they are simply not built when `llm` is off and the gate (`--all-features`) still runs them. The row's `grep → 0` criterion is WITHDRAWN as self-contradictory (it counts uses of a live field); see the 2026-12-15 note. | zero occurrences of `disable_llm` under `crates/core/tests`; `cargo test -p agent-memory-core --features entity-graph` compiles and runs | `grep -rn disable_llm crates/core/tests \| wc -l` → 23, 2026-12-14 |
+| **DEF-004** | Ledger rows are stored but not embedded, indexed, paired or folded into Global retrieval (run2 P2). | open — **operator decision required** | knowledge-only vector count; consolidation counters on the first night | run2 P2 |
+| **DEF-005** | Incremental `graph-merge` is not proven equal to a full rebuild; the multimap clearing defect stands. | open | an `incremental == rebuild` parity test | run4 G3 |
+
+## Records and housekeeping
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **OPS-001** | Canary over `graph-context`: red on 404, on an empty body, and on a body without entities. | open | `deploy/canary.sh --once` exits non-zero against each of the three near-misses | spec-28 R6 |
+| **OPS-002** | `/v1/status?since=24h` over `EVENTS`, with per-lane latency (BM25 / vector / entity-graph). | open | status shows 24 h of jobs and the three lanes | run4 G6 |
+| **OPS-003** | Archive `scratch/` (1 077 MB `concept-graph.json` + 87 MB model cache) with checksums before and after; nothing deleted. | open | checksums recorded; the service still serves | `docs/ops/KNOWLEDGE-PRESERVATION.md` |
+| **OPS-006** | **The shared target directory serialises every Rust build in the workspace.** Measured 2026-12-13: a `cargo doc --no-deps -p efr32mg2x-xi` from an unrelated project held the lock for **22+ minutes**, and two `cargo xtask` invocations waited behind it — so the amem gate is only as available as the busiest other project. The gate cannot fix this; it must be visible. | open | `cargo xtask gate` prints how long it waited for the artifact lock when the wait exceeds a few seconds, so a slow gate is attributed to the right project instead of to amem | measured 2026-12-13T22:05Z (`ps`), `/projects/_cache/targets/debug/.cargo-lock` |
+| **OPS-007** | The thread cap that stops the rebuild starving requests was a hand-made host drop-in; it is now versioned as `deploy/amem-index-threads.conf` with the measurement that justifies the number and the two commands that install and verify it. | **CLOSED 2026-12-13T23:48Z** | the file is in the repo; spec-29 R1.5 states the measurement (8 s timeout uncapped → 2.8–3.2 s capped, ~30 s more rebuild) | `deploy/amem-index-threads.conf`, `specs/29` R1.5 |
+| **OPS-008** | **The amem watcher cried wolf and the alarm was believed.** `~/.hermes/scripts/amem-watch.sh` probed `search?q=health&k=1` with `-m 5` and called an empty answer "NOT SERVING"; it then measured the **process age** and printed it as "has been starting for 1278 min", and used the absence of `index rebuild: progress` lines as evidence of being stuck — lines a service that finished booting never emits. Measured at the same minute: `/v1/health` 200 and a real write 200 in 0.38 s. **Fixed 2026-12-14**: `/v1/health` (3 attempts) decides whether the service serves; `vector_index.phase` decides whether it is still booting; a failing data path is reported as a data-path fault; process age is only ever reported as process age. Same defect one layer down in `amem-write-watchdog.sh`, where a single failed POST led `booting()` to return "not booting" for a 21-hour-old healthy process and would have **restarted it** — health is now checked first there too. | **CLOSED 2026-12-14** — both scripts run against the live service: silent when healthy, and each refusal path exercised | `bash ~/.hermes/scripts/amem-watch.sh` → no output; `bash …/amem-write-watchdog.sh` → rc 0, no output | 2026-12-14T20:56Z, health 200 + write 200/0.38 s while the old script reported the service gone |
+| **OPS-009** | **One alarm, 100+ times.** The expired-bypass line reprinted on every cron tick for as long as the bypass file existed — 100+ identical messages in one day. A channel that repeats itself is a channel the operator learns to ignore, which is where the real alarms end up. | **CLOSED 2026-12-14** — the expiry is announced once per bypass window (a marker recording that exact window was announced); a new bypass speaks again | two consecutive runs: the first prints the line, the second prints nothing | `bash ~/.hermes/scripts/amem-watch.sh` twice, 2026-12-14 |
+| **OPS-004** | Fix the stale doc comment at `server/config.rs:236-239`; default `--concept-graph` to `false` so the deployment does not need a drop-in. | open | the help text and the code agree | spec-28 R4 |
+
+## RUN-02 — a time-boxed autonomous batch (started 2026-12-13T21:58:56Z, deadline +2 h)
+
+Operator: **«nos temos 2 horas antes do reset do ollama cloud, temos de aproveitar ao maximo, use uma queue, seja autonomo»**
+
+Order is deliberate: each item is smaller and more certain than the next, so a slip in the later ones still leaves a
+closed, proven item behind. Every item ends with **evidence** or is left **red and recorded** — never "probably done".
+
+| # | item | what "done" means |
+|---|---|---|
+| 1 | **Falsify the gates** (lint, fmt, features) | plant a clippy warning and an unformatted line → each gate prints BLOCKED with a non-zero exit; restore → byte-identical and OK. A gate only ever seen printing OK is unproven |
+| 2 | **NEED-001: serve while building** (spec-29 item 1) | listener before the rebuild; `/health` says `vector_index: building\|ready`; a search during the build returns BM25; the lost-write race closed by a journal replayed at the swap; consolidation refuses during a build; one test per claim |
+| 3 | **Wire the gate into the repo** | `cargo xtask gate` documented in `AGENTS.md` with the marker step, so the next session does not have to rediscover it |
+
+**Progress at 22:19:29Z** (recorded as it happened, so an interrupted session loses nothing):
+
+| # | state | evidence |
+|---|---|---|
+| 1 | **DONE with one red recorded** (`cargo xtask falsify`: fmt proven end to end; lint proven SENSITIVE — it refused the planted defect naming the file — while the tree itself has 5 pre-existing warnings, DEF-007). Detail: — `cargo xtask falsify` plants an unused variable (lint) and an unformatted fn (fmt), requires the red to **name the planted file**, restores byte for byte (sha checked), requires clean after. Blocked only on the shared target lock | `xtask/src/falsify.rs` |
+| 2 | **DONE and tested** — `cargo test -p agent-memory-core --test rebuild_races` = 3/3; `--test deferred_boot` = 1/1; `cargo check -p agent-memory-server --features entity-graph` = rc 0; deployment in flight (build → install → restart → measure seconds to `/health`). Detail: — race 1: a write journal opened before the snapshot and replayed after the swap (insert + remove journaled); race 2: `Inner.quantization` carries the codebook that encoded its entries, so `get_embedding` can no longer dequantise with a stranger; 3 tests in `crates/core/tests/rebuild_races.rs` (write survives AND is searchable; decode within MAE 0.02; empty rebuild closes the journal) | `crates/core/src/vector/hnsw_backend.rs`, `crates/core/tests/rebuild_races.rs` |
+| 3 | **done** — `AGENTS.md` documents `cargo xtask gate`, the marker step, the falsify rule, and the workspace-edition trap | `AGENTS.md` |
+
+**RUN-02 CLOSED — deployed and measured (2026-12-13T23:10Z).** The ordering fix is live:
+
+```
+23:01:39  restart
+23:02:09  listening ............ port open in 23 s
+23:02:09  index rebuild starts . 40 032 vectors, in the background
+~23:08    rebuild done
+23:10:15  canary GREEN ......... health + search + graph-context (5 entities)
+          phase: building → ready, and it told the truth at every point
+```
+
+Before the same evening: the port was closed for the whole build — 326 s with the parallel insert, ~56 min serial.
+**Downtime for a restart is now zero**: the index builds behind a serving listener.
+
+New finding, measured and **fixed the same window**: the background insert saturated all 32 threads and a
+`graph-context` call exceeded an 8 s client timeout at the peak. `parallel_insert` runs on Rayon's global pool, so the
+cap is an environment variable, not code — a systemd drop-in `Environment=RAYON_NUM_THREADS=24`
+(`~/.config/systemd/user/amem.service.d/index-threads.conf`). Measured after: `/health` in **1 s** from start, and
+during the build `graph-context` answered **3.2 s · 2.9 s · 2.8 s**, all 200, where it previously timed out.
+
+
+Two facts found while doing it, both recorded because they cost time: the shared target directory serialises every
+Rust build in the workspace (OPS-006 — an unrelated `cargo doc` held it 22+ minutes), and `rustfmt` must be invoked with
+the workspace edition (2024) or imports sort differently and `fmt --check` stays red after a "fix".
+
+**22:50:52Z — NEED-001 (serve while building) is written, compile pending.** The ordering change the operator asked for
+(«impossível esperar sempre ao arranque») is in the tree:
+
+| what | where |
+|---|---|
+| `AgentMemory::new_deferring_rebuild() -> (Self, PendingIndexRebuild)` and `rebuild_index(pending)` | `crates/core/src/memory.rs` |
+| `IndexPhase { Building, Ready }` + `index_phase()` on the trait (default `Ready`, so no test double changes) | `crates/core/src/memory.rs` |
+| `begin_rebuild()` on the `VectorBackend` trait, called **before** the snapshot is read | `crates/core/src/vector/backend.rs` |
+| `/v1/health` reports `vector_index.phase` | `crates/server/src/routes/health.rs` |
+| `main.rs`: construct-deferred → bind → spawn(rebuild) → serve; a failed rebuild leaves the service UP in `building` | `crates/server/src/main.rs` |
+| acceptance test: answers during the build, honest phase in both paths | `crates/core/tests/deferred_boot.rs` (written) |
+
+Not yet claimed done: the compile has not reported, the test has not run, and `falsify` has not re-run after the split
+of "gate sensitivity" from "tree cleanliness" (DEF-007 keeps the tree red).
+
+## Closed today (with the evidence that closed them)
+
+| id | what | evidence |
+|---|---|---|
+| **DEF-002** | `/health` reported capabilities from configuration, not from the store or the build: `entity_graph_enabled: true` while no graph existed in the binary ("a config flag with no effect is still worth showing"). | **CLOSED 2026-12-13T21:52Z** — the body now carries `entity_graph_available` (from `cfg!(feature)`) beside `entity_graph_enabled`, `entity_graph_serving` as their conjunction, and an `entity_graph_mismatch` naming the exact remedy when the build cannot honour the configuration. Test `health_reports_capability_not_configuration`: 5 passed, 0 failed |
+| **DEF-001** | The graph was not compiled into the binary for **40 days** (`default = []`, no `entity-graph`; `grep -c graph-lane` → `0`), while the unit and `/health` said `entity_graph: true`. Last graph-bearing firing: `2026-11-03T03:49:24Z`; **4 667** firings since with `graph_chars=0`. | **CLOSED 2026-12-13T21:41:55Z** — binary rebuilt with `--features entity-graph` (`graph-lane=1`), deployed, restarted; canary GREEN with **5 entities**; the hook logged **`graph=6e/3r graph_chars=698`** on the first call after the restart — the first graph content in the prompt since 3 November |
+| **RUN-01** | The planned restart that landed the compiled graph. | **CLOSED** — restart 21:35:59Z, index ready 21:41:55Z, four proofs recorded (`graph-lane=1`, `/health` 200, `graph-context` 5 entities, hook `graph=6e/3r`) |
+| **DEF-000** | Index rebuild was silent: 39 645 vectors, no log line, indistinguishable from a hang. | phase logs + 2-second progress deployed; boot measured **326 s** |
+| **DEF-006** | Index rebuild was single-threaded: 16.1 vectors/s, ~56 min projected. | `parallel_insert` deployed: **~121 vectors/s, 8–10×**, boot **326 s** |
+| **OPS-000** | A cron restarted amem mid-rebuild (assumed a 13-second start): five boots, none finished. | all four restarters now refuse a young-or-progressing boot |
+| **OPS-005** | The Hermes gate blocked every tool call while amem was down. | bypass (time-boxed, audited) + escalation 3 attempts → warn → fix → bypass |
+
+### Session close — 23:46:28Z
+
+**Deployed and verified on the live service:** start-up instrumentation; `parallel_insert` (16.1 → ~121 vectors/s, 326 s
+rebuild); the `entity-graph` feature compiled in — now a DEFAULT feature, and the hook logs `graph=6e/3r
+graph_chars=698`, the first graph content in the prompt since 2026-11-03; `/health` reporting capability instead of
+configuration; **serve-while-building** (port open in 1–23 s, index behind it, `vector_index.phase` building → ready,
+canary green in both states); the two rebuild races closed with tests (write journal opened before the snapshot, codebook
+co-located with the data it encodes); `RAYON_NUM_THREADS=24` so the build leaves cores for the requests it is meant to
+keep serving (graph-context 2.8–3.2 s during a build, where an uncapped build exceeded an 8 s client timeout).
+
+**Gate:** `cargo xtask features|canary|gate|falsify` added; `features` green on both halves (manifest + deployed bytes);
+`falsify` proved `fmt` end to end (planted → BLOCKED naming the file → restored byte-exact → clean). Last measurement
+before this line was written: `cargo clippy -p agent-memory-core --all-targets` printed **no warnings**, so DEF-007 is
+expected to close on the next `cargo xtask lint` — **the verdict had not returned when this session ended**, and it is
+noted that way rather than assumed.
+
+**Still open, in order:** NEED-005 (navigate the graph: node, neighbours, path, topics — orki's `callers|grep|skeleton`
+is the reference), DEF-003 (`:topic` used), NEED-006 (index codebases in the binary; bar 2× orki's 1 022 ms / 575 files),
+NEED-007 (incremental subgraph update; orki already proves `reparsed:0`), NEED-008 (commit → queue → drain), NEED-003
+(idle-hour maintenance), NEED-004 (persist the index), DEF-004, DEF-005, OPS-002/003/004/006.
+
+**Uncommitted by design:** 19 untracked + 54 modified paths, most of them another session's in-progress work. Nothing was
+committed this session: the gate had not returned a green verdict, and committing on a red gate is the rule this repo
+wrote down after breaking it.
+
+## 2026-12-15 — the gate goes green, and the graph is deployed and walkable
+
+Every line below has a command behind it. The previous session died mid-flight at 21:12:58Z on 2026-12-14, having
+measured `clippy findings=0` and launched a binary build it never saw finish; nothing was deployed and nothing was
+committed.
+
+**The gate, component by component** (`cargo xtask gate`; repo-side components green at 09:23Z, full green
+including `canary` at 10:17:52Z, run on the tree as committed below):
+`usage-check` OK · `lint` OK (`findings=0`, counted from `--message-format=json`) · `fmt` OK · `features` OK ·
+`test` OK — **49 binaries / 512 passed** (default features) and **51 binaries / 533 passed** (`--all-features`) ·
+`canary` OK after the deploy (health 200, `graph-context` 5 entities, `graph-topics` 170).
+
+**Deployed** with `scripts/deploy-amem.sh`: at 09:28Z (`sha256 fa54400747548aad…`, backup
+`amem.bak-20261215T092835Z`) and again at 10:27Z from a binary built AFTER the green gate (`sha256
+4da54e4188435085…`, `build_time` 10:26:17Z, backup `amem.bak-20261215T102701Z`, port answered in 9 s).
+Post-deploy: `phase=ready`, 42 097 items, `canary` OK, `scope=bogus` → 400, walk re-run green.
+
+### Found and fixed while making it green
+
+| id | what | why the old state was wrong |
+|---|---|---|
+| **DEF-009** | `crates/server/src/routes/graph_navigation.rs:6` — the module doc's fence held three `GET /v1/…` lines and was untagged, so rustdoc compiled them as Rust (`expected one of \`!\` or \`::\`, found \`/\``). | A doctest that cannot compile is a red test binary, and this one was invisible: `0 passed; 1 failed; 0.19s`. Fixed to `\`\`\`text`, the convention `routes/items.rs` already used. |
+| **DEF-010** | `scripts/deploy-amem.sh` scp'd to the literal string `$HOME/.local/bin/amem.new` — `scp` does not run a shell, so the copy failed AFTER the live binary had been backed up. | The script could never have deployed. Home is now resolved once over ssh and used verbatim by both `ssh` and `scp`. |
+| **DEF-011** | `crates/core/tests/deferred_boot.rs` used a fixed `_tmp/deferred-boot-<tag>` directory and wiped it at start. | Two instances of the suite (the gate plus any other run) shared one tantivy index and the loser died with `Fulltext(ErrorInThread("An index writer was killed"))` — read as a storage bug, was a test-fixture collision. Unique per run now. |
+| **DEF-012** | Three assertions measured the machine rather than the code: `test_store_100_items_fast` (`elapsed < 10 s`), `test_commit_batching` (`commits <= 4`, arithmetic from "1.2–1.8 s per 100 stores"), and `integration_concept_graph_flag` (`f64` exact equality between two independently built HNSW indexes). `integration_persistence` additionally asserted an exact top-5 across a rebuild. | Measured: the same loop took 1.5 s idle and >10 s under a sibling build; scores differed by 2.4e-7 relative (a few `f32` ULPs — the scores are `f32`, widened with `as f64`); the rank-3/5 slots flipped because RRF quantises to `1/(60+rank)`. Each now asserts its invariant: commits below one-per-document plus the elapsed 500 ms windows, scores within 1e-6 relative with keys exact, and persistence as VECTORS-row count + full `k` + stable top-1 + survival of a pre-restart result. None of them was loosened into a constant that cannot fail. |
+| **OPS-010** | `cargo xtask test` reported `verdict BLOCKED … 1 failed` and printed the last 25 lines of output — in a workspace run, the compile lines of the NEXT binary. | A gate that refuses must name what refused; identifying DEF-009 cost three full gate runs. It now prints every `test result: FAILED` and each `---- <test> stdout ----` block. |
+
+### Still open, and why
+
+| id | what | next |
+|---|---|---|
+| **OPS-011** | `amem graph <verb> --data-dir <live>` refuses with `Database already open. Cannot acquire lock.` (exit 2) while the service runs: redb is single-writer and the CLI takes a write handle. It works on a copy — measured: `cp` the `.redb` and the same verbs answer. | Either a read-only open, or a `--base-url` mode that queries the REST routes that now exist. Until then the printed walk is: HTTP against the service, or CLI against a copy. |
+| **OPS-012** | `cargo xtask gate` includes `canary`, which probes the DEPLOYED binary. The gate therefore cannot be green before a deploy — the 09:23Z run said so itself (`RED graph-topics HTTP 404 — the RUNNING binary predates spec-31; deploy it`). | Decide the order deliberately: either `gate` reports `canary` as `pending-deploy` (a distinct verdict from BLOCKED), or the canary gains a target binary path so it can certify a staged artefact. Today's order was: green the repo-side components, deploy, canary, then re-run the gate. |
+

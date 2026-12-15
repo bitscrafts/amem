@@ -1,4 +1,5 @@
 # amem — spec-04: read-side usage counters (USAGE table)
+#: depends=- status=pending block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: importance currently encodes "how loud was this when written" plus

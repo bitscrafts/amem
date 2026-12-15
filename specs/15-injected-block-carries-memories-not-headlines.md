@@ -1,4 +1,5 @@
 # amem — spec-15: the injected block must carry memories, not headlines
+#: depends=- status=done block=-
 
 - **Project**: `/projects/amem` (plus one file outside it: the Hermes hook)
 - **Priority**: this is the cheapest change that alters every model call. Retrieval already finds the right items (gold in top-5 on 36/40 G5 questions) and the injection throws the content away.

@@ -1,4 +1,5 @@
 # amem — spec-08: condense before evict (S5)
+#: depends=- status=pending block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: an archived body is unreachable, and the only thing standing between it and permanent deletion is **one string in one cron script** — every caller that omits `archive_grace_days` (MCP `consolidate_memory`, REST `{}`) hard-deletes with the 14-day code default, and nothing is condensed first.

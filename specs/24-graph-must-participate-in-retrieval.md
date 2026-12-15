@@ -1,4 +1,5 @@
 # amem — spec-24: the graph must participate in RETRIEVAL (GraphRAG), not only in injection
+#: depends=- status=pending block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: **the goal.** "A fully functional memory whose graph helps queries" is not achievable while the

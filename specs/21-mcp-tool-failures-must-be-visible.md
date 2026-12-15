@@ -1,4 +1,5 @@
 # amem — spec-21: an MCP tool failure must be visible
+#: depends=- status=done block=-
 
 - **Project**: `/projects/amem`
 - **Priority**: **MEDIUM, and the same class as F1.** Every MCP tool turns an internal failure into a *successful*

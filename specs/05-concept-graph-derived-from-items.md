@@ -1,4 +1,5 @@
 # Spec: concept graph v2 — derive from live items, correct extraction, bounded size
+#: depends=- status=- block=-
 
 **Project**: `/projects/amem`
 **Phase**: 5 — the concept graph becomes a derived view of `ITEMS`
