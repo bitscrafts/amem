@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-use amem_codeidx::{CaseSite, FileFacts};
+use amem_codeidx::CaseSite;
 use serde::{Deserialize, Serialize};
 
 use crate::entity_graph::{
@@ -25,6 +25,9 @@ use crate::entity_graph::{
 };
 use crate::error::Result;
 use crate::store::RedbStore;
+
+/// The extractor's surface, re-exported so callers (server routes, CLI, tests) name one crate.
+pub use amem_codeidx::{FileFacts, parse_rust, sha256_hex, walk_rust};
 
 /// One indexed file: its content hash, the extractor's facts, and the rows it owns.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -37,7 +40,7 @@ pub struct CodeFileState {
 }
 
 /// What one `amem index` run did. Counts are reported, never rounded away.
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct IndexReport {
     pub repo: String,
     pub files: usize,
@@ -64,7 +67,12 @@ pub struct IndexReport {
     pub source: String,
 }
 
-/// Index `root` into `store` under `repo`'s name.
+/// Index `root` into `store` under `repo`'s name — the LOCAL path, where the store and the files are in one
+/// process (tests, a laptop, a laptop with a copy of the store).
+///
+/// On the deployed topology the service lives on a host that cannot read the repositories, so the client
+/// ([`collect_updates`]) walks and parses where the files are and the server applies the facts
+/// ([`apply_file_facts`]) — both end in the same [`finish_index`], so the two paths cannot drift.
 pub fn index_repo(store: &RedbStore, root: &Path, repo: &str) -> Result<IndexReport> {
     let started = std::time::Instant::now();
     let rels = amem_codeidx::walk_rust(root).map_err(|e| crate::error::Error::Io {
@@ -100,7 +108,113 @@ pub fn index_repo(store: &RedbStore, root: &Path, repo: &str) -> Result<IndexRep
         parsed += 1;
     }
     let parse_ms = parse_started.elapsed().as_millis();
+    finish_index(
+        store, repo, previous, facts, shas, parsed, reused, started, parse_ms, "worktree",
+    )
+}
 
+/// One file's facts as they travel from the client to the server (F4): path relative to the repo root,
+/// the content hash the client computed, and the extractor's facts. `FileFacts` is the only payload: the
+/// server never sees the source text.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct FileFactsUpdate {
+    pub path: String,
+    pub sha256: String,
+    pub facts: FileFacts,
+}
+
+/// The CLIENT half of the remote index: walk `root`, hash every file, parse only the ones the server does
+/// not already have at that hash, and report which paths disappeared.
+///
+/// `known` is what the server returned for this repo (`path -> sha256`). The client does not need the
+/// server's facts: an unchanged file is simply not sent, so the payload is the changed files only.
+pub fn collect_updates(
+    root: &Path,
+    known: &BTreeMap<String, String>,
+) -> Result<(Vec<FileFactsUpdate>, Vec<String>)> {
+    let rels = amem_codeidx::walk_rust(root).map_err(|e| crate::error::Error::Io {
+        path: root.to_path_buf(),
+        source: e,
+    })?;
+    let mut updates = Vec::new();
+    for rel in &rels {
+        let full = root.join(rel);
+        let bytes = std::fs::read(&full).map_err(|source| crate::error::Error::Io {
+            path: full.clone(),
+            source,
+        })?;
+        let sha = amem_codeidx::sha256_hex(&bytes);
+        if known.get(rel).map(String::as_str) == Some(sha.as_str()) {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        updates.push(FileFactsUpdate {
+            path: rel.clone(),
+            sha256: sha,
+            facts: amem_codeidx::parse_rust(rel, &text),
+        });
+    }
+    let deleted: Vec<String> = known
+        .keys()
+        .filter(|k| !rels.contains(k))
+        .cloned()
+        .collect();
+    Ok((updates, deleted))
+}
+
+/// The SERVER half: merge the client's facts into the repo's stored facts and rebuild the graph delta.
+///
+/// `updates` replace the stored state for those paths; `deleted` remove them. Everything the server
+/// already had stays, so resolution still runs over the WHOLE repo (that is what makes an incremental
+/// index equal to a full one for inbound edges).
+pub fn apply_file_facts(
+    store: &RedbStore,
+    repo: &str,
+    updates: &[FileFactsUpdate],
+    deleted: &[String],
+) -> Result<IndexReport> {
+    let started = std::time::Instant::now();
+    let parse_started = std::time::Instant::now();
+    let previous = store.code_files_for_repo(repo)?;
+    let mut facts: BTreeMap<String, FileFacts> = BTreeMap::new();
+    let mut shas: BTreeMap<String, String> = BTreeMap::new();
+    for (path, st) in &previous {
+        if deleted.iter().any(|d| d == path) {
+            continue;
+        }
+        facts.insert(path.clone(), st.facts.clone());
+        shas.insert(path.clone(), st.sha256.clone());
+    }
+    for up in updates {
+        if deleted.iter().any(|d| d == &up.path) {
+            continue;
+        }
+        facts.insert(up.path.clone(), up.facts.clone());
+        shas.insert(up.path.clone(), up.sha256.clone());
+    }
+    let parsed = updates.len();
+    let reused = facts.len().saturating_sub(parsed);
+    let parse_ms = parse_started.elapsed().as_millis();
+    finish_index(
+        store, repo, previous, facts, shas, parsed, reused, started, parse_ms, "remote",
+    )
+}
+
+/// The shared tail: resolve the merged facts into the graph, diff against the stored ownership, write
+/// the delta (or nothing), and report. Both entry points end here.
+#[allow(clippy::too_many_arguments)]
+fn finish_index(
+    store: &RedbStore,
+    repo: &str,
+    previous: BTreeMap<String, CodeFileState>,
+    facts: BTreeMap<String, FileFacts>,
+    shas: BTreeMap<String, String>,
+    parsed: usize,
+    reused: usize,
+    started: std::time::Instant,
+    parse_ms: u128,
+    source: &str,
+) -> Result<IndexReport> {
     let graph = build_graph(repo, &facts);
 
     // ---- the delta ---------------------------------------------------------------------------
@@ -253,7 +367,7 @@ pub fn index_repo(store: &RedbStore, root: &Path, repo: &str) -> Result<IndexRep
         write_ms,
         skipped_write,
         ms: started.elapsed().as_millis(),
-        source: "worktree".to_string(),
+        source: source.to_string(),
     })
 }
 
@@ -284,29 +398,94 @@ struct BuiltGraph {
     unresolved_calls: usize,
 }
 
-/// Turn per-file facts into the entities, typed relations and file items the store holds.
+/// The crate root of a repo-relative path: everything before `/src/` (`crates/core/src/lib.rs` -> `crates/core`),
+/// or `""` when the path has no `/src/` segment.
+fn crate_root_of(rel: &str) -> &str {
+    match rel.find("/src/") {
+        Some(i) => &rel[..i],
+        None => {
+            if rel.starts_with("src/") {
+                ""
+            } else {
+                rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
+            }
+        }
+    }
+}
+
+/// A callable candidate: its node name, the file that defines it, and that file's crate root.
+#[derive(Clone)]
+struct Candidate {
+    node: String,
+    file: String,
+    crate_root: String,
+}
+
+/// Turn per-file facts into the entities and typed relations the store holds (F9/F10, 2026-12-15).
+///
+/// Two resolutions became scoped instead of global:
+///
+/// - **modules** are keyed `(crate_root, module)` — every crate's `lib.rs` used to be module `""` and
+///   `core/config.rs` collided with `server/config.rs`, the first one winning. A `use crate::...` now resolves
+///   inside the caller's own crate, and `use <crate_dir>::...` crosses crates when the first segment names a
+///   crate root's directory (`core`, `server`, …).
+/// - **calls** are resolved in tiers: same file, then a file the caller imports, then the caller's crate, then
+///   a name unique across the repo. The old rule (unique final name only) resolved `x.insert()` to the one
+///   `insert` in the repo and dropped every `new`/`run` as ambiguous.
 fn build_graph(repo: &str, facts: &BTreeMap<String, FileFacts>) -> BuiltGraph {
     let mut g = BuiltGraph::default();
 
-    // 1. The global symbol table: final segment -> callable node names (fn/method only).
-    let mut callables: HashMap<&str, Vec<String>> = HashMap::new();
+    // 1. The symbol table: final segment -> callable candidates.
+    let mut callables: HashMap<&str, Vec<Candidate>> = HashMap::new();
     for (rel, f) in facts {
+        let root = crate_root_of(rel).to_string();
         for s in &f.symbols {
             if s.kind == "fn" || s.kind == "method" {
                 let last = s.path.rsplit("::").next().unwrap_or(&s.path);
-                callables
-                    .entry(last)
-                    .or_default()
-                    .push(symbol_node(repo, rel, &s.path));
+                callables.entry(last).or_default().push(Candidate {
+                    node: symbol_node(repo, rel, &s.path),
+                    file: rel.clone(),
+                    crate_root: root.clone(),
+                });
             }
         }
     }
 
-    // 2. Module map: module path -> file, for `crate::...` import resolution.
-    let mut modules: HashMap<String, String> = HashMap::new();
+    // 2. Module map keyed by (crate root, module path), and crate dirs for cross-crate imports.
+    let mut modules: HashMap<(String, String), String> = HashMap::new();
+    let mut crate_names: HashMap<String, String> = HashMap::new();
     for rel in facts.keys() {
+        let root = crate_root_of(rel).to_string();
         let m = amem_codeidx::module_of(rel).join("::");
-        modules.entry(m).or_insert_with(|| rel.clone());
+        modules
+            .entry((root.clone(), m))
+            .or_insert_with(|| rel.clone());
+        if !root.is_empty()
+            && let Some(dir) = root.rsplit('/').next()
+        {
+            crate_names
+                .entry(dir.replace('-', "_"))
+                .or_insert_with(|| root.clone());
+        }
+    }
+
+    // 3. Resolve every file's imports once: the call tier-2 needs the imported files.
+    let mut imports_of: HashMap<String, Vec<String>> = HashMap::new();
+    for (rel, f) in facts {
+        let own_root = crate_root_of(rel).to_string();
+        let own_mod = amem_codeidx::module_of(rel);
+        let mut out = Vec::new();
+        for im in &f.imports {
+            if let Some(target) =
+                resolve_module(&im.module, &own_root, &own_mod, &modules, &crate_names)
+                && target != *rel
+            {
+                out.push(target);
+            }
+        }
+        out.sort();
+        out.dedup();
+        imports_of.insert(rel.clone(), out);
     }
 
     for (rel, f) in facts {
@@ -371,18 +550,46 @@ fn build_graph(repo: &str, facts: &BTreeMap<String, FileFacts>) -> BuiltGraph {
             );
         }
 
+        let own_root = crate_root_of(rel);
+        let imported = imports_of.get(rel).cloned().unwrap_or_default();
         for call in &f.calls {
             if call.caller.is_empty() {
                 continue;
             }
-            let cands = match callables.get(call.name.as_str()) {
-                Some(c) if c.len() == 1 => c,
-                _ => {
-                    g.unresolved_calls += 1;
-                    continue;
-                }
+            let Some(all) = callables.get(call.name.as_str()) else {
+                g.unresolved_calls += 1;
+                continue;
             };
-            let callee = &cands[0];
+            // tiers: same file -> an imported file -> the caller's crate -> unique across the repo
+            let same_file: Vec<&Candidate> = all.iter().filter(|c| c.file == *rel).collect();
+            let from_import: Vec<&Candidate> = all
+                .iter()
+                .filter(|c| imported.iter().any(|i| i == &c.file))
+                .collect();
+            let same_crate: Vec<&Candidate> =
+                all.iter().filter(|c| c.crate_root == own_root).collect();
+            let pool: Vec<&Candidate> = if same_file.len() == 1 {
+                same_file
+            } else if from_import.len() == 1 {
+                from_import
+            } else if same_crate.len() == 1 {
+                same_crate
+            } else if all.len() == 1 {
+                all.iter().collect()
+            } else if !same_file.is_empty() {
+                same_file
+            } else if !from_import.is_empty() {
+                from_import
+            } else if !same_crate.is_empty() {
+                same_crate
+            } else {
+                Vec::new()
+            };
+            if pool.len() != 1 {
+                g.unresolved_calls += 1;
+                continue;
+            }
+            let callee = &pool[0].node;
             let caller = symbol_node(repo, rel, &call.caller);
             if normalise(&caller) == normalise(callee) {
                 continue;
@@ -390,22 +597,16 @@ fn build_graph(repo: &str, facts: &BTreeMap<String, FileFacts>) -> BuiltGraph {
             push_edge(&mut g, &caller, callee, "calls", RELATION_KIND_CALLS, &item);
         }
 
-        let own_mod = amem_codeidx::module_of(rel);
-        for im in &f.imports {
-            if let Some(target_rel) = resolve_module(&im.module, &own_mod, &modules) {
-                if target_rel == *rel {
-                    continue;
-                }
-                let target = file_node(repo, &target_rel);
-                push_edge(
-                    &mut g,
-                    &file,
-                    &target,
-                    "imports",
-                    RELATION_KIND_IMPORTS,
-                    &item,
-                );
-            }
+        for target_rel in &imported {
+            let target = file_node(repo, target_rel);
+            push_edge(
+                &mut g,
+                &file,
+                &target,
+                "imports",
+                RELATION_KIND_IMPORTS,
+                &item,
+            );
         }
     }
 
@@ -450,24 +651,36 @@ fn push_edge(g: &mut BuiltGraph, from: &str, to: &str, description: &str, kind: 
 }
 
 /// Resolve a `use` path to a file: `crate::a::b::Thing` → the longest module prefix that exists.
-fn resolve_module(path: &str, own: &[String], modules: &HashMap<String, String>) -> Option<String> {
-    let rest = if let Some(r) = path.strip_prefix("crate::") {
-        r.to_string()
+fn resolve_module(
+    path: &str,
+    own_root: &str,
+    own: &[String],
+    modules: &HashMap<(String, String), String>,
+    crate_names: &HashMap<String, String>,
+) -> Option<String> {
+    // (crate root, module path)
+    let (root, rest) = if let Some(r) = path.strip_prefix("crate::") {
+        (own_root.to_string(), r.to_string())
     } else if let Some(r) = path.strip_prefix("self::") {
         let mut base = own.to_vec();
         base.push(r.to_string());
-        base.join("::")
+        (own_root.to_string(), base.join("::"))
     } else if let Some(r) = path.strip_prefix("super::") {
         let mut base = own.to_vec();
         base.pop();
         base.push(r.to_string());
-        base.join("::")
+        (own_root.to_string(), base.join("::"))
     } else {
-        return None;
+        // `use <crate>::...` — only if the first segment names a crate dir in this repo
+        let mut parts = path.splitn(2, "::");
+        let first = parts.next().unwrap_or("");
+        let rest = parts.next()?;
+        let root = crate_names.get(first)?;
+        (root.clone(), rest.to_string())
     };
     let mut parts: Vec<&str> = rest.split("::").collect();
     while !parts.is_empty() {
-        let key = parts.join("::");
+        let key = (root.clone(), parts.join("::"));
         if let Some(rel) = modules.get(&key) {
             return Some(rel.clone());
         }

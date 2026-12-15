@@ -201,3 +201,12 @@ Post-deploy: `phase=ready`, 42 097 items, `canary` OK, `scope=bogus` → 400, wa
 | **NEED-010** | Bridge edges `mentions` (memory item/decision → code symbol) | **next** | a changed file returns the decisions that mention it | Opus review Q3 design note |
 | **NEED-003 / DEF-004 / DEF-005** | Writer freshness: incremental extraction in the idle window (coverage 2.8 %), ledger denominator decision, incremental≡rebuild parity | **open** | coverage rises overnight; parity test | Opus review Q5 ranks 2 and 7 |
 | **OPS-011 / OPS-012** | `amem graph --base-url`; honest canary (`pending-deploy`, `build_id == HEAD && !dirty`, graph-lane/node/path probes) | **open** | falsify proves each new probe can red | Opus review Q7 #2 |
+
+### 2026-12-15 (later) — F4/F9/F10 closed: the code index crosses the client/server seam
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **DEF-017** | **F4**: the service on lnx has no `/projects` and the CLI cannot open the live store, so `amem index` could not run anywhere | **closed** 2026-12-15 | `GET /v1/code/:repo/files` + `POST /v1/code/:repo/facts`; `amem index <path> --base-url …` parses client-side and sends only changed facts; server merges facts, rebuilds the graph delta and reloads the snapshot | `crates/server/src/routes/code.rs`, `crates/server/src/code_cli.rs`; `the_remote_round_trip_matches_the_local_index_and_sends_only_changed_files` (core) and `code_index_routes_accept_facts_and_report_files` (server) |
+| **DEF-018** | **F9/F10**: calls resolved by globally unique final name; module map global (every `lib.rs` was module `""`) | **closed** 2026-12-15 | calls in tiers (same file → imported file → same crate → unique); modules keyed `(crate_root, module)` + cross-crate `use <crate_dir>::` | orki-ng 316 files: calls 3 977 → **6 783**, imports 373 → **664**, unresolved 17 629 → **13 672**; edges 9 364 → 12 461 |
+| **NEED-006 (open rest)** | **F11** case-preserving code identity (`normalise` lowercases, so `mod Foo`/`struct Foo` collapse), **F15** named reconciliation vs orki, **node names with `/` need percent-encoding** in `/v1/graph/node/:name` | **open** | — | Opus review Q3; measured: `demo%3Asrc%2Flib.rs%3A%3Aa` is 200, unencoded is 404 |
+| **OPS-015** | `amem index --base-url` exercised against the LIVE service (end-to-end) | **next** | `amem index /projects/orki-ng --base-url http://10.10.10.217:7420` returns a report and `/v1/graph/node` reaches a code node | after this deploy |

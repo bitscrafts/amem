@@ -1,0 +1,90 @@
+//! Code-index ingestion routes (spec-33 / F4).
+//!
+//! The deployed service runs on a host that has no `/projects` (measured 2026-12-15), and the CLI cannot open
+//! the live store while the service holds it (`Database already open`). So the extractor must run WHERE THE FILES
+//! ARE and the graph must be built where the STORE IS. These two routes are that seam:
+//!
+//! ```text
+//! GET  /v1/code/:repo/files   path -> sha256 of every file the server already has for this repo
+//! POST /v1/code/:repo/facts   { updates: [{path, sha256, facts}], deleted: [path] } -> IndexReport
+//! ```
+//!
+//! The client (`amem index <path> --base-url …`) walks the tree, hashes, parses only the changed files and sends
+//! them. The server merges them into the repo's facts, re-resolves the WHOLE repo (so inbound edges survive an
+//! edit) and writes only the graph delta. The service's in-memory snapshot is reloaded afterwards, so the next
+//! navigation read sees the new nodes.
+
+use axum::Json;
+use axum::extract::{Path, State};
+use serde::{Deserialize, Serialize};
+
+use crate::error::ApiError;
+use crate::state::AppState;
+
+fn graph_enabled(state: &AppState) -> Result<(), ApiError> {
+    if state.entity_graph_enabled {
+        Ok(())
+    } else {
+        Err(ApiError::EntityGraphDisabled)
+    }
+}
+
+/// Validate a repo name: it becomes a prefix of `CODE_FILES` keys and of node names, so a name with the NUL
+/// separator or a slash would forge another repo's rows.
+fn check_repo(repo: &str) -> Result<(), ApiError> {
+    if repo.is_empty() || repo.contains('\0') || repo.contains('/') || repo.contains(':') {
+        return Err(ApiError::BadRequest(format!(
+            "invalid repo name {repo:?}: must be non-empty and contain no '/', ':' or NUL"
+        )));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub struct FilesResponse {
+    pub repo: String,
+    /// repo-relative path -> sha256 of the bytes the server has facts for
+    pub files: std::collections::BTreeMap<String, String>,
+}
+
+/// `GET /v1/code/:repo/files`
+pub async fn code_files(
+    State(state): State<AppState>,
+    Path(repo): Path<String>,
+) -> Result<Json<FilesResponse>, ApiError> {
+    graph_enabled(&state)?;
+    check_repo(&repo)?;
+    let files = state.memory.code_files_index(&repo).await?;
+    Ok(Json(FilesResponse { repo, files }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FactsRequest {
+    #[serde(default)]
+    pub updates: Vec<agent_memory_core::code_index::FileFactsUpdate>,
+    #[serde(default)]
+    pub deleted: Vec<String>,
+}
+
+/// `POST /v1/code/:repo/facts`
+pub async fn code_apply(
+    State(state): State<AppState>,
+    Path(repo): Path<String>,
+    Json(req): Json<FactsRequest>,
+) -> Result<Json<agent_memory_core::code_index::IndexReport>, ApiError> {
+    graph_enabled(&state)?;
+    check_repo(&repo)?;
+    for up in &req.updates {
+        if up.path.contains('\0') || up.path.starts_with('/') {
+            return Err(ApiError::BadRequest(format!(
+                "invalid path {:?}: must be repo-relative with no NUL",
+                up.path
+            )));
+        }
+    }
+    let report = state
+        .memory
+        .code_index_apply(&repo, req.updates, req.deleted)
+        .await?;
+    Ok(Json(report))
+}

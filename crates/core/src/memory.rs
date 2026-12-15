@@ -262,6 +262,33 @@ pub trait MemoryService: Send + Sync {
         ))
     }
 
+    /// spec-33 (F4): the stored code-index facts' hashes for `repo` — `path -> sha256`. The client uses
+    /// this to send only the files whose hash changed.
+    #[cfg(feature = "entity-graph")]
+    async fn code_files_index(
+        &self,
+        _repo: &str,
+    ) -> Result<std::collections::BTreeMap<String, String>> {
+        Err(crate::error::Error::Unsupported(
+            "code_files_index: this MemoryService has no code index".to_string(),
+        ))
+    }
+
+    /// spec-33 (F4): merge the client's facts into `repo`'s code index and rebuild the graph delta.
+    ///
+    /// Default reports [`crate::error::Error::Unsupported`] like the graph reads above.
+    #[cfg(feature = "entity-graph")]
+    async fn code_index_apply(
+        &self,
+        _repo: &str,
+        _updates: Vec<crate::code_index::FileFactsUpdate>,
+        _deleted: Vec<String>,
+    ) -> Result<crate::code_index::IndexReport> {
+        Err(crate::error::Error::Unsupported(
+            "code_index_apply: this MemoryService has no code index".to_string(),
+        ))
+    }
+
     /// spec-24: the graph-RAG retrieval lane. See
     /// [`AgentMemory::graph_lane_retrieve`].
     ///
@@ -1348,6 +1375,40 @@ impl AgentMemory {
     pub async fn entity_graph_topics(&self) -> Result<Vec<crate::entity_graph_nav::TopicEntry>> {
         let snap = self.entity_snapshot();
         tokio::task::block_in_place(|| Ok(crate::entity_graph_nav::topics(snap.corpus_entities())))
+    }
+
+    /// spec-33 (F4): `path -> sha256` for one repo's stored facts — what the client diffs against.
+    #[cfg(feature = "entity-graph")]
+    pub async fn code_files_index(
+        &self,
+        repo: &str,
+    ) -> Result<std::collections::BTreeMap<String, String>> {
+        let repo = repo.to_string();
+        tokio::task::block_in_place(|| {
+            Ok(self
+                .store
+                .code_files_for_repo(&repo)?
+                .into_iter()
+                .map(|(path, st)| (path, st.sha256))
+                .collect())
+        })
+    }
+
+    /// spec-33 (F4): apply a client's facts and swap the in-memory graph so the next read sees them.
+    #[cfg(feature = "entity-graph")]
+    pub async fn code_index_apply(
+        &self,
+        repo: &str,
+        updates: Vec<crate::code_index::FileFactsUpdate>,
+        deleted: Vec<String>,
+    ) -> Result<crate::code_index::IndexReport> {
+        let repo = repo.to_string();
+        let report = tokio::task::block_in_place(|| {
+            crate::code_index::apply_file_facts(&self.store, &repo, &updates, &deleted)
+        })?;
+        // The graph changed: reload so the readers (including navigation) answer from the new snapshot.
+        let _ = self.reload_entity_graph();
+        Ok(report)
     }
 
     /// spec-24: the graph-RAG retrieval lane. Walks the `.items` field every
@@ -2531,6 +2592,24 @@ impl Drop for AgentMemory {
 /// there is a single implementation to update as stages are completed.
 #[async_trait::async_trait]
 impl MemoryService for AgentMemory {
+    #[cfg(feature = "entity-graph")]
+    async fn code_files_index(
+        &self,
+        repo: &str,
+    ) -> Result<std::collections::BTreeMap<String, String>> {
+        AgentMemory::code_files_index(self, repo).await
+    }
+
+    #[cfg(feature = "entity-graph")]
+    async fn code_index_apply(
+        &self,
+        repo: &str,
+        updates: Vec<crate::code_index::FileFactsUpdate>,
+        deleted: Vec<String>,
+    ) -> Result<crate::code_index::IndexReport> {
+        AgentMemory::code_index_apply(self, repo, updates, deleted).await
+    }
+
     async fn store_insight(&self, key: &str, content: &str, metadata: Metadata) -> Result<()> {
         AgentMemory::store_insight(self, key, content, metadata).await
     }

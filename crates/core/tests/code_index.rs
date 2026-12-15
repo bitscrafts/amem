@@ -218,3 +218,85 @@ fn no_item_is_written_for_a_code_file() {
         item.map(|i| i.key)
     );
 }
+
+#[test]
+fn the_remote_round_trip_matches_the_local_index_and_sends_only_changed_files() {
+    // F4: client (collect_updates) + server (apply_file_facts) must produce the same graph as the local
+    // index_repo, and an unchanged tree must send nothing.
+    let repo = tmp("repo-remote");
+    sample_files(&repo);
+    let store_remote = tmp("store-remote");
+    let store_local = tmp("store-local");
+
+    // cold: everything is new
+    let (updates, deleted) =
+        code_index::collect_updates(&repo, &Default::default()).expect("collect");
+    assert_eq!(updates.len(), 2, "both files are new to the server");
+    assert!(deleted.is_empty());
+    let remote_report = {
+        let s = RedbStore::open(&store_remote).expect("open remote store");
+        code_index::apply_file_facts(&s, "demo", &updates, &deleted).expect("apply")
+    };
+    let local_report = {
+        let s = RedbStore::open(&store_local).expect("open local store");
+        code_index::index_repo(&s, &repo, "demo").expect("index")
+    };
+    assert_eq!(remote_report.files, local_report.files);
+    assert_eq!(remote_report.defs, local_report.defs);
+    assert_eq!(
+        remote_report.edges, local_report.edges,
+        "the remote path must build the same graph as the local one"
+    );
+    assert_eq!(remote_report.edge_kinds, local_report.edge_kinds);
+
+    // warm: the server has both hashes -> the client sends nothing
+    let known: std::collections::BTreeMap<String, String> = {
+        let s = RedbStore::open(&store_remote).expect("open");
+        s.code_files_for_repo("demo")
+            .expect("files")
+            .into_iter()
+            .map(|(k, v)| (k, v.sha256))
+            .collect()
+    };
+    let (updates2, deleted2) = code_index::collect_updates(&repo, &known).expect("collect2");
+    assert!(
+        updates2.is_empty() && deleted2.is_empty(),
+        "nothing changed -> nothing sent"
+    );
+
+    // edit one file: exactly one update, and the inbound call survives
+    write(
+        &repo,
+        "crates/demo/src/calc.rs",
+        "pub fn add(a: i32, b: i32) -> i32 { a + b + 1 }\n\npub fn helper() { let _ = add(1, 1); }\n",
+    );
+    let (updates3, deleted3) = code_index::collect_updates(&repo, &known).expect("collect3");
+    assert_eq!(updates3.len(), 1, "only calc.rs changed");
+    assert_eq!(updates3[0].path, "crates/demo/src/calc.rs");
+    assert!(deleted3.is_empty());
+    let r3 = {
+        let s = RedbStore::open(&store_remote).expect("open");
+        code_index::apply_file_facts(&s, "demo", &updates3, &deleted3).expect("apply3")
+    };
+    assert_eq!(r3.reparsed, 1);
+    {
+        let s = RedbStore::open(&store_remote).expect("open");
+        let (_e, rels) = s.dump_entity_graph().expect("dump");
+        assert!(
+            rels.iter()
+                .any(|r| r.kind == "calls" && r.target.contains("calc::add")),
+            "the inbound call must survive the remote edit"
+        );
+    }
+
+    // delete a file: the path is reported deleted and its nodes go
+    std::fs::remove_file(repo.join("crates/demo/src/calc.rs")).expect("rm");
+    let (updates4, deleted4) = code_index::collect_updates(&repo, &known).expect("collect4");
+    assert!(deleted4.contains(&"crates/demo/src/calc.rs".to_string()));
+    assert!(updates4.is_empty());
+    let r4 = {
+        let s = RedbStore::open(&store_remote).expect("open");
+        code_index::apply_file_facts(&s, "demo", &updates4, &deleted4).expect("apply4")
+    };
+    assert_eq!(r4.files, 1);
+}

@@ -79,9 +79,16 @@ pub enum Command {
         /// The repo name used in node identity (`repo:path::symbol`). Defaults to the directory name.
         #[arg(long)]
         repo: Option<String>,
-        /// The store to index into. Must be ABSOLUTE, like every other `--data-dir` here.
+        /// The store to index into (local mode). Must be ABSOLUTE, like every other `--data-dir` here.
         #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
-        data_dir: PathBuf,
+        data_dir: Option<PathBuf>,
+        /// Remote mode (spec-33 F4): index into the running service at this base URL instead of a local
+        /// store. The files are walked and parsed here; only changed facts are sent.
+        #[arg(long)]
+        base_url: Option<String>,
+        /// Bearer token for the remote service, when it requires one.
+        #[arg(long, env = "AGENT_MEMORY_TOKEN")]
+        token: Option<String>,
     },
 
     Metrics {

@@ -384,3 +384,89 @@ async fn the_reader_does_not_change_ranking() {
         "search results must be byte-identical regardless of the entity-graph flag"
     );
 }
+
+/// spec-33 (F4): the ingestion routes. A client sends facts, the server builds the graph, stores the
+/// hashes, and answers the next `files` query with them — so a second run sends nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn code_index_routes_accept_facts_and_report_files() {
+    use agent_memory_core::code_index::parse_rust;
+    let dir = fresh_dir("code-facts");
+    seed_graph(&dir);
+    let router = build_router(make_state(dir, true).await);
+
+    let facts = parse_rust("src/lib.rs", "pub fn a() { b(); }\npub fn b() {}\n");
+    let body = serde_json::json!({
+        "updates": [{"path": "src/lib.rs", "sha256": "sha-a", "facts": facts}],
+        "deleted": []
+    });
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/code/demo/facts")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "POST facts accepted");
+    let report = body_json(resp).await;
+    assert_eq!(report["files"], 1);
+    assert!(
+        report["edges"].as_u64().unwrap_or(0) >= 1,
+        "contains edge built: {report}"
+    );
+
+    // the next GET must list the stored hash for the repo
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/code/demo/files")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let files = body_json(resp).await;
+    assert_eq!(
+        files["files"]["src/lib.rs"], "sha-a",
+        "stored hash is served: {files}"
+    );
+
+    // a repo name that would forge another repo's keys is refused
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/code/bad%2Fname/files")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "slash in repo name is refused"
+    );
+
+    // the code node is addressable through the navigation route after the ingestion
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .uri("/v1/graph/node/demo%3Asrc%2Flib.rs%3A%3Aa")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "the ingested code node is navigable"
+    );
+}

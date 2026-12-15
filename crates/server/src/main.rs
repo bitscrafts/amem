@@ -70,9 +70,17 @@ async fn main() -> anyhow::Result<()> {
                 json,
                 repo,
                 data_dir,
+                base_url,
+                token,
             } => {
-                let code =
-                    agent_memory_server::code_cli::run(path, *json, repo.as_deref(), data_dir);
+                let code = agent_memory_server::code_cli::run(
+                    path,
+                    *json,
+                    repo.as_deref(),
+                    data_dir.as_deref(),
+                    base_url.as_deref(),
+                    token.as_deref(),
+                );
                 std::process::exit(code);
             }
             agent_memory_server::config::Command::Metrics {

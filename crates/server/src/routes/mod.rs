@@ -2,6 +2,8 @@
 //! API" section exactly.
 
 pub mod catalog;
+#[cfg(feature = "entity-graph")]
+mod code;
 pub mod consolidate;
 #[cfg(feature = "entity-graph")]
 pub mod graph_context;
@@ -108,6 +110,7 @@ pub fn build_router(state: AppState) -> Router {
     // spec-24: same pattern, same feature gate, same runtime flag.
     let router = maybe_register_graph_lane_route(router);
     let router = maybe_register_graph_navigation_routes(router);
+    let router = maybe_register_code_routes(router);
 
     router
         // Apply auth middleware to all routes defined above.
@@ -179,5 +182,19 @@ fn maybe_register_graph_navigation_routes(router: Router<AppState>) -> Router<Ap
 
 #[cfg(not(feature = "entity-graph"))]
 fn maybe_register_graph_navigation_routes(router: Router<AppState>) -> Router<AppState> {
+    router
+}
+
+/// spec-33 (F4): the code-index ingestion surface. Same compile-time seam as the graph routes.
+#[cfg(feature = "entity-graph")]
+fn maybe_register_code_routes(router: Router<AppState>) -> Router<AppState> {
+    use axum::routing::{get, post};
+    router
+        .route("/v1/code/:repo/files", get(code::code_files))
+        .route("/v1/code/:repo/facts", post(code::code_apply))
+}
+
+#[cfg(not(feature = "entity-graph"))]
+fn maybe_register_code_routes(router: Router<AppState>) -> Router<AppState> {
     router
 }

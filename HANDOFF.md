@@ -1,5 +1,21 @@
 # HANDOFF — amem
 
+> **2026-12-15 (later) — F4/F9/F10 CLOSED: THE CODE INDEX CROSSES THE CLIENT/SERVER SEAM.**
+>
+> - **F4**: the service lives on a host without `/projects` and the CLI cannot open the live store, so the
+>   local `amem index` could not run anywhere real. Now: `GET /v1/code/:repo/files` (path → sha256 the
+>   server holds), `POST /v1/code/:repo/facts` ({updates, deleted} → IndexReport), and
+>   `amem index <path> --base-url http://host:7420` walks + hashes + parses on the client and sends ONLY
+>   the changed files. The server merges into the repo's facts, re-resolves the whole repo, writes the
+>   graph delta and reloads the in-memory snapshot. Both paths end in the same `finish_index`, and a core
+>   test asserts they build the same graph.
+> - **F9/F10**: call resolution now in tiers (same file → imported file → same crate → unique global);
+>   module map keyed `(crate_root, module)` with cross-crate `use <crate_dir>::`. orki-ng (316 files):
+>   calls 3 977 → **6 783**, imports 373 → **664**, unresolved 17 629 → **13 672**, edges 9 364 → 12 461.
+> - Open: F11 (case-preserving code identity), F15 (named reconciliation), node names with `/` need
+>   percent-encoding in `/v1/graph/node/:name` (measured: `%3A`/`%2F` form is 200), live `--base-url`
+>   run (OPS-015).
+
 > **2026-12-15 (night) — F5/F6/F7/F8 CLOSED, CONCEPT GRAPH OFF BY DEFAULT.**
 >
 > - Code graph fixes from the Opus review: `CODE_FILES` keyed `repo\0path` (F5); a deleted file's row and any
