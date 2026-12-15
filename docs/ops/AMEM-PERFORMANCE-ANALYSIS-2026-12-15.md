@@ -9,7 +9,11 @@ live store, not with an opinion about engines.
 
 Store: 42 896 live items, 8 627 entity-graph entities, 14 335 relations, 39 964 vectors.
 
-Live HTTP, median of 5 (`curl -w %{time_total}`, build `0.1.0+fbb571f`, release, 22:0xZ):
+Live HTTP, median of 5 — **after** the NEED-011 work of the same evening (`0.1.0+ad28a6a`, 22:28Z):
+graph-context **7.0 ms**, graph-lane **34.4 ms**, search **5.7 ms**, node **1.9 ms**, topics **9.2 ms**
+(start of the evening, debug build, no snapshot: graph-context 892 ms, graph-lane 758 ms, node 216 ms).
+
+Before the NEED-011 change, on build `0.1.0+fbb571f` (release + snapshot only):
 
 | route | ms |
 |---|---|
@@ -93,7 +97,7 @@ considering a storage swap: measure the hook's ledger write and the upsert path.
 
 | # | change | target | expected |
 |---|---|---|---|
-| 1 | **Precomputed token sets per corpus entity in the snapshot** (NEED-011, done 2026-12-15): `context_for_query_indexed` / `graph_lane_run_indexed` match against token sets instead of re-normalising and re-splitting every entity per request | `context_for_query` 29.0 → **1.7 ms**; `graph_lane_run` 49.8 → **21.5 ms** (same store, release, parity asserted against the dump path) | done — boot build 4.3 → 68.8 ms once |
+| 1 | **Precomputed token sets per corpus entity in the snapshot** (NEED-011, done 2026-12-15): `context_for_query_indexed` / `graph_lane_run_indexed` match against token sets instead of re-normalising and re-splitting every entity per request; the default scope (All) no longer clones the whole graph to reorder it (ad28a6a) | `context_for_query` 29.0 → **1.7 ms**; `graph_lane_run` 49.8 → **21.5 ms**; live graph-context 53.6 → **7.0 ms** | done — boot build 4.3 → 68.8 ms once |
 | 2 | **Adjacency map in the snapshot** (`name -> edge indices`) so `graph_lane_after_ctx` stops rebuilding a `BTreeMap<String, BTreeMap<String, usize>>` from 14 335 relations per request (the remaining 21.5 ms) | graph_lane_run 21.5 ms | expected single-digit ms — **open (NEED-012)** |
 | 3 | **Hydration of graph-lane candidates**: measure the 305 item lookups in redb separately | unknown (part of the 90 ms) | maybe 5–20 ms; batch read if it dominates |
 | 4 | **HNSW persistence** (NEED-004) | 5.15 s at every restart | ~0 |

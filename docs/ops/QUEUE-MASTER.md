@@ -234,3 +234,13 @@ Post-deploy: `phase=ready`, 42 097 items, `canary` OK, `scope=bogus` → 400, wa
 | **DEF-019** | The parallel HNSW rebuild (32 threads, batches) is not deterministic: under load the approximate graph differs run to run, so near-equal heads swap across a restart (`async/item-2` ↔ `async/item-6` at rank 1) | **open** | a rebuild twice on the same vectors yields the same top-k | `_tmp/gate14-20261215.log` (test_search_survives_restart, all-features pass); isolation runs 5/5 pass — only under load |
 | **NEED-013** | Deterministic HNSW rebuild (fixed insertion order / deterministic batching or a load-independent seed), so a restart reproduces the same ranking | **open** | two rebuilds equal | DEF-019 |
 | **DEF-020** (was a test defect) | `test_search_survives_restart` asserted `after[0] == before[0]` on a premise the system does not support ("the head is not tie territory"); replaced by: head within one adjacent swap, the top fused score within 5 % of the pre-restart score (a BM25-only build loses the vector lane's 1/(60+rank) and fails this), and ≥4 of 5 keys shared | **closed** 2026-12-15 | `cargo test -p agent-memory-core --all-features --test integration_persistence test_search_survives_restart` green | `crates/core/tests/integration_persistence.rs`, comment dated 2026-12-15 |
+
+### 2026-12-15 (performance, part 3) — the default scope stops cloning
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **NEED-011 (part 2)** | `ScopeMode::All` cloned 8 627 entities + 14 335 relations per request only to reorder them for a ranking that ignores the order; `entity_graph_scope_counts` built the whole scoped graph for two counts | **closed** 2026-12-15 | live graph-context **7.0 ms** (was 53.6 with 011 part 1, 72 before, 892 in debug); graph-lane **34.4 ms** | deploy7 `_tmp/deploy7-20261215.log`, `0.1.0+ad28a6a` |
+| **NEED-012** | Adjacency map in the snapshot so `graph_lane_after_ctx` stops rebuilding its `BTreeMap<String, BTreeMap<String, usize>>` from 14 335 relations per request (the remaining 21.5 ms of graph-lane CPU) | **next** | graph-lane ≤ 15 ms live | analysis §3 row 2 |
+| **NEED-013 / DEF-019** | Deterministic HNSW rebuild (parallel rebuild is not deterministic under load; near-equal heads swap across restarts) | **open** | two rebuilds equal | gate #14 |
+| **NEED-004** | Persist the HNSW index (boot rebuild 5.15 s for 39 964 vectors in release) | **open** | boot-to-ready ≤ 1 s | journal 22:03:12–18Z |
+| **OPS-017** | Measure the write path (hook ledger row, `/v1/memory/…/insights`) before any storage-engine discussion | **open** | p50/p95 of the two writes | analysis §2.4 |
