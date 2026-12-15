@@ -59,6 +59,8 @@
 //! See this crate's `../CLAUDE.md` for the full statement of this
 //! constraint.
 
+#[cfg(feature = "entity-graph")]
+pub mod code_index;
 pub mod condense;
 pub mod config;
 pub mod conflict;
@@ -71,6 +73,8 @@ pub mod entity_graph_io;
 pub mod entity_graph_nav;
 #[cfg(feature = "entity-graph")]
 pub mod entity_reader;
+#[cfg(feature = "entity-graph")]
+pub mod entity_snapshot;
 pub mod error;
 pub mod eval;
 pub mod fulltext;

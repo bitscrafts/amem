@@ -131,3 +131,8 @@ pub const ENTITY_BY_ITEM: MultimapTableDefinition<&str, &str> =
 /// what a full scan of `RELATION` would make needlessly expensive.
 pub const RELATION_BY_ENTITY: MultimapTableDefinition<&str, &str> =
     MultimapTableDefinition::new("relation_by_entity");
+
+/// One indexed source file of a codebase (spec-33): repo-relative path → bincode of
+/// `crate::code_index::CodeFileState` (content hash + the extractor's facts). The hash is what makes
+/// re-indexing cheap: a file whose bytes are unchanged is not parsed again.
+pub const CODE_FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("code_files");

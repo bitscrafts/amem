@@ -1,5 +1,31 @@
 # HANDOFF — amem
 
+> **2026-12-15 (late) — SPEC-34 (graph in memory) + SPEC-33 (code graph, WIP) + RELEASE DEPLOY.**
+>
+> - **Opus review** (`docs/ops/OPUS-REVIEW-graph-functional-2026-12-15.md`, claude-opus-5-5, 61 citations)
+>   corrected the premise: the concept graph is **OFF in production** (unit + `concept-graph.conf` drop-in) and
+>   failed G1/G2/G3 → dead weight; the entity graph reader works but coverage is **1 184 / 42 660 items (2.8 %)**
+>   because the **writer** last ran at ~1 211 items (HANDOFF:187). Latency: graph-context 0.89 s, graph-lane
+>   0.76 s vs search 0.031 s.
+> - **The bench on a copy of the live store showed the dominant cost was the profile**: the deploy built
+>   a DEBUG binary (284 MiB). Same query: graph-context 504.9 ms debug vs **39.8 ms release**; node_view 0.38 vs
+>   0.13 ms. `scripts/deploy-amem.sh` now builds `--release` (measured change, recorded in spec-34).
+> - **spec-34 implemented**: `EntityGraphSnapshot` in memory (`crates/core/src/entity_snapshot.rs`), built at
+>   boot, swapped whole by `reload_entity_graph()`, all six readers read it instead of a per-request
+>   `dump_entity_graph()`. Parity tests 3/3 (`crates/server/tests/entity_snapshot_parity.rs`), incl. the control
+>   that the old snapshot is NOT updated before the reload. Bench example `entity_snapshot_bench`.
+> - **spec-33 (code graph) WIP, in the same commit**: `crates/codeidx` (syn extractor), `code_index.rs`
+>   (identity `repo:path::symbol`, per-file sha256 facts, delta write, `apply_code_graph_delta`),
+>   `RelationRecord.kind` + legacy deserializer, `CODE_FILES`, `amem index <path>` CLI verb.
+>   Measured on orki-ng (316 .rs files): cold 4.08 s (parse 1.76 + write 2.07), warm 0.50 s (reparsed 0,
+>   skipped_write), 1-file edit 0.55 s; 3 918 defs, 4 552 symbols, 9 364 edges; 5/5 tests.
+>   **Known open defects from the review, not yet fixed: F4** (the service on lnx has no /projects — extraction
+>   must run client-side), **F5** (`CODE_FILES` keyed without the repo), **F6** (deleted file's item/CODE_FILES
+>   row kept), **F7/F8** (code items written raw; code rows flow into corpus readers). Do not treat spec-33 as done.
+> - **Gate #11 green** at 2026-12-15T21:32:13Z: lint 0, fmt 0, 53 binaries/524 passed (workspace),
+>   55/548 (`--all-features`), canary OK (`_tmp/gate11-20261215.log`).
+
+
 **Intervention CLOSED 2026-09-24.** Status: **PRODUCTION READY** (two recorded non-blockers).
 
 > **2026-12-15 — GATE GREEN, DEPLOYED, AND THE GRAPH CAN BE WALKED.** This picks up the session that died at

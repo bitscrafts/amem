@@ -83,6 +83,11 @@ pub struct RelationRecord {
     pub target: String,
     /// Relationship description as extracted (why the two are related).
     pub description: String,
+    /// The edge kind. `related` is the LLM-extracted corpus relation; the code graph (spec-33) uses
+    /// `contains` (file -> symbol, symbol -> nested), `calls`, `imports` and `case_of` (variant -> enum).
+    /// It is part of the edge identity, so one pair may carry `calls` and `imports` without collapsing.
+    #[serde(default = "default_relation_kind")]
+    pub kind: String,
     /// Strength in `[0.0, 1.0]`; when the same pair is seen again the maximum is
     /// kept (a stronger claim is better evidence than a weaker one).
     pub strength: f64,
@@ -91,13 +96,30 @@ pub struct RelationRecord {
     pub items: Vec<String>,
 }
 
+/// The default [`RelationRecord::kind`] for a relation that predates the field: the LLM-extracted
+/// corpus relation. Kept as a function so serde can name it.
+pub fn default_relation_kind() -> String {
+    RELATION_KIND_RELATED.to_string()
+}
+
+/// The kind of an LLM-extracted corpus relation, and the code-graph kinds (spec-33).
+pub const RELATION_KIND_RELATED: &str = "related";
+pub const RELATION_KIND_CONTAINS: &str = "contains";
+pub const RELATION_KIND_CALLS: &str = "calls";
+pub const RELATION_KIND_IMPORTS: &str = "imports";
+pub const RELATION_KIND_CASE_OF: &str = "case_of";
+
 impl RelationRecord {
     /// The multigraph edge id. Relations are directional and multi-edged: the
     /// same pair may legitimately carry two different descriptions from two
     /// items, and collapsing them would lose the second. The description is
-    /// therefore part of the identity.
-    pub fn edge_id(source: &str, target: &str, description: &str) -> String {
-        format!("{source}\u{1}{target}\u{1}{}", normalise(description))
+    /// therefore part of the identity — and so is the KIND, because the same
+    /// pair can be both `calls` and `imports` in the code graph.
+    pub fn edge_id(source: &str, target: &str, description: &str, kind: &str) -> String {
+        format!(
+            "{source}\u{1}{target}\u{1}{kind}\u{1}{}",
+            normalise(description)
+        )
     }
 }
 
@@ -188,7 +210,7 @@ impl GraphBuilder {
             if sk.is_empty() || tk.is_empty() || sk == tk {
                 continue;
             }
-            let id = RelationRecord::edge_id(&sk, &tk, desc);
+            let id = RelationRecord::edge_id(&sk, &tk, desc, RELATION_KIND_RELATED);
             let entry = self
                 .relations
                 .entry(id.clone())
@@ -196,6 +218,7 @@ impl GraphBuilder {
                     source: sk,
                     target: tk,
                     description: desc.trim().to_string(),
+                    kind: RELATION_KIND_RELATED.to_string(),
                     strength: *strength,
                     ..Default::default()
                 });

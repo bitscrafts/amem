@@ -1,0 +1,12 @@
+[package]
+name = "amem-codeidx"
+version.workspace = true
+edition.workspace = true
+description = "Rust source extraction for amem's code graph: files, symbols, calls, imports, enum cases. Pure; no store, no network, no node/python."
+publish = false
+
+[dependencies]
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+sha2 = "0.11"
+serde = { version = "1", features = ["derive"] }

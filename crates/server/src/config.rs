@@ -66,6 +66,24 @@ pub enum Command {
         action: GraphNavAction,
     },
 
+    /// spec-33: index a CODEBASE into this store — files, symbols and the typed relations between them
+    /// (`contains`, `calls`, `imports`, `case_of`), so any session answers "what does this change touch?"
+    /// from amem alone.
+    #[cfg(feature = "entity-graph")]
+    Index {
+        /// Root of the codebase to index (its `.rs` files; build output and scratch are skipped).
+        path: PathBuf,
+        /// Emit one JSON object instead of the tab-separated lines.
+        #[arg(long)]
+        json: bool,
+        /// The repo name used in node identity (`repo:path::symbol`). Defaults to the directory name.
+        #[arg(long)]
+        repo: Option<String>,
+        /// The store to index into. Must be ABSOLUTE, like every other `--data-dir` here.
+        #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
+        data_dir: PathBuf,
+    },
+
     Metrics {
         /// Print the trend report instead of writing to the series.
         ///

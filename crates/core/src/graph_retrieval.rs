@@ -280,7 +280,8 @@ pub fn match_relations(
     matched.retain(|(ri, _)| !relations[*ri].items.is_empty());
     stats.zero_evidence_skipped = before - matched.len();
 
-    let edge = |r: &RelationRecord| RelationRecord::edge_id(&r.source, &r.target, &r.description);
+    let edge =
+        |r: &RelationRecord| RelationRecord::edge_id(&r.source, &r.target, &r.description, &r.kind);
     matched.sort_by(|(a, ta), (b, tb)| {
         let (ra, rb) = (&relations[*a], &relations[*b]);
         tb.len()

@@ -394,6 +394,12 @@ pub struct AgentMemory {
     /// maintained. See `MemoryConfig::concept_graph_enabled` — nothing reads
     /// the graph in production, so this removes pure cost and changes nothing.
     graph_enabled: bool,
+    /// spec-34: the materialised entity graph in memory. Every reader used to call
+    /// `dump_entity_graph()` per request (full scan + bincode decode of ENTITY/RELATION);
+    /// measured 0.89 s graph-context, 0.76 s graph-lane. Read through `entity_snapshot()`;
+    /// swapped whole by `reload_entity_graph()`, never mutated in place.
+    #[cfg(feature = "entity-graph")]
+    entity_snapshot: std::sync::RwLock<std::sync::Arc<crate::entity_snapshot::EntityGraphSnapshot>>,
     /// Active embedding model.
     embedder: Box<dyn Embedder>,
     /// Number of documents indexed into `fulltext` since the last commit.
@@ -643,6 +649,26 @@ impl AgentMemory {
             );
         }
 
+        // spec-34: decode the entity graph ONCE, here, so no request pays a table scan.
+        #[cfg(feature = "entity-graph")]
+        let entity_snapshot = {
+            let started = std::time::Instant::now();
+            let (entities, relations) = tokio::task::block_in_place(|| store.dump_entity_graph())?;
+            let n = entities.len();
+            let r = relations.len();
+            let ms = started.elapsed().as_millis();
+            tracing::info!(
+                entities = n,
+                relations = r,
+                ms,
+                "entity graph snapshot loaded at boot"
+            );
+            std::sync::RwLock::new(std::sync::Arc::new(
+                crate::entity_snapshot::EntityGraphSnapshot::from_dump(entities, relations, 1)
+                    .with_build_ms(ms),
+            ))
+        };
+
         // Attempt to load an optional LLM config from the data directory.
         // A missing file is not an error — Layer 3 is simply inactive.
         #[cfg(feature = "llm")]
@@ -667,6 +693,8 @@ impl AgentMemory {
             Self {
                 index_phase: std::sync::atomic::AtomicU8::new(if defer_rebuild { 0 } else { 1 }),
                 graph_enabled,
+                #[cfg(feature = "entity-graph")]
+                entity_snapshot,
                 store,
                 vector,
                 fulltext,
@@ -1167,6 +1195,51 @@ impl AgentMemory {
     ///
     /// An empty or never-loaded graph returns an empty [`GraphContext`]
     /// rather than an error — the reader must work with the feature
+    /// The underlying store, for the callers that own a write the service does not wrap
+    /// (`entity-graph load`, tests seeding a graph). Read-mostly: the service keeps in-memory
+    /// indexes in sync only for the paths it exposes, so a write through this handle must be
+    /// followed by `reload_entity_graph`.
+    pub fn store(&self) -> &RedbStore {
+        &self.store
+    }
+
+    /// spec-34: the current in-memory entity-graph snapshot (cheap: one Arc clone).
+    #[cfg(feature = "entity-graph")]
+    fn entity_snapshot(&self) -> std::sync::Arc<crate::entity_snapshot::EntityGraphSnapshot> {
+        match self.entity_snapshot.read() {
+            Ok(guard) => std::sync::Arc::clone(&guard),
+            Err(poisoned) => std::sync::Arc::clone(&poisoned.into_inner()),
+        }
+    }
+
+    /// spec-34: re-read the entity graph from the store and swap the snapshot.
+    ///
+    /// Call after anything that rewrote `ENTITY`/`RELATION` in this process (an `entity-graph load`,
+    /// a test that seeds a graph). A load in ANOTHER process is not seen here: the service restarts
+    /// after a `load`, and the boot build is the load. Returns the entity count of the new snapshot.
+    #[cfg(feature = "entity-graph")]
+    pub fn reload_entity_graph(&self) -> Result<usize> {
+        let started = std::time::Instant::now();
+        let (entities, relations) = self.store.dump_entity_graph()?;
+        let n = entities.len();
+        let generation = self.entity_snapshot().generation() + 1;
+        let ms = started.elapsed().as_millis();
+        let snap =
+            crate::entity_snapshot::EntityGraphSnapshot::from_dump(entities, relations, generation)
+                .with_build_ms(ms);
+        match self.entity_snapshot.write() {
+            Ok(mut g) => *g = std::sync::Arc::new(snap),
+            Err(poisoned) => *poisoned.into_inner() = std::sync::Arc::new(snap),
+        }
+        tracing::info!(
+            entities = n,
+            generation,
+            ms,
+            "entity graph snapshot reloaded"
+        );
+        Ok(n)
+    }
+
     /// half-built, and "the graph knows nothing" is data, not a failure.
     #[cfg(feature = "entity-graph")]
     pub async fn entity_graph_context(
@@ -1178,12 +1251,18 @@ impl AgentMemory {
     ) -> Result<crate::entity_reader::GraphContext> {
         let query = query.to_string();
         let topic = topic.to_string();
+        // spec-34: read the in-memory snapshot, not a per-request table dump.
+        let snap = self.entity_snapshot();
         tokio::task::block_in_place(|| {
-            let (entities, relations) = self.store.dump_entity_graph()?;
             // DEF-003: `:topic` used to be accepted and ignored. It is applied here, before selection, so the `k`
             // entities the caller gets are the `k` that belong to the topic first — scoping after selection would
             // return fewer than `k` whenever the topic is narrow.
-            let scoped = crate::entity_graph_nav::scope_graph(&entities, &relations, &topic, mode);
+            let scoped = crate::entity_graph_nav::scope_graph(
+                snap.entities(),
+                snap.relations(),
+                &topic,
+                mode,
+            );
             let cfg = crate::entity_reader::ReaderConfig {
                 max_entities: k,
                 ..Default::default()
@@ -1205,9 +1284,14 @@ impl AgentMemory {
         mode: crate::entity_graph_nav::ScopeMode,
     ) -> Result<(usize, usize)> {
         let topic = topic.to_string();
+        let snap = self.entity_snapshot();
         tokio::task::block_in_place(|| {
-            let (entities, relations) = self.store.dump_entity_graph()?;
-            let scoped = crate::entity_graph_nav::scope_graph(&entities, &relations, &topic, mode);
+            let scoped = crate::entity_graph_nav::scope_graph(
+                snap.entities(),
+                snap.relations(),
+                &topic,
+                mode,
+            );
             Ok((scoped.in_scope, scoped.total))
         })
     }
@@ -1224,10 +1308,14 @@ impl AgentMemory {
         limit: usize,
     ) -> Result<Option<crate::entity_graph_nav::NodeView>> {
         let name = name.to_string();
+        let snap = self.entity_snapshot();
         tokio::task::block_in_place(|| {
-            let (entities, relations) = self.store.dump_entity_graph()?;
             Ok(crate::entity_graph_nav::node_view(
-                &name, &entities, &relations, depth, limit,
+                &name,
+                snap.entities(),
+                snap.relations(),
+                depth,
+                limit,
             ))
         })
     }
@@ -1242,13 +1330,13 @@ impl AgentMemory {
         max_visited: usize,
     ) -> Result<crate::entity_graph_nav::PathView> {
         let (from, to) = (from.to_string(), to.to_string());
+        let snap = self.entity_snapshot();
         tokio::task::block_in_place(|| {
-            let (entities, relations) = self.store.dump_entity_graph()?;
             Ok(crate::entity_graph_nav::shortest_path(
                 &from,
                 &to,
-                &entities,
-                &relations,
+                snap.entities(),
+                snap.relations(),
                 max_hops,
                 max_visited,
             ))
@@ -1258,10 +1346,8 @@ impl AgentMemory {
     /// spec-31: the topics present in the graph, derived from the item keys each entity carries.
     #[cfg(feature = "entity-graph")]
     pub async fn entity_graph_topics(&self) -> Result<Vec<crate::entity_graph_nav::TopicEntry>> {
-        tokio::task::block_in_place(|| {
-            let (entities, _relations) = self.store.dump_entity_graph()?;
-            Ok(crate::entity_graph_nav::topics(&entities))
-        })
+        let snap = self.entity_snapshot();
+        tokio::task::block_in_place(|| Ok(crate::entity_graph_nav::topics(snap.entities())))
     }
 
     /// spec-24: the graph-RAG retrieval lane. Walks the `.items` field every
@@ -1317,13 +1403,14 @@ impl AgentMemory {
         lane: crate::graph_retrieval::LaneConfig,
     ) -> Result<GraphLaneOutcome> {
         let query = query.to_string();
+        let snap = self.entity_snapshot();
         tokio::task::block_in_place(|| {
-            let (entities, relations) = self.store.dump_entity_graph()?;
+            let (entities, relations) = (snap.entities(), snap.relations());
             let (candidates, mut stats, matched_relations) =
                 crate::graph_retrieval::graph_lane_run(
                     &query,
-                    &entities,
-                    &relations,
+                    entities,
+                    relations,
                     crate::entity_reader::ReaderConfig::default(),
                     lane,
                 )

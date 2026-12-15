@@ -355,6 +355,7 @@ mod scope_tests {
             source: a.to_string(),
             target: b.to_string(),
             description: format!("{a} relates to {b}"),
+            kind: "related".to_string(),
             strength,
             items: vec![format!("workspace/{a}")],
         }
@@ -443,6 +444,7 @@ mod tests {
             source: a.to_string(),
             target: b.to_string(),
             description: format!("{a} relates to {b}"),
+            kind: "related".to_string(),
             strength,
             items: vec![format!("workspace/{a}")],
         }

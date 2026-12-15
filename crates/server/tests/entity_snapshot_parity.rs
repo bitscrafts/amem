@@ -1,0 +1,181 @@
+//! spec-34 acceptance: the in-memory entity-graph snapshot equals the store's dump, and a reload
+//! swaps it.
+//!
+//! The parity half is the gate the Opus review asked for (Q7 #1): the snapshot must answer exactly
+//! what the table dump answered, checked through the same pure functions the routes call. The
+//! reload half is the control — without it, a test that never reloads would pass against a stale
+//! snapshot forever.
+
+#![cfg(all(feature = "entity-graph", feature = "llm"))]
+
+use std::path::{Path, PathBuf};
+
+use agent_memory_core::AgentMemory;
+use agent_memory_core::config::{MemoryConfig, VectorBackendKind};
+use agent_memory_core::embedder::MockEmbedder;
+use agent_memory_core::entity_graph::GraphBuilder;
+use agent_memory_core::entity_graph_nav::{ScopeMode, node_view, shortest_path, topics};
+use agent_memory_core::entity_reader::{ReaderConfig, context_for_query};
+use agent_memory_core::store::RedbStore;
+
+fn fresh_dir(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("_tmp")
+        .join("entity_snapshot_parity")
+        .join(name);
+    if dir.exists() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    std::fs::create_dir_all(&dir).expect("create tmp dir");
+    dir
+}
+
+fn config_for(data_dir: PathBuf) -> MemoryConfig {
+    MemoryConfig {
+        data_dir,
+        embedding_dim: 8,
+        calibration_sample_size: 4,
+        vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: false,
+    }
+}
+
+fn seed_two(
+    dir: &Path,
+) -> (
+    Vec<agent_memory_core::entity_graph::EntityRecord>,
+    Vec<agent_memory_core::entity_graph::RelationRecord>,
+) {
+    let store = RedbStore::open(dir).expect("open");
+    let mut b = GraphBuilder::new();
+    b.add_item(
+        "item/pi",
+        &[
+            ("Pi".into(), "TOOL".into(), "an agent CLI tool".into()),
+            ("Ollama".into(), "TOOL".into(), "the LLM provider".into()),
+        ],
+        &[("Pi".into(), "Ollama".into(), "pi uses ollama".into(), 0.9)],
+    );
+    let (entities, relations, _stats) = b.finish();
+    store
+        .replace_entity_graph(&entities, &relations)
+        .expect("seed");
+    (entities, relations)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn snapshot_answers_the_same_as_the_dump_after_boot() {
+    let dir = fresh_dir("parity");
+    let (entities, relations) = seed_two(&dir);
+    let memory = AgentMemory::new(config_for(dir.clone()), Box::new(MockEmbedder::new(8)))
+        .await
+        .expect("AgentMemory::new");
+    assert!(!entities.is_empty(), "the seed produced entities");
+
+    // node_view through the service (which reads the snapshot) vs through the dump
+    let via_service = memory
+        .entity_graph_node("Pi", 1, 10)
+        .await
+        .expect("node")
+        .expect("Pi exists");
+    let via_dump = node_view("Pi", &entities, &relations, 1, 10).expect("dump node");
+    assert_eq!(
+        serde_json::to_value(&via_service).unwrap(),
+        serde_json::to_value(&via_dump).unwrap(),
+        "node_view must not depend on whether the graph came from memory or a dump"
+    );
+
+    // topics
+    assert_eq!(
+        serde_json::to_value(memory.entity_graph_topics().await.expect("topics")).unwrap(),
+        serde_json::to_value(topics(&entities)).unwrap()
+    );
+
+    // path
+    let p = memory
+        .entity_graph_path("Pi", "Ollama", 3, 10_000)
+        .await
+        .expect("path");
+    let q = shortest_path("Pi", "Ollama", &entities, &relations, 3, 10_000);
+    assert_eq!(
+        serde_json::to_value(&p).unwrap(),
+        serde_json::to_value(&q).unwrap()
+    );
+
+    // graph-context
+    let ctx = memory
+        .entity_graph_context("pi ollama provider", 5, "", ScopeMode::All)
+        .await
+        .expect("context");
+    let direct = context_for_query(
+        "pi ollama provider",
+        &entities,
+        &relations,
+        ReaderConfig {
+            max_entities: 5,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        ctx.render(),
+        direct.render(),
+        "the injected context must be identical"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reload_swaps_the_snapshot_to_the_new_graph() {
+    let dir = fresh_dir("reload");
+    let _ = seed_two(&dir);
+    let memory = AgentMemory::new(config_for(dir.clone()), Box::new(MockEmbedder::new(8)))
+        .await
+        .expect("AgentMemory::new");
+    assert!(
+        memory
+            .entity_graph_node("Zeta", 1, 5)
+            .await
+            .expect("node")
+            .is_none(),
+        "Zeta is not in the graph yet"
+    );
+
+    // write a NEW graph through the service's own store handle, as an in-process load does
+    let mut b = GraphBuilder::new();
+    b.add_item(
+        "item/z",
+        &[("Zeta".into(), "CONCEPT".into(), "added after boot".into())],
+        &[],
+    );
+    let (entities, relations, _stats) = b.finish();
+    memory
+        .store()
+        .replace_entity_graph(&entities, &relations)
+        .expect("rewrite");
+
+    // before the reload the snapshot still holds the old graph — this is the control
+    assert!(
+        memory
+            .entity_graph_node("Zeta", 1, 5)
+            .await
+            .expect("node")
+            .is_none(),
+        "the snapshot must not see a store write until it is reloaded"
+    );
+
+    let n = memory.reload_entity_graph().expect("reload");
+    assert_eq!(n, entities.len());
+    let view = memory
+        .entity_graph_node("Zeta", 1, 5)
+        .await
+        .expect("node")
+        .expect("Zeta after reload");
+    assert_eq!(view.name, "Zeta");
+}
+
+#[test]
+fn an_empty_snapshot_is_not_an_error() {
+    let s = agent_memory_core::entity_snapshot::EntityGraphSnapshot::empty();
+    assert!(s.is_empty());
+    assert_eq!(s.len(), 0);
+    assert!(s.entity("anything").is_none());
+}

@@ -7,6 +7,7 @@ license.workspace = true
 description = "Pure-Rust persistent memory library for agentic LLM systems: hybrid (BM25 + vector + graph) retrieval, quantized embedded vector storage, qdrant-ready remote backend, decay-based consolidation."
 
 [dependencies]
+amem-codeidx = { path = "../codeidx" }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

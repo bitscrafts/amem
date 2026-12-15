@@ -64,6 +64,17 @@ async fn main() -> anyhow::Result<()> {
                 let code = agent_memory_server::graph_cli::run(action);
                 std::process::exit(code);
             }
+            #[cfg(feature = "entity-graph")]
+            agent_memory_server::config::Command::Index {
+                path,
+                json,
+                repo,
+                data_dir,
+            } => {
+                let code =
+                    agent_memory_server::code_cli::run(path, *json, repo.as_deref(), data_dir);
+                std::process::exit(code);
+            }
             agent_memory_server::config::Command::Metrics {
                 report,
                 append,

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Deploy amem to lnx: build the release binary, prove what it contains, swap it in atomically, restart, and verify the
+# Deploy amem to lnx: build the release binary (since 2026-12-15), prove what it contains, swap it in atomically, restart, and verify the
 # surfaces that matter. Supersedes `deploy-amem-heal.sh`, which was written for one heal and hard-codes its name.
 #
 # WHY EACH STEP IS HERE (all measured, none decorative):
-#   1. build release            — the service runs the release binary; a debug build is 281 MiB and behaves differently
-#                                 under load.
+#   1. build release            — the service runs the RELEASE binary since 2026-12-15; the debug build is 284 MiB and
+#                                 measured 12x slower on graph-context (504.9 ms vs 39.8 ms, same store, same query).
 #   2. verify the binary        — `grep -c graph-lane` is the check that caught a 40-day outage (DEF-001): a binary can
 #                                 build, install and serve while missing the feature the deployment exists for.
 #   3. back up the live binary  — dated, never overwritten. A rollback that needs a rebuild is not a rollback.
@@ -57,15 +57,16 @@ export PATH=/usr/local/cargo/bin:$PATH
 REMOTE_BIN="$REMOTE_HOME/.local/bin/amem"
 
 say "1/6 build the binary in the profile the service actually runs"
-# DEBUG, not release: the live binary is 295 672 512 bytes with the same sha256 as `_cache/targets/debug/amem`
-# (measured 2026-12-14), and every number this service has — 326 s boot, ~121 vectors/s, the 2.8 s graph-context under
-# load — was measured on that profile. Switching profile is a deliberate change with its own measurement, not a
-# side-effect of a deploy.
-if ! cargo build -p agent-memory-server 2>&1 | tail -2; then
+# RELEASE since 2026-12-15. The live binary was a DEBUG build (284 MiB) for a month, and the numbers the graph was
+# blamed for were debug numbers: measured on a copy of the live store (8 627 entities, 14 335 relations) with the
+# same code, graph-context is 504.9 ms per request in debug and 39.8 ms in release (node_view 0.38 vs 0.13 ms).
+# The profile change is a deliberate change WITH its own measurement, which is this one; the bench is
+# `cargo run --release -p agent-memory-core --features entity-graph --example entity_snapshot_bench -- <copy>`.
+if ! cargo build --release -p agent-memory-server 2>&1 | tail -2; then
     refuse "build failed"
 fi
-BIN="/projects/_cache/targets/debug/$BIN_NAME"
-[ -x "$BIN" ] || refuse "debug binary not found at $BIN"
+BIN="/projects/_cache/targets/release/$BIN_NAME"
+[ -x "$BIN" ] || refuse "release binary not found at $BIN"
 say "    built $BIN ($(stat -c%s "$BIN") bytes, sha256 $(sha256sum "$BIN" | cut -c1-16)…)"
 
 say "2/6 verify the binary carries what it must"

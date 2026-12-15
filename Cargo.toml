@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/codeidx",
     "crates/core",
     "crates/mcp",
     "crates/server",

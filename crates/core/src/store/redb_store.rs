@@ -1444,7 +1444,7 @@ impl RedbStore {
             let mut rt = wtx.open_table(schema::RELATION)?;
             rt.retain(|_, _| false)?;
             for r in relations {
-                let id = RelationRecord::edge_id(&r.source, &r.target, &r.description);
+                let id = RelationRecord::edge_id(&r.source, &r.target, &r.description, &r.kind);
                 rt.insert(id.as_str(), bincode::serialize(r)?.as_slice())?;
                 counts.relations += 1;
             }
@@ -1461,7 +1461,7 @@ impl RedbStore {
         {
             let mut re = wtx.open_multimap_table(schema::RELATION_BY_ENTITY)?;
             for r in relations {
-                let id = RelationRecord::edge_id(&r.source, &r.target, &r.description);
+                let id = RelationRecord::edge_id(&r.source, &r.target, &r.description, &r.kind);
                 re.insert(r.source.as_str(), id.as_str())?;
                 re.insert(r.target.as_str(), id.as_str())?;
             }
@@ -1498,10 +1498,40 @@ impl RedbStore {
         if let Ok(t) = rtx.open_table(schema::RELATION) {
             for row in t.iter()? {
                 let (_, v) = row?;
-                relations.push(bincode::deserialize(v.value())?);
+                relations.push(Self::deserialize_relation(v.value())?);
             }
         }
         Ok((entities, relations))
+    }
+
+    /// Read one `RELATION` row, tolerating a row written before `kind` existed (spec-33).
+    ///
+    /// `bincode` is positional: a row serialised from the five-field `RelationRecord` cannot be read as the
+    /// six-field one, and a corpus graph built yesterday would refuse to load — an upgrade that breaks the
+    /// store it is meant to open. The legacy shape is read through a five-field mirror and the kind becomes
+    /// `related`, which is what it was.
+    fn deserialize_relation(bytes: &[u8]) -> Result<crate::entity_graph::RelationRecord> {
+        use crate::entity_graph::RelationRecord;
+        if let Ok(r) = bincode::deserialize::<RelationRecord>(bytes) {
+            return Ok(r);
+        }
+        #[derive(serde::Deserialize)]
+        struct LegacyRelation {
+            source: String,
+            target: String,
+            description: String,
+            strength: f64,
+            items: Vec<String>,
+        }
+        let l: LegacyRelation = bincode::deserialize(bytes)?;
+        Ok(RelationRecord {
+            source: l.source,
+            target: l.target,
+            description: l.description,
+            kind: crate::entity_graph::RELATION_KIND_RELATED.to_string(),
+            strength: l.strength,
+            items: l.items,
+        })
     }
 
     /// `amem entity-graph status` (spec-12 R5): counts PLUS corpus coverage,
@@ -1528,6 +1558,110 @@ impl RedbStore {
             items_with_entity: items_with_entity.len(),
             items_total,
         })
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Code graph (spec-33). Files, symbols and typed relations indexed from a codebase, kept in
+    // the SAME ENTITY/RELATION tables as the corpus graph so any session answers from one place.
+    // ------------------------------------------------------------------------------------------
+
+    /// Every indexed file's state, by repo-relative path.
+    pub fn code_files_all(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, crate::code_index::CodeFileState>> {
+        use crate::store::schema;
+        let rtx = self.db_handle().begin_read()?;
+        let mut out = std::collections::BTreeMap::new();
+        if let Ok(t) = rtx.open_table(schema::CODE_FILES) {
+            for row in t.iter()? {
+                let (k, v) = row?;
+                if let Ok(state) =
+                    bincode::deserialize::<crate::code_index::CodeFileState>(v.value())
+                {
+                    out.insert(k.value().to_string(), state);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Apply a code-graph DELTA in one transaction (spec-33).
+    ///
+    /// The first version scanned `ENTITY` and `RELATION` for code-owned rows and rewrote them all; measured on
+    /// `orki-ng` (316 files, 3 918 defs, 9 364 edges) that write cost **3.3 s** for a one-file edit, against a bar
+    /// of 2 × 1 022 ms. This one deletes and inserts only the rows the caller says changed, so a one-file edit
+    /// writes the delta and a no-file edit writes nothing (the caller skips the call entirely).
+    ///
+    /// `delete_entities` are normalised entity keys, `delete_relations` are relation ids from
+    /// `RelationRecord::edge_id`. The corpus graph — `related` edges and the entities behind them — is never in
+    /// either list, so an index run cannot damage it.
+    pub fn apply_code_graph_delta(
+        &self,
+        delete_entities: &[String],
+        delete_relations: &[String],
+        entities: &[crate::entity_graph::EntityRecord],
+        relations: &[crate::entity_graph::RelationRecord],
+        items: &[crate::types::MemoryItem],
+        states: &std::collections::BTreeMap<String, crate::code_index::CodeFileState>,
+    ) -> Result<()> {
+        use crate::entity_graph::{RelationRecord, normalise};
+        use crate::store::schema;
+
+        let wtx = self.db_handle().begin_write()?;
+        {
+            let mut et = wtx.open_table(schema::ENTITY)?;
+            let mut ib = wtx.open_multimap_table(schema::ENTITY_BY_ITEM)?;
+            for key in delete_entities {
+                if let Ok(Some(old)) = et.remove(key.as_str())
+                    && let Ok(rec) =
+                        bincode::deserialize::<crate::entity_graph::EntityRecord>(old.value())
+                {
+                    for item in &rec.items {
+                        let _ = ib.remove(item.as_str(), key.as_str());
+                    }
+                }
+            }
+            for e in entities {
+                let key = normalise(&e.name);
+                et.insert(key.as_str(), bincode::serialize(e)?.as_slice())?;
+                for item in &e.items {
+                    ib.insert(item.as_str(), key.as_str())?;
+                }
+            }
+        }
+        {
+            let mut rt = wtx.open_table(schema::RELATION)?;
+            let mut re = wtx.open_multimap_table(schema::RELATION_BY_ENTITY)?;
+            for id in delete_relations {
+                if let Ok(Some(old)) = rt.remove(id.as_str())
+                    && let Ok(rec) =
+                        bincode::deserialize::<crate::entity_graph::RelationRecord>(old.value())
+                {
+                    let _ = re.remove(rec.source.as_str(), id.as_str());
+                    let _ = re.remove(rec.target.as_str(), id.as_str());
+                }
+            }
+            for r in relations {
+                let id = RelationRecord::edge_id(&r.source, &r.target, &r.description, &r.kind);
+                rt.insert(id.as_str(), bincode::serialize(r)?.as_slice())?;
+                re.insert(r.source.as_str(), id.as_str())?;
+                re.insert(r.target.as_str(), id.as_str())?;
+            }
+        }
+        {
+            let mut it = wtx.open_table(schema::ITEMS)?;
+            for item in items {
+                it.insert(item.key.as_str(), bincode::serialize(item)?.as_slice())?;
+            }
+        }
+        {
+            let mut cf = wtx.open_table(schema::CODE_FILES)?;
+            for (path, state) in states {
+                cf.insert(path.as_str(), bincode::serialize(state)?.as_slice())?;
+            }
+        }
+        wtx.commit()?;
+        Ok(())
     }
 
     /// Read the entity graph's size straight from the tables.
