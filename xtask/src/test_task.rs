@@ -54,7 +54,7 @@ pub fn run_test(extra_args: &[String]) -> ExitCode {
         summarize_test_results(&out1)
     );
     if !ok1 {
-        print_tail(&out1);
+        print_failures(&out1);
     }
 
     // A leading `--` (the idiomatic separator: "everything after this is
@@ -93,7 +93,7 @@ pub fn run_test(extra_args: &[String]) -> ExitCode {
         summarize_test_results(&out2)
     );
     if !ok2 {
-        print_tail(&out2);
+        print_failures(&out2);
     }
 
     // MANDATORY, not advisory: no `entity_reader::tests::` line means the
@@ -133,6 +133,47 @@ fn print_matching(out: &str, needle: &str) {
     }
 }
 
+/// Print every failure cargo reported, with the reason, regardless of how stdio interleaved (2026-12-15).
+///
+/// Why this exists: a blocked run used to print only `print_tail`, the last 25 lines of the output — which in a
+/// workspace run are the compile lines of the NEXT binary, so the verdict said "1 failed" and nothing said which
+/// one. Measured: identifying a single failing test took a dozen gate runs and hours of guessing. A gate that
+/// refuses must name the artefact that refused — the same principle as `falsify` naming the planted file.
+///
+/// Ordering matters here: `run_cargo` concatenates stdout and stderr, so cargo's `Running <binary>` lines (stdout)
+/// do NOT sit next to the `test result:` lines (stderr) they belong to. This walks the output order-independently:
+/// it prints every `test result: FAILED` line, then every `---- <test> stdout ----` section (which is where the
+/// panic's file:line and message live), capped so a broken run cannot flood the log.
+fn print_failures(out: &str) {
+    let mut printed = 0usize;
+    for line in out.lines() {
+        if line.trim_start().starts_with("test result: FAILED") {
+            println!("{}", line.trim_start());
+            printed += 1;
+        }
+    }
+    if printed == 0 {
+        println!("(no `test result: FAILED` line — the run failed before a test binary reported)");
+    }
+    let lines: Vec<&str> = out.lines().collect();
+    let mut i = 0usize;
+    let mut sections = 0usize;
+    while i < lines.len() && sections < 6 {
+        if lines[i].starts_with("---- ") && lines[i].contains(" stdout ----") {
+            sections += 1;
+            for line in lines.iter().skip(i).take(18) {
+                println!("{line}");
+                if line.trim_start().starts_with("test result:") {
+                    break;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        i += 1;
+    }
+}
+
 fn run_cargo(args: &[&str]) -> std::io::Result<(bool, String)> {
     let out = Command::new("cargo").args(args).output()?;
     let combined = format!(
@@ -167,7 +208,10 @@ fn summarize_test_results(out: &str) -> String {
         return "<no `test result:` line -- the run may have failed before any test ran>"
             .to_string();
     }
-    format!("{binaries} test binar{ies} run, {passed} passed, {failed} failed", ies = if binaries == 1 { "y" } else { "ies" })
+    format!(
+        "{binaries} test binar{ies} run, {passed} passed, {failed} failed",
+        ies = if binaries == 1 { "y" } else { "ies" }
+    )
 }
 
 /// The integer immediately preceding `word` in `line` (e.g. `count_before("...
@@ -180,14 +224,6 @@ fn count_before(line: &str, word: &str) -> Option<usize> {
         .map(|i| i + 1)
         .unwrap_or(0);
     before[digits_start..].parse().ok()
-}
-
-fn print_tail(out: &str) {
-    let lines: Vec<&str> = out.lines().collect();
-    let start = lines.len().saturating_sub(25);
-    for l in &lines[start..] {
-        println!("  {l}");
-    }
 }
 
 #[cfg(test)]

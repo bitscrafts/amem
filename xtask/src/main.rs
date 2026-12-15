@@ -12,17 +12,31 @@
 //! exists, and `cargo xtask usage-check` proves every declared task is listed and
 //! every listed task exists. A task nobody can find is not a task.
 
+mod canary;
 mod dead_code;
+mod falsify;
+mod features;
 mod gate;
 mod test_task;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: cargo xtask <dead-code [--json]|lint|fmt|usage-check|test|ci>";
+const USAGE: &str = "usage: cargo xtask <dead-code [--json]|lint|fmt|features|canary|usage-check|test|ci|gate|falsify>";
 
 /// Tasks that exist. Kept beside USAGE so a drift between the two is testable.
-const TASKS: &[&str] = &["dead-code", "lint", "fmt", "usage-check", "test", "ci"];
+const TASKS: &[&str] = &[
+    "dead-code",
+    "lint",
+    "fmt",
+    "features",
+    "canary",
+    "usage-check",
+    "test",
+    "ci",
+    "gate",
+    "falsify",
+];
 
 fn repo_root() -> PathBuf {
     // `cargo xtask` runs with CWD = the workspace root; be explicit and verify.
@@ -117,6 +131,9 @@ fn main() -> ExitCode {
         "dead-code" => dead_code::run_dead_code(&root, rest.iter().any(|a| a == "--json")),
         "lint" => gate::run_lint(rest.iter().any(|a| a == "--offline")),
         "fmt" => gate::run_fmt(),
+        "features" => features::run_features(&root),
+        "canary" => canary::run_canary(),
+        "falsify" => falsify::run_falsify(&root),
         "usage-check" => run_usage_check(),
         "test" => test_task::run_test(&rest),
         "ci" => {
@@ -158,6 +175,47 @@ fn main() -> ExitCode {
             } else {
                 ExitCode::from(1)
             }
+        }
+        "gate" => {
+            // THE DEPLOY GATE (2026-12-13). `ci` certifies the repo; `gate` certifies the thing that is actually
+            // running. Two failures cost 40 days: the graph was compiled out of the binary while every repo-side
+            // check was green, and `/health` echoed the configuration instead of the capability. So this aggregate
+            // adds (a) the feature check, which reads the MANIFEST and the BUILT BINARY, and (b) the live canary,
+            // which asks the running service the questions its consumers ask.
+            println!("task\tgate");
+            let root = repo_root();
+            let mut rc = run_usage_check();
+            if rc != ExitCode::SUCCESS {
+                println!("RUN OUTCOME: task=gate verdict=BLOCKED (usage-check)");
+                return rc;
+            }
+            rc = gate::run_lint(false);
+            if rc != ExitCode::SUCCESS {
+                println!("RUN OUTCOME: task=gate verdict=BLOCKED (lint)");
+                return rc;
+            }
+            rc = gate::run_fmt();
+            if rc != ExitCode::SUCCESS {
+                println!("RUN OUTCOME: task=gate verdict=BLOCKED (fmt)");
+                return rc;
+            }
+            rc = features::run_features(&root);
+            if rc != ExitCode::SUCCESS {
+                println!("RUN OUTCOME: task=gate verdict=BLOCKED (features: the configured capability is not in the binary)");
+                return rc;
+            }
+            rc = test_task::run_test(&[]);
+            if rc != ExitCode::SUCCESS {
+                println!("RUN OUTCOME: task=gate verdict=BLOCKED (test)");
+                return rc;
+            }
+            rc = canary::run_canary();
+            if rc != ExitCode::SUCCESS {
+                println!("RUN OUTCOME: task=gate verdict=BLOCKED (canary: the running service does not answer as promised)");
+                return rc;
+            }
+            println!("RUN OUTCOME: task=gate verdict=OK — now stage what you commit and run: bash ~/.config/git/hooks/gate-pass.sh");
+            ExitCode::SUCCESS
         }
         "help" | "--help" | "-h" => {
             println!("{USAGE}");

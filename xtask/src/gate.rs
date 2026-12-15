@@ -162,7 +162,9 @@ pub fn run_lint(offline: bool) -> ExitCode {
         if v.get("reason").and_then(|r| r.as_str()) != Some("compiler-message") {
             continue;
         }
-        let Some(msg) = v.get("message") else { continue };
+        let Some(msg) = v.get("message") else {
+            continue;
+        };
         let level = msg.get("level").and_then(|l| l.as_str()).unwrap_or("");
         // `note` and `help` are attached advice, not findings of their own.
         if level != "warning" && level != "error" {
@@ -317,7 +319,8 @@ pub fn run_fmt() -> ExitCode {
 
 /// Exposed for the self-test: the JSON message shape clippy emits.
 #[cfg(test)]
-pub(crate) fn finding_from_json(line: &str) -> Option<Finding> {    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+pub(crate) fn finding_from_json(line: &str) -> Option<Finding> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
     if v.get("reason").and_then(|r| r.as_str()) != Some("compiler-message") {
         return None;
     }
