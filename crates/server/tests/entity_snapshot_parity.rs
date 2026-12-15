@@ -179,3 +179,57 @@ fn an_empty_snapshot_is_not_an_error() {
     assert_eq!(s.len(), 0);
     assert!(s.entity("anything").is_none());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn code_rows_do_not_leak_into_the_corpus_readers() {
+    // F8: indexing a repo into the same ENTITY/RELATION tables must not change what the hook's
+    // corpus readers see (graph-context, topics, graph-lane). Navigation (node/path) does see it.
+    let dir = fresh_dir("corpus-isolation");
+    seed_two(&dir);
+    let repo = dir.join("code-repo");
+    std::fs::create_dir_all(repo.join("src")).expect("mkdir");
+    std::fs::write(
+        repo.join("src/lib.rs"),
+        "pub struct Widget {\n    pub n: i32,\n}\n\npub fn build_widget() -> Widget {\n    Widget { n: 1 }\n}\n",
+    )
+    .expect("write");
+    {
+        let store = RedbStore::open(&dir).expect("open");
+        let report =
+            agent_memory_core::code_index::index_repo(&store, &repo, "demo").expect("index");
+        assert!(
+            report.files == 1 && report.defs >= 1,
+            "code indexed: {report:?}"
+        );
+    }
+
+    let memory = AgentMemory::new(config_for(dir.clone()), Box::new(MockEmbedder::new(8)))
+        .await
+        .expect("AgentMemory::new");
+
+    // topics: only the corpus topic, never "code"
+    let tops = memory.entity_graph_topics().await.expect("topics");
+    let names: Vec<&str> = tops.iter().map(|t| t.topic.as_str()).collect();
+    assert!(
+        !names.contains(&"code"),
+        "a code topic must not appear in the corpus topics: {names:?}"
+    );
+
+    // graph-context: a query naming the code symbol returns no CODE_* entity
+    let ctx = memory
+        .entity_graph_context("build widget", 5, "", ScopeMode::All)
+        .await
+        .expect("context");
+    let rendered = ctx.render();
+    assert!(
+        !rendered.contains("demo:"),
+        "no code entity may be injected by the corpus reader: {rendered}"
+    );
+
+    // navigation still reaches the code node (the "graph in the graph" surface)
+    let view = memory
+        .entity_graph_node("demo:src/lib.rs::build_widget", 1, 5)
+        .await
+        .expect("node");
+    assert!(view.is_some(), "the code node must be addressable by name");
+}

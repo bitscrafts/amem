@@ -187,3 +187,17 @@ Post-deploy: `phase=ready`, 42 097 items, `canary` OK, `scope=bogus` → 400, wa
 | **OPS-013** | **Deploy builds a release binary** (was debug: 284 MiB; graph-context 504.9 ms debug vs 39.8 ms release, same store/query) | **closed** 2026-12-15 | `scripts/deploy-amem.sh` builds `--release`; live curl loop before (debug) and after (release) | `scripts/deploy-amem.sh:59-70`; bench numbers in spec-34 |
 | **NEED-006** | **Codebase indexing** (spec-33): extractor + index + delta write + `amem index` CLI | **in flight** — code lands, gate green; 5/5 tests; orki-ng measured | warm `reparsed:0` + ≤2× orki; callers agreement | `crates/core/tests/code_index.rs`; **open from the Opus review: F4 (topology), F5 (repo-scoped key), F6 (deleted file rows), F7/F8 (items + corpus readers)** |
 | **NEED-010** | **Bridge edges `mentions`** (memory/decision item → code symbol) — the graphify feature worth taking | **next** | a query for a changed file returns the decisions that mention it | `docs/ops/OPUS-REVIEW-graph-functional-2026-12-15.md` Q3 design note |
+
+### 2026-12-15 (night) — F5/F6/F7/F8 closed, concept graph default off
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **DEF-013** | Code graph: `CODE_FILES` keyed by repo\0path, so two repos cannot collide (F5) | **closed** 2026-12-15 | `two_repos_share_one_store_without_touching_each_other` | `crates/core/tests/code_index.rs` |
+| **DEF-014** | Deleted file left its `CODE_FILES` row (and earlier item) behind (F6) | **closed** 2026-12-15 | `deleting_a_file_removes_its_nodes_edges_and_its_facts_row` | idem |
+| **DEF-015** | Code items written raw into `ITEMS` (no index, Global scope) (F7) | **closed** 2026-12-15 | `no_item_is_written_for_a_code_file`; nothing writes ITEMS for code | `crates/core/src/store/redb_store.rs:apply_code_graph_delta` |
+| **DEF-016** | Code rows flowed into corpus readers (topics showed `code`, hook context could inject code symbols) (F8) | **closed** 2026-12-15 | `code_rows_do_not_leak_into_the_corpus_readers` (corpus view of the snapshot; navigation still sees code) | `crates/server/tests/entity_snapshot_parity.rs` |
+| **OPS-014** | Concept graph default is `false` (was true) and the four stale docs corrected (R-CG, Opus Q2) | **closed** 2026-12-15 | `--concept-graph` default false in `core/config.rs` and `server/config.rs`; docs say OFF + G1/G2/G3 | `crates/core/src/config.rs`, `crates/server/src/config.rs` |
+| **NEED-006 (open rest)** | **F4** client-side extraction + server ingestion (`GET/POST /v1/code/:repo/*`), **F9** scoped call resolution, **F10** module map per crate root, **F11** non-lowercased code identity, **F15** named count reconciliation | **next** | a live `amem index` on a repo the service cannot read; callers recall ≥ 0.9 vs orki | Opus review Q3/Q4 |
+| **NEED-010** | Bridge edges `mentions` (memory item/decision → code symbol) | **next** | a changed file returns the decisions that mention it | Opus review Q3 design note |
+| **NEED-003 / DEF-004 / DEF-005** | Writer freshness: incremental extraction in the idle window (coverage 2.8 %), ledger denominator decision, incremental≡rebuild parity | **open** | coverage rises overnight; parity test | Opus review Q5 ranks 2 and 7 |
+| **OPS-011 / OPS-012** | `amem graph --base-url`; honest canary (`pending-deploy`, `build_id == HEAD && !dirty`, graph-lane/node/path probes) | **open** | falsify proves each new probe can red | Opus review Q7 #2 |

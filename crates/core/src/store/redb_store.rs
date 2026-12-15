@@ -1565,20 +1565,35 @@ impl RedbStore {
     // the SAME ENTITY/RELATION tables as the corpus graph so any session answers from one place.
     // ------------------------------------------------------------------------------------------
 
-    /// Every indexed file's state, by repo-relative path.
-    pub fn code_files_all(
+    /// The composite `CODE_FILES` key: `repo\0path` (F5, 2026-12-15).
+    ///
+    /// Keyed WITHOUT the repo, two repos with the same relative path (`crates/core/src/lib.rs`) shared one row, and
+    /// indexing repo B overwrote repo A's facts; the same path in two codebases collided in the graph too. The NUL
+    /// separator cannot appear in a path, so `repo\0path` is unambiguous and a prefix scan isolates one repo.
+    pub fn code_file_key(repo: &str, path: &str) -> String {
+        format!("{repo}\0{path}")
+    }
+
+    /// Every indexed file's state for ONE repo, by repo-relative path.
+    pub fn code_files_for_repo(
         &self,
+        repo: &str,
     ) -> Result<std::collections::BTreeMap<String, crate::code_index::CodeFileState>> {
         use crate::store::schema;
         let rtx = self.db_handle().begin_read()?;
         let mut out = std::collections::BTreeMap::new();
+        let prefix = format!("{repo}\0");
         if let Ok(t) = rtx.open_table(schema::CODE_FILES) {
             for row in t.iter()? {
                 let (k, v) = row?;
+                let key = k.value();
+                let Some(rel) = key.strip_prefix(&prefix) else {
+                    continue;
+                };
                 if let Ok(state) =
                     bincode::deserialize::<crate::code_index::CodeFileState>(v.value())
                 {
-                    out.insert(k.value().to_string(), state);
+                    out.insert(rel.to_string(), state);
                 }
             }
         }
@@ -1592,16 +1607,23 @@ impl RedbStore {
     /// of 2 × 1 022 ms. This one deletes and inserts only the rows the caller says changed, so a one-file edit
     /// writes the delta and a no-file edit writes nothing (the caller skips the call entirely).
     ///
-    /// `delete_entities` are normalised entity keys, `delete_relations` are relation ids from
-    /// `RelationRecord::edge_id`. The corpus graph — `related` edges and the entities behind them — is never in
-    /// either list, so an index run cannot damage it.
+    /// **No `ITEMS` rows are written** (F7, 2026-12-15): an item written raw here would bypass every index and the
+    /// vector table, and a `Global` item can surface in every topic's search — a ranking change nobody measured. The
+    /// graph and `CODE_FILES` carry the code facts; `delete_items` still removes rows an earlier version wrote.
+    ///
+    /// `delete_entities` are normalised entity keys, `delete_relations` relation ids from `RelationRecord::edge_id`,
+    /// `delete_items` item keys, `delete_files` repo-relative paths whose `CODE_FILES` row must go. The corpus graph
+    /// — `related` edges and their entities — is never in any of these lists.
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_code_graph_delta(
         &self,
+        repo: &str,
         delete_entities: &[String],
         delete_relations: &[String],
+        delete_items: &[String],
+        delete_files: &[String],
         entities: &[crate::entity_graph::EntityRecord],
         relations: &[crate::entity_graph::RelationRecord],
-        items: &[crate::types::MemoryItem],
         states: &std::collections::BTreeMap<String, crate::code_index::CodeFileState>,
     ) -> Result<()> {
         use crate::entity_graph::{RelationRecord, normalise};
@@ -1648,16 +1670,21 @@ impl RedbStore {
                 re.insert(r.target.as_str(), id.as_str())?;
             }
         }
-        {
+        if !delete_items.is_empty() {
             let mut it = wtx.open_table(schema::ITEMS)?;
-            for item in items {
-                it.insert(item.key.as_str(), bincode::serialize(item)?.as_slice())?;
+            for key in delete_items {
+                let _ = it.remove(key.as_str());
             }
         }
         {
             let mut cf = wtx.open_table(schema::CODE_FILES)?;
+            for path in delete_files {
+                let key = Self::code_file_key(repo, path);
+                let _ = cf.remove(key.as_str());
+            }
             for (path, state) in states {
-                cf.insert(path.as_str(), bincode::serialize(state)?.as_slice())?;
+                let key = Self::code_file_key(repo, path);
+                cf.insert(key.as_str(), bincode::serialize(state)?.as_slice())?;
             }
         }
         wtx.commit()?;

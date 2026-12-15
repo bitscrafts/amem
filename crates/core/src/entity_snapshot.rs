@@ -24,6 +24,14 @@ use crate::entity_graph::{EntityRecord, RelationRecord, normalise};
 pub struct EntityGraphSnapshot {
     entities: Vec<EntityRecord>,
     relations: Vec<RelationRecord>,
+    /// Corpora view (F8, 2026-12-15): everything that is NOT a `CODE_*` node and every `related` edge.
+    ///
+    /// The code graph lives in the same tables ("grafo no grafo"), but the corpus readers — the Hermes hook's
+    /// graph-context and graph-lane, the topic index — must not start injecting code symbols or code edges because
+    /// someone indexed a repository: that would be a ranking/injection change with no measurement. The navigation
+    /// readers (`node`, `path`) see the whole graph.
+    corpus_entities: Vec<EntityRecord>,
+    corpus_relations: Vec<RelationRecord>,
     /// Normalised entity name → index into `entities`.
     by_name: HashMap<String, usize>,
     /// Item key → entity indexes that cite it (mirrors `ENTITY_BY_ITEM`, built from the dump).
@@ -54,9 +62,21 @@ impl EntityGraphSnapshot {
                 by_item.entry(item.clone()).or_default().push(i);
             }
         }
+        let corpus_entities: Vec<EntityRecord> = entities
+            .iter()
+            .filter(|e| !e.entity_type.starts_with("CODE_"))
+            .cloned()
+            .collect();
+        let corpus_relations: Vec<RelationRecord> = relations
+            .iter()
+            .filter(|r| r.kind == crate::entity_graph::RELATION_KIND_RELATED)
+            .cloned()
+            .collect();
         Self {
             entities,
             relations,
+            corpus_entities,
+            corpus_relations,
             by_name,
             by_item,
             generation,
@@ -76,6 +96,15 @@ impl EntityGraphSnapshot {
 
     pub fn relations(&self) -> &[RelationRecord] {
         &self.relations
+    }
+
+    /// The corpus graph only: entities that are not `CODE_*`, relations that are `related`.
+    pub fn corpus_entities(&self) -> &[EntityRecord] {
+        &self.corpus_entities
+    }
+
+    pub fn corpus_relations(&self) -> &[RelationRecord] {
+        &self.corpus_relations
     }
 
     pub fn entity(&self, name: &str) -> Option<&EntityRecord> {

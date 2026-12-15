@@ -25,7 +25,6 @@ use crate::entity_graph::{
 };
 use crate::error::Result;
 use crate::store::RedbStore;
-use crate::types::{MemoryItem, MemoryScope, Metadata};
 
 /// One indexed file: its content hash, the extractor's facts, and the rows it owns.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -74,7 +73,7 @@ pub fn index_repo(store: &RedbStore, root: &Path, repo: &str) -> Result<IndexRep
     })?;
 
     let parse_started = std::time::Instant::now();
-    let previous = store.code_files_all()?;
+    let previous = store.code_files_for_repo(repo)?;
     let mut facts: BTreeMap<String, FileFacts> = BTreeMap::new();
     let mut shas: BTreeMap<String, String> = BTreeMap::new();
     let mut parsed = 0usize;
@@ -110,7 +109,8 @@ pub fn index_repo(store: &RedbStore, root: &Path, repo: &str) -> Result<IndexRep
     let mut delete_relations: Vec<String> = Vec::new();
     let mut insert_entities: Vec<EntityRecord> = Vec::new();
     let mut insert_relations: Vec<RelationRecord> = Vec::new();
-    let mut insert_items: Vec<MemoryItem> = Vec::new();
+    let mut delete_items: Vec<String> = Vec::new();
+    let mut delete_files: Vec<String> = Vec::new();
     let mut new_states: BTreeMap<String, CodeFileState> = BTreeMap::new();
 
     for (rel, f) in &facts {
@@ -158,12 +158,14 @@ pub fn index_repo(store: &RedbStore, root: &Path, repo: &str) -> Result<IndexRep
                 insert_relations.push(r.clone());
             }
         }
+        // F7: no ITEMS row is written for a code file. A row an earlier version wrote is removed when
+        // this file changes (or is deleted below); a warm run with nothing changed must stay a no-op.
         let sha_changed = previous
             .get(rel)
             .map(|s| s.sha256 != shas[rel])
-            .unwrap_or(true);
-        if sha_changed && let Some(it) = graph.item_by_key.get(&item) {
-            insert_items.push(it.clone());
+            .unwrap_or(false);
+        if sha_changed && previous.contains_key(rel) {
+            delete_items.push(item.clone());
         }
         new_states.insert(
             rel.clone(),
@@ -181,6 +183,8 @@ pub fn index_repo(store: &RedbStore, root: &Path, repo: &str) -> Result<IndexRep
         if !facts.contains_key(rel) {
             delete_entities.extend(old.entity_keys.clone());
             delete_relations.extend(old.relation_ids.clone());
+            delete_items.push(old.item_key.clone());
+            delete_files.push(rel.clone());
         }
     }
     delete_entities.sort();
@@ -198,23 +202,28 @@ pub fn index_repo(store: &RedbStore, root: &Path, repo: &str) -> Result<IndexRep
     });
     insert_relations
         .dedup_by(|a, b| a.source == b.source && a.target == b.target && a.kind == b.kind);
-    insert_items.sort_by(|a, b| a.key.cmp(&b.key));
-    insert_items.dedup_by(|a, b| a.key == b.key);
+    delete_items.sort();
+    delete_items.dedup();
+    delete_files.sort();
+    delete_files.dedup();
 
     let skipped_write = parsed == 0
         && delete_entities.is_empty()
         && delete_relations.is_empty()
         && insert_entities.is_empty()
         && insert_relations.is_empty()
-        && insert_items.is_empty()
+        && delete_items.is_empty()
+        && delete_files.is_empty()
         && previous.len() == new_states.len();
     if !skipped_write {
         store.apply_code_graph_delta(
+            repo,
             &delete_entities,
             &delete_relations,
+            &delete_items,
+            &delete_files,
             &insert_entities,
             &insert_relations,
-            &insert_items,
             &new_states,
         )?;
     }
@@ -266,10 +275,8 @@ pub fn symbol_node(repo: &str, rel: &str, path: &str) -> String {
 struct BuiltGraph {
     entities: Vec<EntityRecord>,
     relations: Vec<RelationRecord>,
-    items: Vec<MemoryItem>,
     entity_by_key: HashMap<String, EntityRecord>,
     relation_by_id: HashMap<String, RelationRecord>,
-    item_by_key: HashMap<String, MemoryItem>,
     entity_keys: HashSet<String>,
     relation_ids: HashSet<String>,
     entities_by_item: HashMap<String, Vec<String>>,
@@ -305,33 +312,6 @@ fn build_graph(repo: &str, facts: &BTreeMap<String, FileFacts>) -> BuiltGraph {
     for (rel, f) in facts {
         let item = item_key(repo, rel);
         let file = file_node(repo, rel);
-
-        // The file's own item: its skeleton, so a file can be found by what it declares.
-        let mut skeleton = format!("{rel}\n");
-        for s in &f.symbols {
-            if s.kind == "variant" {
-                continue;
-            }
-            skeleton.push_str(&format!("{} {} :{}\n", s.kind, s.path, s.line));
-        }
-        let item_rec = MemoryItem {
-            key: item.clone(),
-            content: skeleton,
-            metadata: Metadata {
-                topic: "code".to_string(),
-                related_topics: vec![],
-                tags: vec![
-                    "code".to_string(),
-                    "code-file".to_string(),
-                    repo.to_string(),
-                ],
-                scope: MemoryScope::Global,
-                timestamp: chrono::Utc::now(),
-                importance: 0.5,
-            },
-        };
-        g.item_by_key.insert(item.clone(), item_rec.clone());
-        g.items.push(item_rec);
 
         add_entity(
             &mut g,

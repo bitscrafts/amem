@@ -1,5 +1,19 @@
 # HANDOFF — amem
 
+> **2026-12-15 (night) — F5/F6/F7/F8 CLOSED, CONCEPT GRAPH OFF BY DEFAULT.**
+>
+> - Code graph fixes from the Opus review: `CODE_FILES` keyed `repo\0path` (F5); a deleted file's row and any
+>   earlier item removed (F6); **no ITEMS row** written for code (F7); the corpus readers read a filtered view of
+>   the snapshot — corpus entities are everything not `CODE_*`, corpus relations are `related` only — so the hook
+>   and `topics` never see code rows while `node`/`path` still navigate them (F8).
+> - Concept graph: default flipped to `false` in `core/config.rs` and `server/config.rs`; the four stale docs the
+>   review named corrected (consolidation claim, snapshot claim, flag spelling, G1/G2/G3).
+> - Tests: `crates/core/tests/code_index.rs` 6/6 (incl. two repos sharing a store, deleted file row, no item);
+>   `crates/server/tests/entity_snapshot_parity.rs` 4/4 (incl. corpus isolation).
+> - Still open, in the queue: **F4** client-side extraction + server ingestion routes, **F9/F10/F11** resolution
+>   scope/module map/case-preserving identity, **F15** named reconciliation, **NEED-010** `mentions` bridge,
+>   **NEED-003/DEF-005** writer freshness, **OPS-011/012** honest gate + `--base-url`.
+
 > **2026-12-15 (late) — SPEC-34 (graph in memory) + SPEC-33 (code graph, WIP) + RELEASE DEPLOY.**
 >
 > - **Opus review** (`docs/ops/OPUS-REVIEW-graph-functional-2026-12-15.md`, claude-opus-5-5, 61 citations)
@@ -22,6 +36,10 @@
 >   **Known open defects from the review, not yet fixed: F4** (the service on lnx has no /projects — extraction
 >   must run client-side), **F5** (`CODE_FILES` keyed without the repo), **F6** (deleted file's item/CODE_FILES
 >   row kept), **F7/F8** (code items written raw; code rows flow into corpus readers). Do not treat spec-33 as done.
+> - **Deployed 2026-12-15T21:38:01Z** (`_tmp/deploy3-20261215.log`, rc=0, backup `amem.bak-20261215T213757Z`,
+>   binary `/projects/_cache/targets/release/amem`, `build_id 0.1.0+4e97cb9 git_dirty=false`).
+>   **Live curl loop, median of 5, before (debug) → after (release+snapshot):** graph-context 892 → **78.2 ms**;
+>   graph-lane 758 → **91.4 ms**; search 31.4 → **5.1 ms**; node/redb 216 → **3.1 ms**; topics 15.9 ms.
 > - **Gate #11 green** at 2026-12-15T21:32:13Z: lint 0, fmt 0, 53 binaries/524 passed (workspace),
 >   55/548 (`--all-features`), canary OK (`_tmp/gate11-20261215.log`).
 

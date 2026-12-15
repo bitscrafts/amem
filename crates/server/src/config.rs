@@ -310,20 +310,20 @@ pub struct ServerConfig {
 
     /// Whether to build and maintain the co-occurrence concept graph.
     ///
-    /// **Set this off in production.** The graph has no production reader —
-    /// `retrieve_related` is the only caller of `expand_query` and nothing
-    /// routes to it — yet it costs a 1.3 GB snapshot rewritten on every commit,
-    /// ~1.5 GB of RSS, and most of the 9–12 minute consolidation pass. Because
-    /// it is *derived* from `ITEMS`, disabling it cannot change a retrieval
-    /// result and loses no knowledge.
+    /// **Default OFF since 2026-12-15** (register C92/C93, decided 2026-09-25; Opus review Q2, 2026-12-15).
+    /// The lexical lane failed its three pre-registered gates (G1 local recovery 2.19 %/2.38 % vs the null
+    /// control, G2 harm 29 gained / 286 lost, G3 thematic 2.79 vs a ≥10 bar — `entity_graph.rs:15-18`);
+    /// `retrieve_related` is its only reader and no route reaches it. The deployed unit has set it off
+    /// explicitly since September; this makes the default match. Measured cost when on at 1 241 items was
+    /// +64 MB RSS and +2 s startup (`core/config.rs`); the snapshot it used to write (1.3 GB, 9–12 min
+    /// consolidation) was removed in spec-05 R6. Because it is *derived* from `ITEMS`, disabling it cannot
+    /// change a retrieval result and loses no knowledge.
     ///
-    /// Kept `true` by default so the flag is opt-out: the behaviour of a bare
-    /// `amem` is unchanged, and the deployment turns it off explicitly.
-    /// `--no-concept-graph` disables it.
+    /// The flag form is `--concept-graph false` (a clap `bool`: `0` is rejected; only `true`/`false` parse).
     #[arg(
         long = "concept-graph",
         env = "AGENT_MEMORY_CONCEPT_GRAPH",
-        default_value_t = true,
+        default_value_t = false,
         action = clap::ArgAction::Set
     )]
     pub concept_graph_enabled: bool,

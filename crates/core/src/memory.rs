@@ -386,9 +386,9 @@ pub struct AgentMemory {
     /// (see [`spawn_commit_task`]); interior mutability lives inside
     /// `FulltextIndex` itself (writer mutex + atomic commit counter).
     fulltext: Arc<FulltextIndex>,
-    /// Keyword co-occurrence graph for query expansion. `Arc`-shared with
-    /// the background commit task, which snapshots it to disk after each
-    /// fulltext commit (replacing Phase 2's save-per-insert).
+    /// Keyword co-occurrence graph for query expansion (default OFF since 2026-12-15). `Arc`-shared with
+    /// the background commit task. NOT snapshotted to disk: spec-05 R6 removed the snapshot — the graph is
+    /// rebuilt from `ITEMS` at startup (see the boot comment in `new_with`).
     graph: Arc<ConceptGraph>,
     /// spec-05: when false the concept graph is neither loaded from disk nor
     /// maintained. See `MemoryConfig::concept_graph_enabled` — nothing reads
@@ -1258,8 +1258,8 @@ impl AgentMemory {
             // entities the caller gets are the `k` that belong to the topic first — scoping after selection would
             // return fewer than `k` whenever the topic is narrow.
             let scoped = crate::entity_graph_nav::scope_graph(
-                snap.entities(),
-                snap.relations(),
+                snap.corpus_entities(),
+                snap.corpus_relations(),
                 &topic,
                 mode,
             );
@@ -1287,8 +1287,8 @@ impl AgentMemory {
         let snap = self.entity_snapshot();
         tokio::task::block_in_place(|| {
             let scoped = crate::entity_graph_nav::scope_graph(
-                snap.entities(),
-                snap.relations(),
+                snap.corpus_entities(),
+                snap.corpus_relations(),
                 &topic,
                 mode,
             );
@@ -1347,7 +1347,7 @@ impl AgentMemory {
     #[cfg(feature = "entity-graph")]
     pub async fn entity_graph_topics(&self) -> Result<Vec<crate::entity_graph_nav::TopicEntry>> {
         let snap = self.entity_snapshot();
-        tokio::task::block_in_place(|| Ok(crate::entity_graph_nav::topics(snap.entities())))
+        tokio::task::block_in_place(|| Ok(crate::entity_graph_nav::topics(snap.corpus_entities())))
     }
 
     /// spec-24: the graph-RAG retrieval lane. Walks the `.items` field every
@@ -1405,7 +1405,7 @@ impl AgentMemory {
         let query = query.to_string();
         let snap = self.entity_snapshot();
         tokio::task::block_in_place(|| {
-            let (entities, relations) = (snap.entities(), snap.relations());
+            let (entities, relations) = (snap.corpus_entities(), snap.corpus_relations());
             let (candidates, mut stats, matched_relations) =
                 crate::graph_retrieval::graph_lane_run(
                     &query,

@@ -2,7 +2,8 @@
 //!
 //! Each test builds a two-file crate in a temp directory, indexes it into a fresh redb store, and
 //! checks the claim the spec makes — not a paraphrase of it: files parsed, typed edges, the
-//! incremental count, inbound edges surviving an edit, and a deleted file leaving nothing behind.
+//! incremental count, inbound edges surviving an edit, a deleted file leaving nothing behind, two
+//! repos sharing a store without touching each other (F5), and no `ITEMS` row written for code (F7).
 
 #![cfg(feature = "entity-graph")]
 
@@ -32,31 +33,35 @@ fn write(root: &Path, rel: &str, body: &str) {
     std::fs::write(&p, body).expect("write");
 }
 
-fn sample_repo() -> (PathBuf, PathBuf) {
-    let repo = tmp("repo");
-    let store = tmp("store");
+fn sample_files(repo: &Path) {
     write(
-        &repo,
+        repo,
         "crates/demo/src/lib.rs",
         "pub mod calc;\n\nuse crate::calc::add;\n\npub enum Op { Add, Sub }\n\npub fn run() {\n    let _ = add(1, 2);\n}\n",
     );
     write(
-        &repo,
+        repo,
         "crates/demo/src/calc.rs",
         "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\npub fn helper() {\n    let _ = add(1, 1);\n}\n",
     );
+}
+
+fn sample_repo() -> (PathBuf, PathBuf) {
+    let repo = tmp("repo");
+    let store = tmp("store");
+    sample_files(&repo);
     (repo, store)
 }
 
-fn index(store: &Path, repo: &Path) -> IndexReport {
+fn index(store: &Path, repo: &Path, name: &str) -> IndexReport {
     let s = RedbStore::open(store).expect("open store");
-    code_index::index_repo(&s, repo, "demo").expect("index")
+    code_index::index_repo(&s, repo, name).expect("index")
 }
 
 #[test]
 fn a_first_index_reports_files_defs_edges_and_every_edge_kind() {
     let (repo, store) = sample_repo();
-    let r = index(&store, &repo);
+    let r = index(&store, &repo, "demo");
     assert_eq!(r.files, 2, "two source files");
     assert_eq!(r.reparsed, 2, "both parsed on a cold index");
     assert!(
@@ -83,9 +88,9 @@ fn a_first_index_reports_files_defs_edges_and_every_edge_kind() {
 #[test]
 fn a_second_index_parses_nothing_and_writes_nothing() {
     let (repo, store) = sample_repo();
-    let first = index(&store, &repo);
+    let first = index(&store, &repo, "demo");
     assert!(first.rows_written > 0);
-    let second = index(&store, &repo);
+    let second = index(&store, &repo, "demo");
     assert_eq!(second.reparsed, 0, "nothing changed: nothing reparsed");
     assert_eq!(second.reused, 2);
     assert!(
@@ -99,14 +104,14 @@ fn a_second_index_parses_nothing_and_writes_nothing() {
 #[test]
 fn editing_one_file_reparses_only_it_and_inbound_edges_survive() {
     let (repo, store) = sample_repo();
-    index(&store, &repo);
+    index(&store, &repo, "demo");
     // change only the body of `add` in calc.rs; `run()` in lib.rs still calls it
     write(
         &repo,
         "crates/demo/src/calc.rs",
         "pub fn add(a: i32, b: i32) -> i32 {\n    // edited body\n    a + b + 0\n}\n\npub fn helper() {\n    let _ = add(1, 1);\n}\n",
     );
-    let r = index(&store, &repo);
+    let r = index(&store, &repo, "demo");
     assert_eq!(
         r.reparsed, 1,
         "only the edited file is reparsed; got {}",
@@ -132,11 +137,11 @@ fn editing_one_file_reparses_only_it_and_inbound_edges_survive() {
 }
 
 #[test]
-fn deleting_a_file_removes_its_nodes_and_its_edges() {
+fn deleting_a_file_removes_its_nodes_edges_and_its_facts_row() {
     let (repo, store) = sample_repo();
-    index(&store, &repo);
+    index(&store, &repo, "demo");
     std::fs::remove_file(repo.join("crates/demo/src/calc.rs")).expect("rm");
-    let r = index(&store, &repo);
+    let r = index(&store, &repo, "demo");
     assert_eq!(r.files, 1);
     let s = RedbStore::open(&store).expect("open store");
     let (entities, relations) = s.dump_entity_graph().expect("dump");
@@ -150,20 +155,66 @@ fn deleting_a_file_removes_its_nodes_and_its_edges() {
             .any(|r| r.target.contains("calc.rs") || r.source.contains("calc.rs")),
         "no relation may point at the deleted file"
     );
+    let left = s.code_files_for_repo("demo").expect("code_files");
+    assert!(
+        !left.contains_key("crates/demo/src/calc.rs"),
+        "the deleted file's CODE_FILES row must be gone; left: {:?}",
+        left.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(left.len(), 1);
 }
 
 #[test]
-fn the_file_item_carries_its_skeleton() {
+fn two_repos_share_one_store_without_touching_each_other() {
+    // F5: the same relative path in two repos must not collide, and indexing B must not delete A's rows.
+    let store = tmp("store-shared");
+    let a = tmp("repo-a");
+    let b = tmp("repo-b");
+    sample_files(&a);
+    sample_files(&b);
+    let ra = index(&store, &a, "repoa");
+    let rb = index(&store, &b, "repob");
+    assert_eq!(ra.files, 2);
+    assert_eq!(rb.files, 2);
+
+    {
+        let s = RedbStore::open(&store).expect("open store");
+        let (entities, _relations) = s.dump_entity_graph().expect("dump");
+        let names: Vec<&str> = entities.iter().map(|e| e.name.as_str()).collect();
+        assert!(
+            names.iter().any(|n| n.starts_with("repoa:")),
+            "repo A's entities must survive indexing repo B"
+        );
+        assert!(
+            names.iter().any(|n| n.starts_with("repob:")),
+            "repo B's entities must be present"
+        );
+        assert_eq!(s.code_files_for_repo("repoa").expect("a").len(), 2);
+        assert_eq!(s.code_files_for_repo("repob").expect("b").len(), 2);
+    }
+
+    // re-indexing A alone keeps A's graph intact and B's untouched
+    let again = index(&store, &a, "repoa");
+    assert_eq!(again.reparsed, 0, "A is unchanged");
+    assert!(again.skipped_write);
+    let s2 = RedbStore::open(&store).expect("open store again");
+    let (entities2, _) = s2.dump_entity_graph().expect("dump2");
+    assert!(entities2.iter().any(|e| e.name.starts_with("repob:")));
+}
+
+#[test]
+fn no_item_is_written_for_a_code_file() {
+    // F7: a raw ITEMS row would bypass every index and the vector table, and a Global item could
+    // surface in every topic's search.
     let (repo, store) = sample_repo();
-    index(&store, &repo);
+    index(&store, &repo, "demo");
     let s = RedbStore::open(&store).expect("open store");
     let item = s
         .get_item("code/demo/crates/demo/src/calc.rs")
-        .expect("get item")
-        .expect("the file item exists");
+        .expect("get_item");
     assert!(
-        item.content.contains("calc::add") && item.content.contains("calc::helper"),
-        "the skeleton must name the file's items; got {:?}",
-        item.content
+        item.is_none(),
+        "no ITEMS row may be written for a code file; found {:?}",
+        item.map(|i| i.key)
     );
 }
