@@ -66,10 +66,10 @@ pub enum Command {
         action: GraphNavAction,
         /// Query the RUNNING service at this base URL instead of opening a local store (OPS-011): the CLI
         /// cannot open the live store while the service holds it, and the service may not be on this host.
-        #[arg(long)]
+        #[arg(long, global = true)]
         base_url: Option<String>,
         /// Bearer token for the remote service, when it requires one.
-        #[arg(long, env = "AGENT_MEMORY_TOKEN")]
+        #[arg(long, global = true, env = "AGENT_MEMORY_TOKEN")]
         token: Option<String>,
     },
 

@@ -103,18 +103,20 @@ fn print_report(report: &IndexReport, json: bool) {
 /// The remote path (F4): ask the server what it has, parse only what changed, send the facts.
 fn run_remote(root: &Path, repo: &str, base_url: &str, token: Option<&str>, json: bool) -> i32 {
     let base = base_url.trim_end_matches('/').to_string();
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
-            eprintln!("FATAL: cannot start a runtime for the HTTP calls: {e}");
-            return 2;
-        }
-    };
-    // `main` is a multi-thread tokio runtime, so a blocking call must step aside for the workers.
+    // `main` is a multi-thread tokio runtime, so a blocking call must step aside for the workers — AND the
+    // current-thread runtime must be built and dropped INSIDE `block_in_place`: dropping a runtime in an async
+    // context panics ("Cannot drop a runtime in a context where blocking is not allowed", measured 2026-12-15).
     tokio::task::block_in_place(|| {
+        let rt = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt,
+            Err(e) => {
+                eprintln!("FATAL: cannot start a runtime for the HTTP calls: {e}");
+                return 2;
+            }
+        };
         rt.block_on(async move {
             let client = reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(120))

@@ -37,12 +37,14 @@ fn pct(s: &str) -> String {
 
 /// One authenticated GET, returning the parsed JSON body.
 fn http_get_json(url: &str, token: Option<&str>) -> Result<serde_json::Value, String> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("cannot start a runtime: {e}"))?;
-    // `main` is a multi-thread tokio runtime, so the blocking call steps aside for the workers.
+    // `main` is a multi-thread tokio runtime, so the blocking call steps aside for the workers — and the
+    // current-thread runtime is built AND dropped inside `block_in_place` (dropping one in an async context
+    // panics: "Cannot drop a runtime in a context where blocking is not allowed").
     tokio::task::block_in_place(|| {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("cannot start a runtime: {e}"))?;
         rt.block_on(async move {
             let client = reqwest::Client::builder()
                 .timeout(Duration::from_secs(60))
