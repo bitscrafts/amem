@@ -429,45 +429,23 @@ pub fn graph_lane_run(
         return Err(LaneConfigError::HopsOutOfRange);
     }
     let ctx = entity_reader::context_for_query(query, entities, relations, reader_cfg);
-    graph_lane_after_ctx(query, ctx, entities, relations, lane)
+    graph_lane_after_ctx(query, ctx, entities, relations, None, lane)
 }
 
 /// [`graph_lane_run`] over precomputed entity tokens (NEED-011): the seed selection is the same function,
 /// matched against token sets instead of re-normalising every entity per request.
-pub fn graph_lane_run_indexed(
-    query: &str,
-    entities: &[EntityRecord],
-    relations: &[RelationRecord],
-    tokens: &[&entity_reader::EntityTokens],
-    reader_cfg: ReaderConfig,
-    lane: LaneConfig,
-) -> Result<(Vec<GraphLaneItem>, LaneStats, Vec<MatchedRelation>), LaneConfigError> {
-    if !(1..=3).contains(&lane.hops) {
-        return Err(LaneConfigError::HopsOutOfRange);
-    }
-    let ctx =
-        entity_reader::context_for_query_indexed(query, entities, relations, tokens, reader_cfg);
-    graph_lane_after_ctx(query, ctx, entities, relations, lane)
-}
+/// Undirected adjacency: entity key -> neighbour key -> summed evidence-item count across every relation (in
+/// either direction, every description). Built ONCE in the snapshot (NEED-012) so a graph-lane request does
+/// not rebuild it from 14 335 relations.
+pub type Adjacency = BTreeMap<String, BTreeMap<String, usize>>;
 
-/// The lane body, after the seeds (`ctx`) have been selected.
-fn graph_lane_after_ctx(
-    query: &str,
-    ctx: entity_reader::GraphContext,
-    entities: &[EntityRecord],
-    relations: &[RelationRecord],
-    lane: LaneConfig,
-) -> Result<(Vec<GraphLaneItem>, LaneStats, Vec<MatchedRelation>), LaneConfigError> {
-    let by_key: BTreeMap<String, &EntityRecord> =
-        entities.iter().map(|e| (normalise(&e.name), e)).collect();
-
-    // Undirected adjacency: neighbour key -> summed evidence-item count
-    // across every relation (in either direction, every description)
-    // connecting the pair. `strength` is never read here (R6): it is
-    // saturated (75.6% sit at 0.8-0.9) and carries almost no signal.
-    let mut adj: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+/// Build the adjacency for a graph (the snapshot's copy uses this at boot; the dump path uses it per call).
+pub fn build_adjacency(entities: &[EntityRecord], relations: &[RelationRecord]) -> Adjacency {
+    let by_key: std::collections::HashSet<String> =
+        entities.iter().map(|e| normalise(&e.name)).collect();
+    let mut adj: Adjacency = BTreeMap::new();
     for r in relations {
-        if !by_key.contains_key(&r.source) || !by_key.contains_key(&r.target) {
+        if !by_key.contains(&r.source) || !by_key.contains(&r.target) {
             continue;
         }
         let evidence = r.items.len();
@@ -480,6 +458,64 @@ fn graph_lane_after_ctx(
             .entry(r.source.clone())
             .or_default() += evidence;
     }
+    adj
+}
+
+pub fn graph_lane_run_indexed(
+    query: &str,
+    entities: &[EntityRecord],
+    relations: &[RelationRecord],
+    tokens: &[&entity_reader::EntityTokens],
+    reader_cfg: ReaderConfig,
+    lane: LaneConfig,
+) -> Result<(Vec<GraphLaneItem>, LaneStats, Vec<MatchedRelation>), LaneConfigError> {
+    graph_lane_run_indexed_with(query, entities, relations, tokens, None, reader_cfg, lane)
+}
+
+/// [`graph_lane_run_indexed`] with a prebuilt adjacency (the snapshot's, NEED-012): the lane body then skips
+/// the per-request rebuild over every relation.
+pub fn graph_lane_run_indexed_with(
+    query: &str,
+    entities: &[EntityRecord],
+    relations: &[RelationRecord],
+    tokens: &[&entity_reader::EntityTokens],
+    adj: Option<&Adjacency>,
+    reader_cfg: ReaderConfig,
+    lane: LaneConfig,
+) -> Result<(Vec<GraphLaneItem>, LaneStats, Vec<MatchedRelation>), LaneConfigError> {
+    if !(1..=3).contains(&lane.hops) {
+        return Err(LaneConfigError::HopsOutOfRange);
+    }
+    let ctx =
+        entity_reader::context_for_query_indexed(query, entities, relations, tokens, reader_cfg);
+    graph_lane_after_ctx(query, ctx, entities, relations, adj, lane)
+}
+
+/// The lane body, after the seeds (`ctx`) have been selected.
+fn graph_lane_after_ctx(
+    query: &str,
+    ctx: entity_reader::GraphContext,
+    entities: &[EntityRecord],
+    relations: &[RelationRecord],
+    prebuilt_adj: Option<&Adjacency>,
+    lane: LaneConfig,
+) -> Result<(Vec<GraphLaneItem>, LaneStats, Vec<MatchedRelation>), LaneConfigError> {
+    let by_key: BTreeMap<String, &EntityRecord> =
+        entities.iter().map(|e| (normalise(&e.name), e)).collect();
+
+    // Undirected adjacency: neighbour key -> summed evidence-item count
+    // across every relation (in either direction, every description)
+    // connecting the pair. `strength` is never read here (R6): it is
+    // saturated (75.6% sit at 0.8-0.9) and carries almost no signal.
+    // Reused from the snapshot when available (NEED-012); otherwise built here.
+    let owned_adj;
+    let adj: &Adjacency = match prebuilt_adj {
+        Some(a) => a,
+        None => {
+            owned_adj = build_adjacency(entities, relations);
+            &owned_adj
+        }
+    };
 
     let mut stats = LaneStats {
         seeds: ctx.entities.len(),

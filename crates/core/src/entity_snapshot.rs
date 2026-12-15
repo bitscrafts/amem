@@ -35,6 +35,9 @@ pub struct EntityGraphSnapshot {
     /// Precomputed token sets of `corpus_entities`, same order (NEED-011): a query matches tokens instead
     /// of re-normalising and re-splitting every entity per request.
     corpus_tokens: Vec<crate::entity_reader::EntityTokens>,
+    /// Adjacency over `corpus_relations` (NEED-012): built once at boot so a graph-lane request skips
+    /// rebuilding it from every relation.
+    corpus_adj: crate::graph_retrieval::Adjacency,
     /// Normalised entity name → index into `entities`.
     by_name: HashMap<String, usize>,
     /// Item key → entity indexes that cite it (mirrors `ENTITY_BY_ITEM`, built from the dump).
@@ -79,12 +82,15 @@ impl EntityGraphSnapshot {
             .iter()
             .map(crate::entity_reader::entity_tokens)
             .collect();
+        let corpus_adj =
+            crate::graph_retrieval::build_adjacency(&corpus_entities, &corpus_relations);
         Self {
             entities,
             relations,
             corpus_entities,
             corpus_relations,
             corpus_tokens,
+            corpus_adj,
             by_name,
             by_item,
             generation,
@@ -118,6 +124,11 @@ impl EntityGraphSnapshot {
     /// Token sets of `corpus_entities`, aligned by index.
     pub fn corpus_tokens(&self) -> &[crate::entity_reader::EntityTokens] {
         &self.corpus_tokens
+    }
+
+    /// Adjacency of the corpus relations, built once at boot (NEED-012).
+    pub fn corpus_adjacency(&self) -> &crate::graph_retrieval::Adjacency {
+        &self.corpus_adj
     }
 
     pub fn entity(&self, name: &str) -> Option<&EntityRecord> {

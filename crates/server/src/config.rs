@@ -64,6 +64,13 @@ pub enum Command {
     Graph {
         #[command(subcommand)]
         action: GraphNavAction,
+        /// Query the RUNNING service at this base URL instead of opening a local store (OPS-011): the CLI
+        /// cannot open the live store while the service holds it, and the service may not be on this host.
+        #[arg(long)]
+        base_url: Option<String>,
+        /// Bearer token for the remote service, when it requires one.
+        #[arg(long, env = "AGENT_MEMORY_TOKEN")]
+        token: Option<String>,
     },
 
     /// spec-33: index a CODEBASE into this store — files, symbols and the typed relations between them
@@ -152,7 +159,7 @@ pub enum GraphNavAction {
         #[arg(long)]
         json: bool,
         #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
-        data_dir: PathBuf,
+        data_dir: Option<PathBuf>,
     },
     /// The one-hop neighbourhood, strongest edge first — the most common walk, so it has its own verb.
     Neighbours {
@@ -162,7 +169,7 @@ pub enum GraphNavAction {
         #[arg(long)]
         json: bool,
         #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
-        data_dir: PathBuf,
+        data_dir: Option<PathBuf>,
     },
     /// Shortest path between two entities. Exits 3 when no path exists, so a script can branch on it.
     Path {
@@ -173,14 +180,14 @@ pub enum GraphNavAction {
         #[arg(long)]
         json: bool,
         #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
-        data_dir: PathBuf,
+        data_dir: Option<PathBuf>,
     },
     /// The topics the graph holds, derived from the item keys each entity carries.
     Topics {
         #[arg(long)]
         json: bool,
         #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
-        data_dir: PathBuf,
+        data_dir: Option<PathBuf>,
     },
 }
 

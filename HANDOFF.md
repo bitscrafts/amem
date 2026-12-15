@@ -1,5 +1,15 @@
 # HANDOFF — amem
 
+> **2026-12-15 (OPS-011).** `amem graph … --base-url http://host:7420` now queries the running service over the
+> same routes the hook uses (the local path still refuses on the live store — redb single-writer); entity
+> names are percent-encoded so code nodes (`repo:path::symbol`) address correctly. Verified against the live
+> service after the deploy that carries it.
+
+> **2026-12-15 (NEED-012, performance part 4).** The adjacency the graph-lane rebuilt per request from
+> 14 335 relations now lives in the snapshot (`graph_retrieval::build_adjacency`,
+> `graph_lane_run_indexed_with(Some(snap.corpus_adjacency()))`): release bench CPU 21.5 → **3.6 ms**
+> (same 305 candidates), snapshot boot build 68.8 → 101.5 ms once.
+
 > **2026-12-15 (NEED-011, performance part 2).** The two lexical scoring loops now match against token sets
 > precomputed once in the snapshot (`entity_reader::context_for_query_indexed`,
 > `graph_retrieval::graph_lane_run_indexed`, `ScopedGraph.entity_order` to align them after scoping):

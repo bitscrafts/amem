@@ -60,8 +60,16 @@ async fn main() -> anyhow::Result<()> {
                 std::process::exit(code);
             }
             #[cfg(feature = "entity-graph")]
-            agent_memory_server::config::Command::Graph { action } => {
-                let code = agent_memory_server::graph_cli::run(action);
+            agent_memory_server::config::Command::Graph {
+                action,
+                base_url,
+                token,
+            } => {
+                let code = agent_memory_server::graph_cli::run(
+                    action,
+                    base_url.as_deref(),
+                    token.as_deref(),
+                );
                 std::process::exit(code);
             }
             #[cfg(feature = "entity-graph")]

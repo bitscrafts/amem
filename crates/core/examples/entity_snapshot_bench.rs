@@ -138,16 +138,17 @@ fn main() {
         "the indexed path must render the same context as the dump path"
     );
     let t = Instant::now();
-    let r = agent_memory_core::graph_retrieval::graph_lane_run_indexed(
+    let r = agent_memory_core::graph_retrieval::graph_lane_run_indexed_with(
         "redb single writer",
         snap.corpus_entities(),
         snap.corpus_relations(),
         &toks,
+        Some(snap.corpus_adjacency()),
         ReaderConfig::default(),
         agent_memory_core::graph_retrieval::LaneConfig::default(),
     );
     println!(
-        "graph_lane_run_indexed(corpus): {:.1} ms (candidates={})",
+        "graph_lane_run_indexed_with(adj): {:.1} ms (candidates={})",
         t.elapsed().as_secs_f64() * 1000.0,
         r.as_ref().map(|o| o.0.len()).unwrap_or(0)
     );

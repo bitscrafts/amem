@@ -1493,11 +1493,12 @@ impl AgentMemory {
             let toks: Vec<&crate::entity_reader::EntityTokens> =
                 snap.corpus_tokens().iter().collect();
             let (candidates, mut stats, matched_relations) =
-                crate::graph_retrieval::graph_lane_run_indexed(
+                crate::graph_retrieval::graph_lane_run_indexed_with(
                     &query,
                     entities,
                     relations,
                     &toks,
+                    Some(snap.corpus_adjacency()),
                     crate::entity_reader::ReaderConfig::default(),
                     lane,
                 )
