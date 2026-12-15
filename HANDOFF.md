@@ -1,5 +1,15 @@
 # HANDOFF — amem
 
+> **2026-12-15 (end of night).** Six commits landed with green gates (`0a83a1a`, `ad28a6a`, `c66cd5d`,
+> `4c3d1dc`, `79ab640`, + docs), each deployed in release. **Live now (`0.1.0+79ab640`, 23:32Z)**: graph-context
+> **3.2 ms**, graph-lane **14.5 ms**, search **5.7 ms**, node **1.9 ms** (was 892 / 758 / 31 / 216 ms in the
+> debug build this evening); `amem index /projects/orki-ng --base-url` indexes the live store end-to-end
+> (first run 279 ms server-side, second `reparsed 0`); the code graph of orki-ng is in the live store
+> (316 files, 3 918 defs, 12 461 edges) and its nodes are navigable by CLI (`amem graph node … --base-url`).
+> **Remaining, in QUEUE-MASTER**: F11 (case-preserving code identity), F15 (named reconciliation vs orki),
+> NEED-010 (`mentions` bridge), NEED-003/DEF-004/DEF-005 (writer freshness — 2.8 % coverage), NEED-004 (persist
+> HNSW), DEF-019/NEED-013 (deterministic rebuild), OPS-017 (write-path measurement).
+
 > **2026-12-15 (DEF-021 + OPS-012).** `contains`/`case_of` edges of every module file came from a phantom
 > `repo:path::<module>` node (the extractor's `modprefix` was never stripped); fixed and covered by a test,
 > and the live orki-ng rows are healed by re-running `amem index ... --base-url` after the deploy. The canary
