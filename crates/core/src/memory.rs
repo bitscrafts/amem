@@ -1284,18 +1284,32 @@ impl AgentMemory {
             // DEF-003: `:topic` used to be accepted and ignored. It is applied here, before selection, so the `k`
             // entities the caller gets are the `k` that belong to the topic first — scoping after selection would
             // return fewer than `k` whenever the topic is narrow.
+            let cfg = crate::entity_reader::ReaderConfig {
+                max_entities: k,
+                ..Default::default()
+            };
+            let all_tokens = snap.corpus_tokens();
+            // `ScopeMode::All` keeps EVERY entity (it only reorders: in-topic first) and `context_for_query`
+            // re-ranks by a total order that ignores the input order, so the default path needs no scoping
+            // pass at all. Measured: that pass cloned 8 627 entities + 14 335 relations per request and cost
+            // 54 ms live (7.7 ms with scope=topic) — for an ordering the scorer discards. Topic mode still
+            // scopes, because it DROPS entities.
+            if mode == crate::entity_graph_nav::ScopeMode::All {
+                let toks: Vec<&crate::entity_reader::EntityTokens> = all_tokens.iter().collect();
+                return Ok(crate::entity_reader::context_for_query_indexed(
+                    &query,
+                    snap.corpus_entities(),
+                    snap.corpus_relations(),
+                    &toks,
+                    cfg,
+                ));
+            }
             let scoped = crate::entity_graph_nav::scope_graph(
                 snap.corpus_entities(),
                 snap.corpus_relations(),
                 &topic,
                 mode,
             );
-            let cfg = crate::entity_reader::ReaderConfig {
-                max_entities: k,
-                ..Default::default()
-            };
-            // NEED-011: match against the snapshot's precomputed token sets, aligned to the scoped order.
-            let all_tokens = snap.corpus_tokens();
             let toks: Vec<&crate::entity_reader::EntityTokens> = scoped
                 .entity_order
                 .iter()
@@ -1316,18 +1330,19 @@ impl AgentMemory {
     pub async fn entity_graph_scope_counts(
         &self,
         topic: &str,
-        mode: crate::entity_graph_nav::ScopeMode,
+        _mode: crate::entity_graph_nav::ScopeMode,
     ) -> Result<(usize, usize)> {
         let topic = topic.to_string();
         let snap = self.entity_snapshot();
         tokio::task::block_in_place(|| {
-            let scoped = crate::entity_graph_nav::scope_graph(
-                snap.corpus_entities(),
-                snap.corpus_relations(),
-                &topic,
-                mode,
-            );
-            Ok((scoped.in_scope, scoped.total))
+            // The counts only need the prefix test, not the cloned graph `scope_graph` builds.
+            let prefix = format!("{}/", topic.trim_end_matches('/'));
+            let entities = snap.corpus_entities();
+            let in_scope = entities
+                .iter()
+                .filter(|e| e.items.iter().any(|k| k.starts_with(&prefix)))
+                .count();
+            Ok((in_scope, entities.len()))
         })
     }
 
