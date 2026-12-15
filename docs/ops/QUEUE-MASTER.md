@@ -256,3 +256,10 @@ Post-deploy: `phase=ready`, 42 097 items, `canary` OK, `scope=bogus` → 400, wa
 | id | what | state | criterion | evidence |
 |---|---|---|---|---|
 | **OPS-011** | `amem graph node|neighbours|path|topics --base-url http://host:7420` calls the HTTP routes instead of opening the store (the CLI could never open the live store while the service held it: `Database already open`); entity names are percent-encoded so `repo:path::symbol` survives the route path | **closed** 2026-12-15 | `amem graph node redb --base-url …` answers against the live service | `crates/server/src/graph_cli.rs`, `crates/server/src/config.rs` |
+
+### 2026-12-15 (late night) — phantom contains edges, honest canary
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **DEF-021** | Code graph: the extractor qualifies symbols with the module prefix (`calc::add`), so the `contains`/`case_of` lookups built `repo:path::calc` — a node that never exists. Every module file's `contains` edges pointed FROM a phantom, and `case_of` targets were bare idents | **closed** 2026-12-15 | `a_module_file_owns_its_symbols_and_no_phantom_container_exists` (file→symbols, no phantom, case_of target is an entity incl. module-qualified enum) | `crates/core/tests/code_index.rs`; `crates/core/src/code_index.rs:build_graph` |
+| **OPS-012** | Canary honesty: describes the RUNNING binary (`git_dirty` → RED; `git_hash` behind HEAD → `pending-deploy`, not red), and probes `graph-lane` + one `graph/node` name from the context answer | **closed** 2026-12-15 | `cargo xtask canary` prints health/context/lane/node/topics with the new verdicts | verified against the live service 2026-12-15T23:3xZ |

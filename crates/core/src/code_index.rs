@@ -491,6 +491,14 @@ fn build_graph(repo: &str, facts: &BTreeMap<String, FileFacts>) -> BuiltGraph {
     for (rel, f) in facts {
         let item = item_key(repo, rel);
         let file = file_node(repo, rel);
+        // `mp` is the file's module prefix with a trailing `::` (empty for lib.rs/main.rs/mod.rs).
+        let mod_j = amem_codeidx::module_of(rel).join("::");
+        let mp = if mod_j.is_empty() {
+            String::new()
+        } else {
+            format!("{mod_j}::")
+        };
+        let module_prefix = mp.clone();
 
         add_entity(
             &mut g,
@@ -520,8 +528,23 @@ fn build_graph(repo: &str, facts: &BTreeMap<String, FileFacts>) -> BuiltGraph {
                 },
                 &item,
             );
-            let container = match s.path.rsplit_once("::") {
-                Some((parent, _)) => symbol_node(repo, rel, parent),
+            // `s.path` is module-qualified by the extractor (`cache::foo` for cache.rs). The container is the
+            // enclosing symbol IN THE SAME FILE — strip the module prefix to find it — or the file itself at
+            // top level. (Before this, the container was `repo:path::cache`, a node that never existed, so
+            // the contains edges of every file with a module name pointed from a phantom.)
+            let local = s
+                .path
+                .strip_prefix(&module_prefix)
+                .unwrap_or(s.path.as_str());
+            let container = match local.rsplit_once("::") {
+                Some((parent, _)) => {
+                    let cand = symbol_node(repo, rel, &format!("{mp}{parent}"));
+                    if g.entity_keys.contains(&normalise(&cand)) {
+                        cand
+                    } else {
+                        file.clone()
+                    }
+                }
                 None => file.clone(),
             };
             push_edge(
@@ -538,8 +561,9 @@ fn build_graph(repo: &str, facts: &BTreeMap<String, FileFacts>) -> BuiltGraph {
             variant, enum_name, ..
         } in &f.cases
         {
-            let var_node = symbol_node(repo, rel, &format!("{enum_name}::{variant}"));
-            let enum_node = symbol_node(repo, rel, enum_name);
+            // Same qualification trap: `enum_name` is the bare ident, the entity is `mp::Enum`.
+            let var_node = symbol_node(repo, rel, &format!("{mp}{enum_name}::{variant}"));
+            let enum_node = symbol_node(repo, rel, &format!("{mp}{enum_name}"));
             push_edge(
                 &mut g,
                 &var_node,

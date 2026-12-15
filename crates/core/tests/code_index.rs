@@ -42,7 +42,7 @@ fn sample_files(repo: &Path) {
     write(
         repo,
         "crates/demo/src/calc.rs",
-        "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\npub fn helper() {\n    let _ = add(1, 1);\n}\n",
+        "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\npub fn helper() {\n    let _ = add(1, 1);\n}\n\npub enum Mode { Fast, Slow }\n",
     );
 }
 
@@ -299,4 +299,59 @@ fn the_remote_round_trip_matches_the_local_index_and_sends_only_changed_files() 
         code_index::apply_file_facts(&s, "demo", &updates4, &deleted4).expect("apply4")
     };
     assert_eq!(r4.files, 1);
+}
+
+#[test]
+fn a_module_file_owns_its_symbols_and_no_phantom_container_exists() {
+    // Regression (2026-12-15): the extractor qualifies symbols with the module prefix (`calc::add`), so the
+    // container lookup built `repo:path::calc` - a node that never exists - and every module file's contains
+    // edges pointed from a phantom instead of from the file.
+    let (repo, store) = sample_repo();
+    index(&store, &repo, "demo");
+    let s = RedbStore::open(&store).expect("open");
+    let (entities, rels) = s.dump_entity_graph().expect("dump");
+    let calc_file = "demo:crates/demo/src/calc.rs";
+    let from_file: Vec<_> = rels
+        .iter()
+        .filter(|r| r.kind == "contains" && r.source == calc_file)
+        .collect();
+    assert!(
+        from_file.iter().any(|r| r.target.ends_with("::calc::add")),
+        "the file must contain its own symbols; got {:?}",
+        from_file
+            .iter()
+            .map(|r| r.target.clone())
+            .collect::<Vec<_>>()
+    );
+    let names: Vec<&str> = entities.iter().map(|e| e.name.as_str()).collect();
+    let phantom = format!("{calc_file}::calc");
+    assert!(
+        !names.contains(&phantom.as_str()),
+        "no phantom module node may exist under the file; entities: {names:?}"
+    );
+    // case_of points at the real enum entity (module-qualified), not the bare ident. Relation endpoints are
+    // the NORMALISED keys while entity names keep their case, so compare on the normalised form.
+    let normalised: Vec<String> = entities
+        .iter()
+        .map(|e| agent_memory_core::entity_graph::normalise(&e.name))
+        .collect();
+    let case_edges: Vec<_> = rels.iter().filter(|r| r.kind == "case_of").collect();
+    assert!(!case_edges.is_empty());
+    for e in &case_edges {
+        assert!(
+            normalised.contains(&e.target),
+            "case_of target {} is not an entity; entities: {names:?}",
+            e.target
+        );
+    }
+    assert!(
+        case_edges
+            .iter()
+            .any(|r| r.target == format!("{calc_file}::calc::mode").to_lowercase()),
+        "a module-level enum's variant must be case_of the module-qualified enum; got {:?}",
+        case_edges
+            .iter()
+            .map(|r| (r.source.clone(), r.target.clone()))
+            .collect::<Vec<_>>()
+    );
 }

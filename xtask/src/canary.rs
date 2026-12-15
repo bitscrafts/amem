@@ -21,6 +21,47 @@ fn topic() -> String {
     std::env::var("AMEM_TOPIC").unwrap_or_else(|_| "workspace".to_string())
 }
 
+/// Percent-encode everything outside the RFC 3986 unreserved set — entity names carry `:` and `/`.
+fn pct(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The short hash of the checked-out commit, from `git` in the repo the gate runs in.
+fn git_head_short() -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() { None } else { Some(s) }
+}
+
+/// Pull one JSON scalar out of a body that was read without a JSON parser: `"key":"value"` or `"key":true`.
+fn json_field<'a>(body: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\":");
+    let i = body.find(&needle)? + needle.len();
+    let rest = body[i..].trim_start();
+    if let Some(stripped) = rest.strip_prefix('"') {
+        stripped.find('"').map(|end| &stripped[..end])
+    } else {
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric()))
+            .unwrap_or(rest.len());
+        Some(&rest[..end])
+    }
+}
+
 /// One GET over a fresh connection; returns (status_code, body).
 fn get(base: &str, path: &str) -> Result<(u16, String), String> {
     let hostport = base
@@ -71,7 +112,9 @@ pub fn run_canary() -> ExitCode {
     println!("task\tcanary\tbase={base} topic={topic}");
     let mut blocked = false;
 
-    // 1. health
+    // 1. health — and WHO is answering (OPS-012, 2026-12-15): the gate certifies the tree, the canary
+    // describes the running binary. A dirty build is never certifiable; a clean build behind HEAD is
+    // `pending-deploy` (not red): the deploy is what closes the gap, and the gate cannot require it.
     match get(&base, "/v1/health") {
         Ok((code, body)) if (200..300).contains(&code) => {
             let flags_ok = body.contains("entity_graph_serving");
@@ -83,6 +126,22 @@ pub fn run_canary() -> ExitCode {
                     " · WARNING: no `entity_graph_serving` flag — this is an older binary"
                 }
             );
+            match json_field(&body, "git_dirty") {
+                Some("true") => {
+                    blocked = true;
+                    println!(
+                        "RED\tidentity\tthe RUNNING binary was built from a DIRTY tree — it cannot be certified; deploy a build from a clean commit"
+                    );
+                }
+                _ => {}
+            }
+            if let (Some(deployed), Some(head)) = (json_field(&body, "git_hash"), git_head_short())
+                && deployed != head
+            {
+                println!(
+                    "pending-deploy\tidentity\trunning {deployed}, HEAD {head} — deploy the gated commit to close the gap"
+                );
+            }
         }
         Ok((code, _)) => {
             blocked = true;
@@ -125,6 +184,62 @@ pub fn run_canary() -> ExitCode {
         Err(e) => {
             blocked = true;
             println!("RED\tgraph-context\t{e}");
+        }
+    }
+
+    if blocked {
+        println!("RUN OUTCOME: task=canary verdict=BLOCKED");
+        return ExitCode::FAILURE;
+    }
+
+    // 2b. the hook's retrieval leg (OPS-012): `graph-lane` is what the pre_llm_call hook actually calls for
+    // items; a 404 means the running binary predates it, a 200 is the answer the hook gets.
+    match get(
+        &base,
+        &format!("/v1/memory/{topic}/graph-lane?q=memory&k=3"),
+    ) {
+        Ok((code, body)) => {
+            if code == 404 {
+                blocked = true;
+                println!(
+                    "RED\tgraph-lane\tHTTP 404 — the RUNNING binary has no graph-lane route; deploy it"
+                );
+            } else if (200..300).contains(&code) {
+                let items = body.matches("\"key\"").count();
+                println!("ok\tgraph-lane\tHTTP {code}, {items} item(s)");
+            } else {
+                blocked = true;
+                println!(
+                    "RED\tgraph-lane\tHTTP {code}: {}",
+                    &body[..body.len().min(200)]
+                );
+            }
+        }
+        Err(e) => {
+            blocked = true;
+            println!("RED\tgraph-lane\t{e}");
+        }
+    }
+
+    // 2c. one node, addressed by a name the graph-context answer just gave us (the addressable surface).
+    if let Ok((_, ctx_body)) = get(
+        &base,
+        &format!("/v1/memory/{topic}/graph-context?q=memory&k=1"),
+    ) && let Some(name) = json_field(&ctx_body, "name")
+    {
+        let path = format!("/v1/graph/node/{}?limit=1", pct(name));
+        match get(&base, &path) {
+            Ok((200, _)) => println!("ok\tgraph-node\tHTTP 200 for `{name}`"),
+            Ok((code, _)) => {
+                blocked = true;
+                println!(
+                    "RED\tgraph-node\tHTTP {code} for `{name}` — the node the context named cannot be addressed"
+                );
+            }
+            Err(e) => {
+                blocked = true;
+                println!("RED\tgraph-node\t{e}");
+            }
         }
     }
 

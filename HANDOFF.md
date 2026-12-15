@@ -1,5 +1,11 @@
 # HANDOFF — amem
 
+> **2026-12-15 (DEF-021 + OPS-012).** `contains`/`case_of` edges of every module file came from a phantom
+> `repo:path::<module>` node (the extractor's `modprefix` was never stripped); fixed and covered by a test,
+> and the live orki-ng rows are healed by re-running `amem index ... --base-url` after the deploy. The canary
+> now reports the running binary's identity (`git_dirty` → RED, hash behind HEAD → `pending-deploy`) and
+> probes `graph-lane` and a `graph/node` name taken from the context answer (OPS-012).
+
 > **2026-12-15 (OPS-011).** `amem graph … --base-url http://host:7420` now queries the running service over the
 > same routes the hook uses (the local path still refuses on the live store — redb single-writer); entity
 > names are percent-encoded so code nodes (`repo:path::symbol`) address correctly. Verified against the live
