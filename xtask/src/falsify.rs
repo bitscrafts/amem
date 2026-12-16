@@ -50,8 +50,8 @@ const CASES: &[Case] = &[
     // Growing a file past its recorded baseline is what the 450-line ratchet refuses.
     Case {
         gate: "lint-files",
-        file: "crates/core/src/consolidate.rs",
-        snippet: "\n// falsify plant: two lines past the recorded baseline\n// (restored byte for byte)\n",
+        file: "crates/core/tests/integration_eval_harness.rs",
+        snippet: "\n// falsify plant: pushes a 449-line file over the 450-line limit\n// (restored byte for byte)\n",
         argv: &["xtask", "lint-files"],
     },
     // An upward dependency (core -> server) is what deps-check refuses.

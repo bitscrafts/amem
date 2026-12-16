@@ -6,6 +6,15 @@
 > no-key); one real 2-item drain on a copy (ok 1, errors 1, graph 13 347 → 13 355 entities, 20.7 s).
 > A full drain over the pending knowledge items is an operator-scheduled run (paid LLM).
 
+> **2026-12-16 (450-line compliance complete).** The last two files are under the limit and the
+> baseline `docs/ops/LINE-LIMIT-BASELINE.tsv` is EMPTY: `crates/core/src/consolidate.rs` is a thin
+> file including `consolidate_parts/` (lexical merge, conflict detection, finalize + six packed
+> parts); its 774-line `consolidate` called `lexical_duplicate_merge`, `detect_and_validate_conflicts`
+> and `finalize_consolidate`. `crates/core/examples/entity_grade.rs` (417 lines) includes
+> `entity_grade/setup.rs` and `entity_grade/tail.rs`; `main` got `parse_cli`, `harness_sanity` and
+> `population_table`. Every `.rs` under crates/ is <=450 lines; the gate refuses any new file over
+> 450 and any growth of a listed one (baseline empty, so the rule is now absolute).
+
 > **2026-12-16 (450-line compliance, part 2 — source files).** 25 oversized `src` files are now thin
 > files that `include!` ordered parts under `<stem>_parts/partNN.rs` (<=430 lines each; inherent
 > impl blocks split into several `impl Type` blocks; inline `mod tests` moved to `<stem>/tests/mod.rs`
