@@ -237,6 +237,24 @@ pub enum EntityGraphAction {
         #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
         data_dir: PathBuf,
     },
+
+    /// NEED-003 (minimal): drain pending KNOWLEDGE items through entity extraction and fold the
+    /// result into the stored graph (lease + idle gate + resumable cache). Needs an LLM.
+    Drain {
+        #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
+        data_dir: PathBuf,
+        /// Resumable extraction cache (default: <data_dir>/entity-extraction-cache.jsonl).
+        #[arg(long)]
+        cache: Option<PathBuf>,
+        /// How many pending items to extract in this run (0 = every pending knowledge item).
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Refuse to run when the store was written less than this many seconds ago.
+        #[arg(long, default_value_t = 300)]
+        idle_secs: u64,
+        #[arg(long, default_value_t = 2)]
+        concurrency: usize,
+    },
 }
 
 /// Runtime configuration for the `amem` binary.

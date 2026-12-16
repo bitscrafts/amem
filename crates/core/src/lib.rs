@@ -85,6 +85,9 @@ pub mod graph_lane;
 pub mod graph_lane_paired;
 #[cfg(feature = "entity-graph")]
 pub mod graph_retrieval;
+/// NEED-003 (minimal): maintenance lease, idle gate and the entity-extraction drain.
+#[cfg(all(feature = "entity-graph", feature = "llm"))]
+pub mod maintenance;
 pub mod memory;
 pub mod quantize;
 pub mod search;

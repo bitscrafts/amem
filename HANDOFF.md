@@ -1,5 +1,11 @@
 # HANDOFF — amem
 
+> **2026-12-16 (NEED-003 minimal runner).** `amem entity-graph drain` (`crates/core/src/maintenance.rs`):
+> lease + idle gate + pending-knowledge selection + resumable extraction cache + incremental merge
+> (`GraphBuilder::from_graph`) + `replace_entity_graph`. Unit tests 3/3; gates verified on a copy (idle gate,
+> no-key); one real 2-item drain on a copy (ok 1, errors 1, graph 13 347 → 13 355 entities, 20.7 s).
+> A full drain over the pending knowledge items is an operator-scheduled run (paid LLM).
+
 > **2026-12-16 (operator decisions Q1–Q6).** See `docs/ops/OPERATOR-DECISIONS-2026-12-16.md`: DEF-004 ledger =
 > telemetry (coverage split, `GET /v1/graph/stats`); concept-graph golden set + eval (24 Qs): base 15, related 7,
 > gained 0 / lost 8 → NOT wired into search; consolidate audit logging; disk warn at 85 %; NEED-013 known

@@ -29,6 +29,65 @@ pub fn run(action: &EntityGraphAction) -> i32 {
         } => run_load(cache, *report, data_dir),
         EntityGraphAction::Status { data_dir } => run_status(data_dir),
         EntityGraphAction::Check { data_dir } => run_check(data_dir),
+        EntityGraphAction::Drain {
+            data_dir,
+            cache,
+            limit,
+            idle_secs,
+            concurrency,
+        } => run_drain(data_dir, cache, *limit, *idle_secs, *concurrency),
+    }
+}
+
+/// NEED-003 (minimal) — the entity-extraction drain. `main` is already inside a tokio runtime, so the
+/// drain gets its own thread and its own runtime (a second `Runtime::new()` on the main thread panics).
+fn run_drain(
+    data_dir: &Path,
+    cache: &Option<std::path::PathBuf>,
+    limit: usize,
+    idle_secs: u64,
+    concurrency: usize,
+) -> i32 {
+    let cache_path = cache
+        .clone()
+        .unwrap_or_else(|| data_dir.join("entity-extraction-cache.jsonl"));
+    let dir = data_dir.to_path_buf();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let res = match tokio::runtime::Runtime::new() {
+            Ok(rt) => rt.block_on(agent_memory_core::maintenance::drain(
+                &dir,
+                &cache_path,
+                limit,
+                idle_secs,
+                concurrency,
+            )),
+            Err(e) => Err(agent_memory_core::error::Error::InvalidConfig(format!(
+                "cannot build the async runtime: {e}"
+            ))),
+        };
+        let _ = tx.send(res);
+    });
+    match rx.recv() {
+        Ok(Ok(r)) => {
+            println!("task\tentity-graph-drain");
+            println!("pending\t{}", r.pending);
+            println!("processed\t{}", r.processed);
+            println!("ok\t{}", r.ok);
+            println!("errors\t{}", r.errors);
+            println!("graph_entities\t{}", r.graph_entities);
+            println!("graph_relations\t{}", r.graph_relations);
+            println!("wrote_graph\t{}", r.wrote_graph);
+            0
+        }
+        Ok(Err(e)) => {
+            eprintln!("FATAL: drain refused: {e}");
+            1
+        }
+        Err(_) => {
+            eprintln!("FATAL: the drain thread died without a report");
+            2
+        }
     }
 }
 

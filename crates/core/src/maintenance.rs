@@ -1,0 +1,434 @@
+//! NEED-003 (minimal) — the maintenance runner's first job: drain pending KNOWLEDGE items through
+//! entity extraction and fold the result into the stored graph incrementally.
+//!
+//! What the minimal runner consists of (operator decision Q2, 2026-12-16):
+//! - a **lease** (`<data_dir>/maintenance.lock`, exclusive create; a stale one older than
+//!   `LEASE_TTL_SECS` is taken over) so two runs never race on the same store;
+//! - an **idle gate**: the store must not have been written for `idle_secs` (the redb file's mtime is
+//!   the last-write stamp) — maintenance runs in the quiet window, not while the service is busy;
+//! - **pending KNOWLEDGE items only** (DEF-004: keys under `workspace/activity/` are telemetry and are
+//!   never extracted);
+//! - a **resumable cache** (`entity-extraction-cache.jsonl`, the format `entity_graph_io` already reads),
+//!   so an interrupted drain resumes and a successful item is never paid for twice;
+//! - the incremental **merge**: `GraphBuilder::from_graph` seeds the builder with the stored graph and
+//!   the new items fold onto it (parity with a full rebuild is tested in `entity_graph.rs`).
+//!
+//! The extraction call itself is the same one `examples/entity_extract_corpus.rs` used (ollama-cloud
+//! chat completions, key from `AGENT_MEMORY_LLM_API_KEY` or `llm-config.json`), moved here so the
+//! binary can run it.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use graphrag_core::entity::prompts::{EntityData, PromptBuilder, RelationshipData};
+use serde::Deserialize;
+
+use crate::entity_graph::GraphBuilder;
+use crate::entity_graph_io::{
+    CacheEntity, CacheRecord, CacheRelation, EXTRACTION_ENTITY_TYPES, EXTRACTION_MAX_CHARS,
+    EXTRACTION_SYSTEM_MESSAGE, ok_keys, truncate_for_extraction,
+};
+use crate::entity_graph_nav::is_telemetry_key;
+use crate::error::{Error, Result};
+use crate::llm::{LlmConfig, OllamaClient};
+use crate::store::RedbStore;
+
+/// A lease older than this is considered abandoned (a crashed run) and is taken over.
+pub const LEASE_TTL_SECS: u64 = 3600;
+
+/// Exclusive maintenance lease on a store directory. Released on drop.
+pub struct Lease {
+    path: PathBuf,
+}
+
+impl Lease {
+    /// Acquire the lease file exclusively. Refuses while a fresh lease exists; takes over a stale one.
+    pub fn acquire(path: &Path) -> Result<Self> {
+        for attempt in 0..2 {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+            {
+                Ok(mut f) => {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let _ = writeln!(f, "pid={} since={now}", std::process::id());
+                    return Ok(Lease {
+                        path: path.to_path_buf(),
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt == 0 => {
+                    if lease_age_secs(path).is_some_and(|age| age > LEASE_TTL_SECS) {
+                        let _ = std::fs::remove_file(path);
+                        continue;
+                    }
+                    return Err(Error::InvalidConfig(format!(
+                        "maintenance lease held: {} (delete it only if no runner is alive)",
+                        path.display()
+                    )));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return Err(Error::InvalidConfig(format!(
+                        "maintenance lease held: {}",
+                        path.display()
+                    )));
+                }
+                Err(source) => {
+                    return Err(Error::Io {
+                        path: path.to_path_buf(),
+                        source,
+                    });
+                }
+            }
+        }
+        Err(Error::InvalidConfig(format!(
+            "maintenance lease could not be acquired: {}",
+            path.display()
+        )))
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Seconds since `path` was last modified, or `None` when it does not exist.
+pub fn age_secs(path: &Path) -> Option<u64> {
+    let m = std::fs::metadata(path).ok()?;
+    let modified = m.modified().ok()?;
+    modified.elapsed().ok().map(|d| d.as_secs())
+}
+
+fn lease_age_secs(path: &Path) -> Option<u64> {
+    age_secs(path)
+}
+
+/// Pending KNOWLEDGE keys, in store order: telemetry is skipped (DEF-004) and a key already in the
+/// cache (extracted ok) is never paid for again.
+pub fn pending_knowledge(
+    keys: &[String],
+    done: &std::collections::HashSet<String>,
+    limit: usize,
+) -> Vec<String> {
+    let mut out: Vec<String> = keys
+        .iter()
+        .filter(|k| !is_telemetry_key(k) && !done.contains(*k))
+        .cloned()
+        .collect();
+    if limit > 0 && limit < out.len() {
+        out.truncate(limit);
+    }
+    out
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct DrainReport {
+    pub pending: usize,
+    pub processed: usize,
+    pub ok: usize,
+    pub errors: usize,
+    pub graph_entities: usize,
+    pub graph_relations: usize,
+    pub wrote_graph: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct ParsedOut {
+    #[serde(default)]
+    entities: Vec<EntityData>,
+    #[serde(default)]
+    relationships: Vec<RelationshipData>,
+}
+
+/// Extract `pending` items concurrently through the configured LLM and return the ok cache records.
+async fn extract_items(
+    client: Arc<OllamaClient>,
+    prompt_builder: Arc<PromptBuilder>,
+    pending: &[(String, String)],
+    concurrency: usize,
+    cache: &Path,
+) -> Result<(Vec<CacheRecord>, usize)> {
+    let queue: Arc<Mutex<std::collections::VecDeque<(String, String)>>> =
+        Arc::new(Mutex::new(pending.iter().cloned().collect()));
+    let out = Arc::new(Mutex::new(
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(cache)
+            .map_err(|source| Error::Io {
+                path: cache.to_path_buf(),
+                source,
+            })?,
+    ));
+    let ok_records: Arc<Mutex<Vec<CacheRecord>>> = Arc::new(Mutex::new(Vec::new()));
+    let n_err = Arc::new(AtomicUsize::new(0));
+    let n_ok = Arc::new(AtomicUsize::new(0));
+
+    let mut handles = Vec::new();
+    for _ in 0..concurrency.max(1) {
+        let (q, c, b, o, recs, errs, oks) = (
+            queue.clone(),
+            client.clone(),
+            prompt_builder.clone(),
+            out.clone(),
+            ok_records.clone(),
+            n_err.clone(),
+            n_ok.clone(),
+        );
+        handles.push(tokio::spawn(async move {
+            loop {
+                let item = {
+                    let mut g = q.lock().unwrap();
+                    match g.pop_front() {
+                        Some(i) => i,
+                        None => break,
+                    }
+                };
+                let (body, _truncated) = truncate_for_extraction(&item.1, EXTRACTION_MAX_CHARS);
+                let prompt = b.build_extraction_prompt(&body);
+                let rec = match c.complete_json(EXTRACTION_SYSTEM_MESSAGE, &prompt).await {
+                    Ok(Some(v)) => match serde_json::from_value::<ParsedOut>(v) {
+                        Ok(p) => {
+                            let r = CacheRecord {
+                                key: item.0.clone(),
+                                entities: p
+                                    .entities
+                                    .iter()
+                                    .map(|e| CacheEntity {
+                                        name: e.name.clone(),
+                                        entity_type: e.entity_type.clone(),
+                                        description: e.description.clone(),
+                                    })
+                                    .collect(),
+                                relationships: p
+                                    .relationships
+                                    .iter()
+                                    .map(|r| CacheRelation {
+                                        source: r.source.clone(),
+                                        target: r.target.clone(),
+                                        description: r.description.clone(),
+                                        strength: r.strength,
+                                    })
+                                    .collect(),
+                                error: None,
+                            };
+                            oks.fetch_add(1, Ordering::Relaxed);
+                            r
+                        }
+                        Err(e) => {
+                            errs.fetch_add(1, Ordering::Relaxed);
+                            CacheRecord {
+                                key: item.0.clone(),
+                                error: Some(format!("schema: {e}")),
+                                ..Default::default()
+                            }
+                        }
+                    },
+                    Ok(None) => {
+                        errs.fetch_add(1, Ordering::Relaxed);
+                        CacheRecord {
+                            key: item.0.clone(),
+                            error: Some("no JSON (repair+retry exhausted)".into()),
+                            ..Default::default()
+                        }
+                    }
+                    Err(e) => {
+                        errs.fetch_add(1, Ordering::Relaxed);
+                        CacheRecord {
+                            key: item.0.clone(),
+                            error: Some(format!("llm: {e}")),
+                            ..Default::default()
+                        }
+                    }
+                };
+                if let Ok(line) = serde_json::to_string(&rec) {
+                    let mut g = o.lock().unwrap();
+                    let _ = writeln!(g, "{line}");
+                    let _ = g.flush();
+                }
+                if rec.error.is_none() {
+                    recs.lock().unwrap().push(rec);
+                }
+            }
+        }));
+    }
+    for h in handles {
+        let _ = h.await;
+    }
+    let recs = ok_records.lock().unwrap().clone();
+    Ok((recs, n_err.load(Ordering::Relaxed)))
+}
+
+/// Fold fresh `CacheRecord`s onto the stored graph and write it back (corpus side only — DEF-024).
+fn merge_into_store(store: &RedbStore, recs: &[CacheRecord]) -> Result<(usize, usize)> {
+    let (entities, relations) = store.dump_entity_graph()?;
+    let mut b = GraphBuilder::from_graph(&entities, &relations);
+    for rec in recs {
+        if rec.error.is_some() {
+            continue;
+        }
+        let ents: Vec<(String, String, String)> = rec
+            .entities
+            .iter()
+            .map(|e| (e.name.clone(), e.entity_type.clone(), e.description.clone()))
+            .collect();
+        let rels: Vec<(String, String, String, f64)> = rec
+            .relationships
+            .iter()
+            .map(|r| {
+                (
+                    r.source.clone(),
+                    r.target.clone(),
+                    r.description.clone(),
+                    r.strength,
+                )
+            })
+            .collect();
+        b.add_item(&rec.key, &ents, &rels);
+    }
+    let (new_e, new_r, _stats) = b.finish();
+    store.replace_entity_graph(&new_e, &new_r)?;
+    Ok((new_e.len(), new_r.len()))
+}
+
+/// The drain: lease → idle gate → pending KNOWLEDGE items → extraction (resumable cache) → incremental
+/// merge into the stored graph. `limit == 0` means every pending item.
+pub async fn drain(
+    data_dir: &Path,
+    cache: &Path,
+    limit: usize,
+    idle_secs: u64,
+    concurrency: usize,
+) -> Result<DrainReport> {
+    let lease_path = data_dir.join("maintenance.lock");
+    let _lease = Lease::acquire(&lease_path)?;
+    let db_path = data_dir.join("agent-memory.redb");
+    if let Some(age) = age_secs(&db_path)
+        && age < idle_secs
+    {
+        return Err(Error::InvalidConfig(format!(
+            "not idle: store written {age}s ago (idle gate {idle_secs}s)"
+        )));
+    }
+    let mut cfg = LlmConfig::load_from_dir(data_dir)?.ok_or_else(|| {
+        Error::InvalidConfig(format!(
+            "no llm-config.json in {} — the dren needs an LLM (NEED-003)",
+            data_dir.display()
+        ))
+    })?;
+    cfg.max_concurrent = concurrency.max(1);
+    if !cfg.has_api_key() {
+        return Err(Error::InvalidConfig(format!(
+            "no LLM API key: set {} or put one in llm-config.json",
+            LlmConfig::API_KEY_ENV
+        )));
+    }
+    let client = Arc::new(OllamaClient::new(cfg)?);
+    let prompt_builder = Arc::new(PromptBuilder::new(
+        EXTRACTION_ENTITY_TYPES
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+    ));
+
+    let store = RedbStore::open(data_dir)?;
+    let done = ok_keys(cache);
+    let keys = store.list_all_keys()?;
+    let pending_keys = pending_knowledge(&keys, &done, limit);
+    let mut report = DrainReport {
+        pending: pending_keys.len(),
+        ..Default::default()
+    };
+    if pending_keys.is_empty() {
+        return Ok(report);
+    }
+    let items: Vec<(String, String)> = store
+        .get_items_batch(&pending_keys)?
+        .into_iter()
+        .flatten()
+        .map(|i| (i.key, i.content))
+        .collect();
+    report.processed = items.len();
+    let (recs, errors) = extract_items(client, prompt_builder, &items, concurrency, cache).await?;
+    report.ok = recs.len();
+    report.errors = errors;
+    if !recs.is_empty() {
+        let (e, r) = merge_into_store(&store, &recs)?;
+        report.graph_entities = e;
+        report.graph_relations = r;
+        report.wrote_graph = true;
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "amem-maint-{name}-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&d).expect("tmp");
+        d
+    }
+
+    #[test]
+    fn the_lease_is_exclusive_and_released_on_drop() {
+        let d = tmp("lease");
+        let path = d.join("maintenance.lock");
+        let first = Lease::acquire(&path).expect("first acquire");
+        let second = Lease::acquire(&path);
+        assert!(
+            second.is_err(),
+            "a second runner must be refused while the lease is held"
+        );
+        drop(first);
+        let third = Lease::acquire(&path).expect("after drop the lease is free");
+        drop(third);
+    }
+
+    #[test]
+    fn a_stale_lease_is_taken_over() {
+        let d = tmp("stale");
+        let path = d.join("maintenance.lock");
+        std::fs::write(&path, b"pid=1\n").expect("write");
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("open");
+        let old =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(LEASE_TTL_SECS + 60);
+        f.set_modified(old).expect("set mtime");
+        drop(f);
+        let lease = Lease::acquire(&path).expect("a stale lease is taken over");
+        drop(lease);
+    }
+
+    #[test]
+    fn pending_knowledge_skips_telemetry_and_cached_keys() {
+        let keys: Vec<String> = vec![
+            "workspace/activity/ledger/20261216/call_1".into(),
+            "workspace/decisions/a".into(),
+            "workspace/decisions/b".into(),
+            "item/pi".into(),
+        ];
+        let mut done = std::collections::HashSet::new();
+        done.insert("workspace/decisions/a".to_string());
+        let p = pending_knowledge(&keys, &done, 10);
+        assert_eq!(p, vec!["workspace/decisions/b", "item/pi"]);
+        let limited = pending_knowledge(&keys, &done, 1);
+        assert_eq!(limited, vec!["workspace/decisions/b"]);
+        let none = pending_knowledge(&keys, &done, 0);
+        assert_eq!(none.len(), 2, "limit 0 means every pending item");
+    }
+}
