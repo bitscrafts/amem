@@ -13,7 +13,7 @@ description = "amem: one process serving the REST API (axum, /v1/*) and the MCP 
 # adds no new crate to the build — only a direct edge to one already compiled.
 flate2 = "1"
 agent-memory-core = { workspace = true, features = ["fastembed-onnx", "llm"] }
-agent-memory-mcp = { workspace = true, features = ["llm", "entity-graph"] }
+agent-memory-mcp = { workspace = true, features = ["llm", "entity-graph", "code-index"] }
 # spec-33 F4: the `amem index --base-url` client. Already in the tree via core's `llm` feature.
 reqwest = { workspace = true }
 tokio = { workspace = true }

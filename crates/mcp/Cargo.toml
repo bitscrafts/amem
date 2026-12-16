@@ -38,6 +38,9 @@ llm = ["agent-memory-core/llm"]
 # have the graph. Without it the tool is compiled out (N4: a build without the
 # feature behaves exactly as before).
 entity-graph = ["agent-memory-core/entity-graph"]
+# NEED-015 (2026-12-16): code-index tools (code_files / code_facts / code_purge) — depends on
+# entity-graph (the graph tables they write) exactly like the server feature does.
+code-index = ["agent-memory-core/code-index", "entity-graph"]
 
 [lib]
 name = "agent_memory_mcp"
