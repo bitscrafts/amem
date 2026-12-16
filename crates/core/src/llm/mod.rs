@@ -412,16 +412,42 @@ impl OllamaClient {
                             .map_err(|e| crate::error::Error::LlmClient(e.to_string()))?;
                         return Ok((Self::extract_text(&json), Self::finished_by_length(&json)));
                     }
+                    // F08 (Opus full-codebase review 2026-12-16): read up to 512 bytes of the
+                    // body — "payment past due — update your payment method" never reached a log
+                    // or the operator when the error was just `HTTP 403`. Abort immediately on
+                    // payment/quota refusals (402/403, or a 429 whose body says quota/credit), and
+                    // honour Retry-After on retryable 429/5xx.
+                    let retry_after = resp
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.trim().parse::<u64>().ok());
+                    let body = resp.text().await.unwrap_or_default();
+                    let snippet: String = body.chars().take(512).collect();
+                    let msg = format!("HTTP {status}: {snippet}");
+                    let lower = snippet.to_lowercase();
+                    let quota = status.as_u16() == 402
+                        || status.as_u16() == 403
+                        || (status.as_u16() == 429
+                            && (lower.contains("quota")
+                                || lower.contains("credit")
+                                || lower.contains("payment")
+                                || lower.contains("limit")));
+                    if quota {
+                        return Err(crate::error::Error::LlmClient(msg));
+                    }
                     // Retryable: 429 Too Many Requests or any 5xx.
                     if (status.as_u16() == 429 || status.is_server_error())
                         && attempt < self.config.max_retries
                     {
-                        last_err = Some(format!("HTTP {status}"));
-                        tokio::time::sleep(std::time::Duration::from_millis(500 * (1 << attempt)))
-                            .await;
+                        last_err = Some(msg);
+                        let wait_ms = retry_after
+                            .map(|s| s.min(60) * 1000)
+                            .unwrap_or(500 * (1 << attempt));
+                        tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
                         continue;
                     }
-                    return Err(crate::error::Error::LlmClient(format!("HTTP {status}")));
+                    return Err(crate::error::Error::LlmClient(msg));
                 }
             }
         }

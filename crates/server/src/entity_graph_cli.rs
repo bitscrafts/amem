@@ -19,24 +19,75 @@ use agent_memory_core::store::RedbStore;
 
 use crate::config::EntityGraphAction;
 
+/// F09 (Opus full-codebase review 2026-12-16): when a writing subcommand names the SERVING store
+/// (same directory as the top-level `--data-dir`), it refuses unless the caller passed
+/// `--i-know-this-is-the-live-store`. The service is single-writer; an accidental maintenance run
+/// against the live directory is the footgun this guard exists for.
+fn live_store_refusal(data_dir: &Path, knows: bool, serving: Option<&Path>) -> Option<i32> {
+    let serving = serving?;
+    let same = match (
+        std::fs::canonicalize(data_dir),
+        std::fs::canonicalize(serving),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => data_dir == serving,
+    };
+    if same && !knows {
+        eprintln!(
+            "REFUSED: {} is the serving store (top-level --data-dir). Pass --i-know-this-is-the-live-store to proceed.",
+            data_dir.display()
+        );
+        return Some(2);
+    }
+    None
+}
+
 /// Dispatch one `entity-graph` action. Returns the process exit code.
-pub fn run(action: &EntityGraphAction) -> i32 {
+/// `serving` is the top-level `--data-dir` (the serving store), used by the live-store guard.
+pub fn run(action: &EntityGraphAction, serving: Option<&Path>) -> i32 {
     match action {
         EntityGraphAction::Load {
             cache,
             report,
             data_dir,
-        } => run_load(cache, *report, data_dir),
+            i_know_this_is_the_live_store,
+        } => {
+            if let Some(code) =
+                live_store_refusal(data_dir, *i_know_this_is_the_live_store, serving)
+            {
+                return code;
+            }
+            run_load(cache, *report, data_dir)
+        }
         EntityGraphAction::Status { data_dir } => run_status(data_dir),
         EntityGraphAction::Check { data_dir } => run_check(data_dir),
         EntityGraphAction::Drain {
             data_dir,
+            i_know_this_is_the_live_store,
             cache,
             limit,
             idle_secs,
             concurrency,
-        } => run_drain(data_dir, cache, *limit, *idle_secs, *concurrency),
-        EntityGraphAction::Import { from, data_dir } => run_import(from, data_dir),
+        } => {
+            if let Some(code) =
+                live_store_refusal(data_dir, *i_know_this_is_the_live_store, serving)
+            {
+                return code;
+            }
+            run_drain(data_dir, cache, *limit, *idle_secs, *concurrency)
+        }
+        EntityGraphAction::Import {
+            from,
+            data_dir,
+            i_know_this_is_the_live_store,
+        } => {
+            if let Some(code) =
+                live_store_refusal(data_dir, *i_know_this_is_the_live_store, serving)
+            {
+                return code;
+            }
+            run_import(from, data_dir)
+        }
     }
 }
 
@@ -173,6 +224,11 @@ fn run_load(cache: &Path, report: bool, data_dir: &Path) -> i32 {
     println!("failed_records\t{}", built.failed_records);
     println!("unparseable_lines\t{}", built.unparseable_lines);
 
+    // F09: a checksummed copy of the store precedes any destructive write (load replaces the graph).
+    if let Err(e) = agent_memory_core::maintenance::backup_store_file(data_dir) {
+        eprintln!("FATAL: cannot back up the store before load: {e}");
+        return 2;
+    }
     let store = match open_store(data_dir) {
         Ok(s) => s,
         Err(code) => return code,
@@ -280,6 +336,11 @@ fn print_report(entities: &[EntityRecord]) {
 
 /// NEED-003 — import the drained copy's corpus entity graph into the target store (service stopped).
 fn run_import(from: &Path, data_dir: &Path) -> i32 {
+    // F09: `import` replaces the corpus graph in place and took no backup.
+    if let Err(e) = agent_memory_core::maintenance::backup_store_file(data_dir) {
+        eprintln!("FATAL: cannot back up the store before import: {e}");
+        return 2;
+    }
     match agent_memory_core::maintenance::import_graph(from, data_dir) {
         Ok(c) => {
             println!("task\tentity-graph-import");

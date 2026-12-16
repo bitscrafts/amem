@@ -1573,6 +1573,11 @@ impl AgentMemory {
     ) -> Result<crate::code_index::IndexReport> {
         let repo = repo.to_string();
         let report = tokio::task::block_in_place(|| {
+            // F07d (Opus full-codebase review 2026-12-16): two concurrent POSTs for one repo each
+            // computed their delta against the same stale state. Code applies are serialized (the
+            // work is sync inside block_in_place, so a process-wide std Mutex is enough).
+            static CODE_APPLY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _guard = CODE_APPLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             crate::code_index::apply_file_facts(&self.store, &repo, &updates, &deleted)
         })?;
         // Nothing written (same tree, same extractor) means the snapshot and the mentions bridge are

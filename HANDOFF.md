@@ -6,6 +6,12 @@
 > no-key); one real 2-item drain on a copy (ok 1, errors 1, graph 13 347 → 13 355 entities, 20.7 s).
 > A full drain over the pending knowledge items is an operator-scheduled run (paid LLM).
 
+> **2026-12-16 (F07 + F08 + F09).** Code-index: unparseable files keep previous facts, changed files
+> rewrite `@ line` rows, code applies serialized. LLM: error body read (402/403/quota abort, Retry-After).
+> Drain needs explicit --limit; lease nonce + heartbeat. CLI: no env on maintenance subcommands, live-store
+> confirmation flag, checksummed backup before load/import, backfill never truncates. Tests
+> `crates/core/tests/f07_f08_f09.rs` (6/6) + config tests.
+
 > **2026-12-16 (F05 + F06).** Recalibration opens the HNSW journal before the snapshot; runtime rebuild
 > uses raw vectors (`maybe_rebuild_from`); concept-graph rebuild journals and replays writes; SIGTERM
 > drains + flushes; fulltext stamps its version after repopulate and reconciles a boot deficit. Tests

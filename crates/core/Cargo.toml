@@ -8,6 +8,7 @@ description = "Pure-Rust persistent memory library for agentic LLM systems: hybr
 
 [dependencies]
 amem-codeidx = { path = "../codeidx" }
+sha2 = "0.11"
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

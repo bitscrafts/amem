@@ -151,7 +151,14 @@ fn walk_into(root: &Path, dir: &Path, out: &mut Vec<String>) -> std::io::Result<
 
 /// Parse one Rust file into facts. A file that does not parse yields its hash and no symbols — the
 /// caller reports it, because silently indexing a broken file as empty is how an index lies.
-pub fn parse_rust(rel: &str, source: &str) -> FileFacts {
+/// F07a (Opus full-codebase review 2026-12-16): the parse with its error — a file that does not
+/// parse must NOT be reported as an empty fact set (that wiped its subgraph and inbound edges and
+/// stamped it current). Callers skip the file and keep its previous facts.
+pub fn try_parse_rust(rel: &str, source: &str) -> std::result::Result<FileFacts, syn::Error> {
+    try_parse_rust_body(rel, source)
+}
+
+fn try_parse_rust_body(rel: &str, source: &str) -> std::result::Result<FileFacts, syn::Error> {
     let sha256 = sha256_hex(source.as_bytes());
     let mut facts = FileFacts {
         rel: rel.to_string(),
@@ -161,10 +168,7 @@ pub fn parse_rust(rel: &str, source: &str) -> FileFacts {
         imports: Vec::new(),
         cases: Vec::new(),
     };
-    let file = match syn::parse_file(source) {
-        Ok(f) => f,
-        Err(_) => return facts,
-    };
+    let file = syn::parse_file(source)?;
     let modprefix = module_of(rel).join("::");
     let mut cx = Cx {
         modprefix,
@@ -174,7 +178,18 @@ pub fn parse_rust(rel: &str, source: &str) -> FileFacts {
     for item in &file.items {
         cx.item(item);
     }
-    facts
+    Ok(facts)
+}
+
+pub fn parse_rust(rel: &str, source: &str) -> FileFacts {
+    try_parse_rust(rel, source).unwrap_or_else(|_| FileFacts {
+        rel: rel.to_string(),
+        sha256: sha256_hex(source.as_bytes()),
+        symbols: Vec::new(),
+        calls: Vec::new(),
+        imports: Vec::new(),
+        cases: Vec::new(),
+    })
 }
 
 struct Cx<'a> {

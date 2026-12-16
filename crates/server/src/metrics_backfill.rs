@@ -329,6 +329,27 @@ pub fn run_backfill(state: &Path, out: &Path) -> i32 {
     {
         eprintln!("metrics: could not create {}: {e}", parent.display());
     }
+    // F09: the default output path is the LIVE metrics file. Writing it in place truncated the
+    // operator's series; an existing file is moved to `<path>.old-<ts>` first, never overwritten
+    // silently.
+    if out.exists() {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let backup = out.with_extension(format!(
+            "{}.old-{ts}",
+            out.extension().and_then(|e| e.to_str()).unwrap_or("")
+        ));
+        if let Err(e) = std::fs::rename(out, &backup) {
+            eprintln!(
+                "metrics: REFUSED to overwrite {}: cannot move it aside ({e})",
+                out.display()
+            );
+            return 1;
+        }
+        eprintln!("metrics: previous file moved to {}", backup.display());
+    }
     if let Err(e) = std::fs::write(out, &body) {
         eprintln!("metrics: FAILED to write {}: {e}", out.display());
         return 1;

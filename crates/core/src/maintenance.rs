@@ -38,12 +38,48 @@ use crate::store::RedbStore;
 /// A lease older than this is considered abandoned (a crashed run) and is taken over.
 pub const LEASE_TTL_SECS: u64 = 3600;
 
-/// Exclusive maintenance lease on a store directory. Released on drop.
+/// Exclusive maintenance lease on a store directory. Released on drop — only if this process still
+/// owns it (F08: a run whose lease was taken over after the TTL must not delete the successor's
+/// file when it ends).
 pub struct Lease {
     path: PathBuf,
+    nonce: String,
 }
 
 impl Lease {
+    /// Rewrites the lease file (updating its mtime) while this process still owns it (F08
+    /// heartbeat): a healthy long drain no longer lets the 1 h TTL run out and invite a second
+    /// runner. The thread stops when the returned guard is dropped.
+    pub fn start_heartbeat(&self) -> Heartbeat {
+        let path = self.path.clone();
+        let nonce = self.nonce.clone();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_thread = stop.clone();
+        let handle = std::thread::spawn(move || {
+            // Sleep in 1 s slices so dropping the guard stops the thread promptly, and refresh the
+            // lease mtime every LEASE_TTL_SECS/3.
+            let period = (LEASE_TTL_SECS / 3).max(1);
+            let mut elapsed = 0u64;
+            while !stop_thread.load(std::sync::atomic::Ordering::Acquire) {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                elapsed += 1;
+                if elapsed < period || stop_thread.load(std::sync::atomic::Ordering::Acquire) {
+                    continue;
+                }
+                elapsed = 0;
+                if let Ok(existing) = std::fs::read_to_string(&path)
+                    && existing.contains(&nonce)
+                {
+                    let _ = std::fs::write(&path, &existing); // refresh mtime, keep owner info
+                }
+            }
+        });
+        Heartbeat {
+            stop,
+            handle: Some(handle),
+        }
+    }
+
     /// Acquire the lease file exclusively. Refuses while a fresh lease exists; takes over a stale one.
     pub fn acquire(path: &Path) -> Result<Self> {
         for attempt in 0..2 {
@@ -57,9 +93,18 @@ impl Lease {
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs())
                         .unwrap_or(0);
-                    let _ = writeln!(f, "pid={} since={now}", std::process::id());
+                    let nonce = format!(
+                        "{}-{}",
+                        std::process::id(),
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_nanos())
+                            .unwrap_or(0)
+                    );
+                    let _ = writeln!(f, "pid={} since={now} nonce={nonce}", std::process::id());
                     return Ok(Lease {
                         path: path.to_path_buf(),
+                        nonce,
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt == 0 => {
@@ -95,8 +140,91 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        // F08: remove only our own lease (compare the nonce); if another runner took over after the
+        // TTL, the file belongs to it now.
+        let ours = std::fs::read_to_string(&self.path)
+            .map(|s| s.contains(&self.nonce))
+            .unwrap_or(false);
+        if ours {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
+}
+
+/// Stops the lease heartbeat thread on drop (F08).
+pub struct Heartbeat {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Heartbeat {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+/// F09 (Opus full-codebase review 2026-12-16): `load` and `import` replace store contents in place
+/// and took no backup. Copies `agent-memory.redb` to `<data_dir>/../amem-cli-backups/<unix-ts>/`,
+/// verifies the copy byte-for-byte (sha256), and returns the backup path. Refuses when the store
+/// file is absent (a first-run directory has nothing to lose).
+pub fn backup_store_file(data_dir: &Path) -> Result<PathBuf> {
+    use sha2::Digest as _;
+    let src = data_dir.join("agent-memory.redb");
+    if !src.exists() {
+        return Ok(PathBuf::new());
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let parent = data_dir
+        .parent()
+        .ok_or_else(|| Error::InvalidConfig("data_dir has no parent".into()))?;
+    let backup_dir = parent.join("amem-cli-backups").join(ts.to_string());
+    std::fs::create_dir_all(&backup_dir).map_err(|source| Error::Io {
+        path: backup_dir.clone(),
+        source,
+    })?;
+    let dst = backup_dir.join("agent-memory.redb");
+    std::fs::copy(&src, &dst).map_err(|source| Error::Io {
+        path: dst.clone(),
+        source,
+    })?;
+    let sha = |p: &Path| -> Result<String> {
+        use std::io::Read as _;
+        let mut f = std::fs::File::open(p).map_err(|source| Error::Io {
+            path: p.to_path_buf(),
+            source,
+        })?;
+        let mut h = sha2::Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = f.read(&mut buf).map_err(|source| Error::Io {
+                path: p.to_path_buf(),
+                source,
+            })?;
+            if n == 0 {
+                break;
+            }
+            h.update(&buf[..n]);
+        }
+        let digest = h.finalize();
+        Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+    };
+    let a = sha(&src)?;
+    let b = sha(&dst)?;
+    if a != b {
+        return Err(Error::InvalidConfig(format!(
+            "backup checksum mismatch: {} ({a}) != {} ({b})",
+            src.display(),
+            dst.display()
+        )));
+    }
+    tracing::info!(backup = %dst.display(), sha256 = %a, "store backup verified before destructive write");
+    Ok(dst)
 }
 
 /// Seconds since `path` was last modified, or `None` when it does not exist.
@@ -357,7 +485,9 @@ pub async fn drain(
     concurrency: usize,
 ) -> Result<DrainReport> {
     let lease_path = data_dir.join("maintenance.lock");
-    let _lease = Lease::acquire(&lease_path)?;
+    let lease = Lease::acquire(&lease_path)?;
+    let _heartbeat = lease.start_heartbeat();
+    let _lease = lease;
     let db_path = data_dir.join("agent-memory.redb");
     if let Some(age) = age_secs(&db_path)
         && age < idle_secs

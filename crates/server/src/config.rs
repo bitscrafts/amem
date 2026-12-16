@@ -216,8 +216,13 @@ pub enum EntityGraphAction {
         /// The store to load into. Must be ABSOLUTE, for the same reason the
         /// top-level `--data-dir` is: a relative path resolves against the
         /// current directory and can silently touch the wrong store.
-        #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
+        /// F09: no env fallback on maintenance subcommands — an exported
+        /// AGENT_MEMORY_DATA_DIR must never aim a destructive command by accident.
+        #[arg(long)]
         data_dir: PathBuf,
+        /// Required when `--data-dir` resolves to the serving store (the top-level `--data-dir` / env).
+        #[arg(long)]
+        i_know_this_is_the_live_store: bool,
     },
 
     /// Print entity/relation counts and corpus coverage, read back from the
@@ -226,7 +231,7 @@ pub enum EntityGraphAction {
     /// exists to avoid (R5).
     Status {
         /// The store to read.
-        #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
+        #[arg(long)]
         data_dir: PathBuf,
     },
 
@@ -234,7 +239,7 @@ pub enum EntityGraphAction {
     /// ENTITY key, counted per kind. Exit code 1 when anything dangles.
     Check {
         /// The store to read.
-        #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
+        #[arg(long)]
         data_dir: PathBuf,
     },
 
@@ -245,20 +250,27 @@ pub enum EntityGraphAction {
         #[arg(long)]
         from: PathBuf,
         /// The target store (must not be open by the service).
-        #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
+        #[arg(long)]
         data_dir: PathBuf,
+        /// Required when `--data-dir` resolves to the serving store (the top-level `--data-dir` / env).
+        #[arg(long)]
+        i_know_this_is_the_live_store: bool,
     },
 
     /// NEED-003 (minimal): drain pending KNOWLEDGE items through entity extraction and fold the
     /// result into the stored graph (lease + idle gate + resumable cache). Needs an LLM.
     Drain {
-        #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
+        #[arg(long)]
         data_dir: PathBuf,
+        /// Required when `--data-dir` resolves to the serving store (the top-level `--data-dir` / env).
+        #[arg(long)]
+        i_know_this_is_the_live_store: bool,
         /// Resumable extraction cache (default: <data_dir>/entity-extraction-cache.jsonl).
         #[arg(long)]
         cache: Option<PathBuf>,
-        /// How many pending items to extract in this run (0 = every pending knowledge item).
-        #[arg(long, default_value_t = 20)]
+        /// How many pending items to extract in this run. REQUIRED (F08): a drain costs money per
+        /// item; 0 = every pending knowledge item, given explicitly.
+        #[arg(long)]
         limit: usize,
         /// Refuse to run when the store was written less than this many seconds ago.
         #[arg(long, default_value_t = 300)]
@@ -605,5 +617,62 @@ mod tests {
         ])
         .expect("--entity-graph true must parse");
         assert!(cfg.entity_graph_enabled);
+    }
+
+    /// F09 (Opus full-codebase review 2026-12-16): the writing maintenance subcommands take an
+    /// explicit --data-dir (no env fallback that could aim them at the wrong store) and the drain
+    /// requires an explicit --limit (every item costs money).
+    #[cfg(feature = "entity-graph")]
+    #[test]
+    fn drain_requires_an_explicit_limit_and_data_dir() {
+        assert!(
+            ServerConfig::try_parse_from(["amem", "entity-graph", "drain", "--data-dir", "/tmp/x"])
+                .is_err(),
+            "--limit is required"
+        );
+        assert!(
+            ServerConfig::try_parse_from(["amem", "entity-graph", "drain", "--limit", "5"])
+                .is_err(),
+            "--data-dir is required (no env fallback)"
+        );
+        let cfg = ServerConfig::try_parse_from([
+            "amem",
+            "entity-graph",
+            "drain",
+            "--data-dir",
+            "/tmp/x",
+            "--limit",
+            "5",
+        ])
+        .expect("explicit data-dir + limit parses");
+        assert!(cfg.command.is_some());
+    }
+
+    #[cfg(feature = "entity-graph")]
+    #[test]
+    fn import_and_load_take_the_live_store_confirmation_flag() {
+        let cfg = ServerConfig::try_parse_from([
+            "amem",
+            "entity-graph",
+            "import",
+            "--from",
+            "/tmp/from",
+            "--data-dir",
+            "/tmp/to",
+            "--i-know-this-is-the-live-store",
+        ])
+        .expect("import with the confirmation flag parses");
+        assert!(cfg.command.is_some());
+        let cfg = ServerConfig::try_parse_from([
+            "amem",
+            "entity-graph",
+            "load",
+            "/tmp/cache.jsonl",
+            "--data-dir",
+            "/tmp/to",
+            "--i-know-this-is-the-live-store",
+        ])
+        .expect("load with the confirmation flag parses");
+        assert!(cfg.command.is_some());
     }
 }

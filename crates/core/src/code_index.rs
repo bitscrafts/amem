@@ -165,18 +165,38 @@ pub fn index_repo(store: &RedbStore, root: &Path, repo: &str) -> Result<IndexRep
         to_parse.push((rel.clone(), sha, bytes));
     }
     let parsed = to_parse.len();
-    let parsed_facts: Vec<(String, FileFacts)> = {
+    let parsed_facts: Vec<(String, std::result::Result<FileFacts, String>)> = {
         use rayon::prelude::*;
         to_parse
             .par_iter()
             .map(|(rel, _, bytes)| {
                 let text = String::from_utf8_lossy(bytes);
-                (rel.clone(), amem_codeidx::parse_rust(rel, &text))
+                // F07a: an unparseable file keeps its previous facts (it is not stamped empty).
+                (
+                    rel.clone(),
+                    amem_codeidx::try_parse_rust(rel, &text).map_err(|e| e.to_string()),
+                )
             })
             .collect()
     };
-    for (rel, f) in parsed_facts {
-        facts.insert(rel, f);
+    for (rel, parsed_or_err) in parsed_facts {
+        match parsed_or_err {
+            Ok(f) => {
+                facts.insert(rel, f);
+            }
+            Err(err) => {
+                if let Some(old) = previous.get(&rel) {
+                    // Keep the old facts AND the old sha256, so the next run retries the parse.
+                    facts.insert(rel.clone(), old.facts.clone());
+                    shas.insert(rel.clone(), old.sha256.clone());
+                    eprintln!("WARN: {rel}: parse failed ({err}) — keeping the previous facts");
+                } else {
+                    // Never indexed before and unparseable: leave it out (not as empty facts).
+                    shas.remove(&rel);
+                    eprintln!("WARN: {rel}: parse failed ({err}) — file skipped");
+                }
+            }
+        }
     }
     let parse_ms = parse_started.elapsed().as_millis();
     finish_index(
@@ -227,17 +247,28 @@ pub fn collect_updates(
     }
     let updates: Vec<FileFactsUpdate> = {
         use rayon::prelude::*;
+        // F07a: a file that fails to parse is SKIPPED (the server keeps its previous facts); it must
+        // not travel as an empty fact set, which wiped the file's subgraph and inbound edges.
         to_parse
             .par_iter()
             .map(|(rel, sha, bytes)| {
                 let text = String::from_utf8_lossy(bytes);
-                FileFactsUpdate {
-                    path: rel.clone(),
-                    sha256: sha.clone(),
-                    facts: amem_codeidx::parse_rust(rel, &text),
-                    extractor_version: EXTRACTOR_VERSION,
+                match amem_codeidx::try_parse_rust(rel, &text) {
+                    Ok(facts) => Some(FileFactsUpdate {
+                        path: rel.clone(),
+                        sha256: sha.clone(),
+                        facts,
+                        extractor_version: EXTRACTOR_VERSION,
+                    }),
+                    Err(e) => {
+                        eprintln!(
+                            "WARN: {rel}: parse failed ({e}) — skipped, the server keeps its previous facts"
+                        );
+                        None
+                    }
                 }
             })
+            .flatten()
             .collect()
     };
     let deleted: Vec<String> = known
@@ -353,8 +384,14 @@ fn finish_index(
                 delete_entities.push(k.clone());
             }
         }
+        // F07b: a changed file's existing rows are rewritten too (insert overwrites by key), so
+        // `@ file:line` descriptions and counts stop going stale after an edit moves a symbol.
+        let changed = previous
+            .get(rel)
+            .map(|s| s.sha256 != f.sha256 || s.extractor != EXTRACTOR_VERSION)
+            .unwrap_or(true);
         for k in &want_e {
-            if !old_e_set.contains(k)
+            if (!old_e_set.contains(k) || changed)
                 && let Some(e) = graph.entity_by_key.get(k)
             {
                 insert_entities.push(e.clone());
@@ -366,7 +403,7 @@ fn finish_index(
             }
         }
         for id in &want_r {
-            if !old_r_set.contains(id)
+            if (!old_r_set.contains(id) || changed)
                 && let Some(r) = graph.relation_by_id.get(id)
             {
                 insert_relations.push(r.clone());

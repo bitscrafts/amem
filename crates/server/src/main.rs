@@ -56,7 +56,8 @@ async fn main() -> anyhow::Result<()> {
         match command {
             #[cfg(feature = "entity-graph")]
             agent_memory_server::config::Command::EntityGraph { action } => {
-                let code = agent_memory_server::entity_graph_cli::run(action);
+                let code =
+                    agent_memory_server::entity_graph_cli::run(action, config.data_dir.as_deref());
                 std::process::exit(code);
             }
             #[cfg(feature = "entity-graph")]
