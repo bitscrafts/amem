@@ -481,3 +481,9 @@ Report: `docs/ops/OPUS-REVIEW-rereview-2026-12-16.md` (session `b6495153-…`, r
 | id | what | state | criterion | evidence |
 |---|---|---|---|---|
 | **DEF-033 (open, flake)** | Gate #62: `integration_concept_graph_flag::retrieval_is_identical_with_and_without_the_graph` failed once under the gate's parallel load — same keys, RRF score 0.016129 (rank 2: 1/62) vs 0.015873 (rank 3: 1/63) for `s5r/a`, i.e. two BM25-tied items ordered differently between the two stores. Passed 3/3 standalone. Not loosened. Suspect a tie broken by HashMap iteration order; settle by finding the tie-break in the BM25/fusion sort and making it deterministic (key sort as the last comparator). | open | reproduce under parallel test load; fix tie-break deterministically | gate62 log |
+
+### 2026-12-16 (F06a verified live; binary-target logs were filtered — DEF-034)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **DEF-034** | Found while verifying F06a live: the shutdown handler ran (exit code 0 on SIGTERM) but its lines never reached the journal — `DEFAULT_FILTER` listed only `agent_memory_server`/`agent_memory_core`, while `crates/server/src/main.rs` logs under the BINARY target `amem`. Every `tracing::info!` in main.rs (startup lines included) had been silently filtered. Fix: `amem=info` added to `DEFAULT_FILTER`. Verified locally: SIGTERM -> `shutdown: signal received` -> `shutdown: draining done...` -> `shutdown: flush done`, exit 0. | closed | local SIGTERM run prints the three shutdown lines; live restart journal shows them | `logging.rs`; `/projects/_tmp/amem-shutdown-check.sh` |

@@ -23,7 +23,10 @@ use agent_memory_core::{Result, StoreStats};
 /// dependency chatter defeats that, and it grows a log on a volume that is
 /// already 78% full. Unlisted targets therefore default to `warn`, and an
 /// operator who wants the firehose still gets it via `RUST_LOG=info`.
-const DEFAULT_FILTER: &str = "agent_memory_server=info,agent_memory_core=info,warn";
+// `amem=info` is the BINARY target (crates/server/src/main.rs): without it every `tracing::info!` in
+// main.rs was silently suppressed by the default filter — including the F06 shutdown lines
+// (`shutdown: signal received` / `flush done`), so a graceful stop left no trace in the journal.
+const DEFAULT_FILTER: &str = "agent_memory_server=info,agent_memory_core=info,amem=info,warn";
 
 /// The filter installed when `RUST_LOG` is unset or unusable (R13a).
 pub fn default_filter() -> tracing_subscriber::EnvFilter {
