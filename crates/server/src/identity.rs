@@ -135,16 +135,6 @@ pub fn identity_jsonl() -> String {
     identity_json().to_string()
 }
 
-/// The identity pretty-printed for a terminal — still exactly one JSON value,
-/// so `amem --version | jq .git_hash` works unchanged.
-///
-/// Pretty rather than compact because this is the one surface a human reads on
-/// screen; the ordering from [`ordered_identity`] keeps it legible top to
-/// bottom instead of alphabetical.
-pub fn identity_pretty() -> String {
-    serde_json::to_string_pretty(&identity_json()).unwrap_or_else(|_| identity_jsonl())
-}
-
 /// The identity as **tab-separated `key<TAB>value` fields, one per line** — the
 /// form `amem --version` prints.
 ///

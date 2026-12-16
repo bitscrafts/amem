@@ -6,6 +6,12 @@
 > no-key); one real 2-item drain on a copy (ok 1, errors 1, graph 13 347 → 13 355 entities, 20.7 s).
 > A full drain over the pending knowledge items is an operator-scheduled run (paid LLM).
 
+> **2026-12-16 (telemetry switch, DEF-033 closed, gate repair).** OPS-021 telemetry switch
+> (AGENT_MEMORY_TELEMETRY=0 skips storing telemetry rows; health reports it). DEF-033 root cause: BM25
+> f32 per-segment sums; FulltextIndex::merge_to_one_segment + compact_fulltext in the test (tolerance
+> unchanged). Gate: dead-code skips _tmp; anti-vacuity four landmarks; gate runs dead-code+falsify, ci
+> runs features; threaded concept-graph rebuild test. Drain run2 on the copy (resumable cache).
+
 > **2026-12-16 (F07 + F08 + F09).** Code-index: unparseable files keep previous facts, changed files
 > rewrite `@ line` rows, code applies serialized. LLM: error body read (402/403/quota abort, Retry-After).
 > Drain needs explicit --limit; lease nonce + heartbeat. CLI: no env on maintenance subcommands, live-store

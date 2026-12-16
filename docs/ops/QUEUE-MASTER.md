@@ -527,3 +527,13 @@ Report: `docs/ops/OPUS-REVIEW-rereview-2026-12-16.md` (session `b6495153-…`, r
 | id | what | state | criterion | evidence |
 |---|---|---|---|---|
 | **INCIDENT follow-up** | Operator approved pruning the shared target. Deleted files older than 2 days under `/projects/_cache/targets` (280 838 files): 58 GB -> 107 GB free (91% -> 83%). Manifest: /projects/_trash/clean-shared-target-<ts>/MANIFEST.txt. Guard: exact path check, refuses while cargo/rustc alive. `_cache/sccache` (11 GB) kept on purpose. |
+
+### 2026-12-16 (gate repair, proposal 9 continued — F25 items 3, 7, 10, 11)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **F25.7** | dead-code audit skips `/_tmp/` paths (a scratch .rs written by a test could turn `ci` red on a file the build never compiles). | closed | gate | `xtask/src/dead_code.rs` |
+| **F25.10** | anti-vacuity now requires four landmarks in the `--all-features` run: `entity_reader::tests::`, `tests/need015_tools.rs`, `tests/integration_concept_graph_flag.rs`, `tests/f07_f08_f09.rs`; any missing one blocks with reason=anti-vacuity. | closed | gate | `xtask/src/test_task.rs` |
+| **F25.11** | `gate` now also runs `dead-code` and `falsify` (after `features`); `ci` now also runs `features`. `canary` stays gate-only on purpose (it needs the live service; a service outage must not block commits). | closed | gate | `xtask/src/main.rs` |
+| **F25.3** | threaded race test `concurrent_writes_during_rebuilds_are_never_lost` (f05_f06_integrity.rs): a writer indexes 300 items while a rebuilder snapshots/rebuilds the concept graph 25 times; every item must be present after the final rebuild. Two test-side lessons paid: the record list must be pushed BEFORE indexing, and tokens with 3+ digits are dropped by the graph's shape filter (use letter suffixes). 3/3 green. | closed | gate | `crates/core/tests/f05_f06_integrity.rs` |
+| **F25 remaining** | item 2 (auth matrix) already satisfied by `crates/server/tests/auth_matrix.rs` (19 route families + /mcp without token). Open: item 4 (failure injection ENOSPC), item 5 (xtask tests calling the real function), item 6 (features judges the FIRST binary found; canary vs HEAD design), item 9 (real-embedder examples never run). | open | - | - |

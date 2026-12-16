@@ -97,3 +97,72 @@ fn fulltext_reports_docs_and_stamps_after_repopulate() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// F05c threaded (F25 item 3, Opus full-codebase review 2026-12-16): writes landing while rebuilds
+/// are in flight must never be lost — index and remove are journaled and replayed at the swap.
+#[test]
+fn concurrent_writes_during_rebuilds_are_never_lost() {
+    use std::sync::{Arc, Mutex};
+
+    let g = Arc::new(ConceptGraph::new());
+    let written: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let total = 300usize;
+    // Letter-only suffix: the graph's shape filter drops tokens with three or more digits (ID
+    // protection), so `tok100alpha` would be filtered and the check would see a phantom loss.
+    let code = |i: usize| -> String {
+        let letters: Vec<char> = (0..3)
+            .map(|k| (b'a' + ((i / [676, 26, 1][k]) % 26) as u8) as char)
+            .collect();
+        letters.into_iter().collect()
+    };
+
+    let writer = {
+        let g = g.clone();
+        let written = written.clone();
+        std::thread::spawn(move || {
+            for i in 0..total {
+                let c = code(i);
+                let content = format!("tk{c}alpha tk{c}beta");
+                // Record BEFORE indexing: the rebuild snapshot reads this list, and an item pushed
+                // after its index would be in neither the snapshot nor the journal if the journal
+                // had not yet opened (a race in the TEST's bookkeeping, not in the graph).
+                written.lock().unwrap().push(content.clone());
+                g.index_item(&content, &[]).unwrap();
+                if i % 15 == 0 {
+                    std::thread::sleep(std::time::Duration::from_micros(300));
+                }
+            }
+        })
+    };
+    let rebuilder = {
+        let g = g.clone();
+        let written = written.clone();
+        std::thread::spawn(move || {
+            for _ in 0..25 {
+                g.begin_rebuild();
+                // Snapshot taken BEFORE the rebuild; writes after this point are replayed by the journal.
+                let snapshot: Vec<String> = written.lock().unwrap().clone();
+                let _ = g.rebuild_from_items(snapshot.iter().map(|c| (c.as_str(), &[][..])));
+                std::thread::sleep(std::time::Duration::from_micros(300));
+            }
+        })
+    };
+    writer.join().expect("writer");
+    rebuilder.join().expect("rebuilder");
+
+    // One final rebuild over everything so the final graph is a snapshot of all writes + replays.
+    g.begin_rebuild();
+    let all = written.lock().unwrap().clone();
+    g.rebuild_from_items(all.iter().map(|c| (c.as_str(), &[][..])));
+
+    let (nodes, _edges) = g.debug_shape();
+    let missing: Vec<usize> = (0..total)
+        .filter(|i| !nodes.iter().any(|n| n == &format!("tk{}alpha", code(*i))))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "F05c: {} of {total} concurrent writes were lost across rebuilds (first missing: {:?})",
+        missing.len(),
+        missing.first()
+    );
+}

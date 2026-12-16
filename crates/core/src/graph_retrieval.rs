@@ -461,19 +461,9 @@ pub fn build_adjacency(entities: &[EntityRecord], relations: &[RelationRecord]) 
     adj
 }
 
-pub fn graph_lane_run_indexed(
-    query: &str,
-    entities: &[EntityRecord],
-    relations: &[RelationRecord],
-    tokens: &[&entity_reader::EntityTokens],
-    reader_cfg: ReaderConfig,
-    lane: LaneConfig,
-) -> Result<(Vec<GraphLaneItem>, LaneStats, Vec<MatchedRelation>), LaneConfigError> {
-    graph_lane_run_indexed_with(query, entities, relations, tokens, None, reader_cfg, lane)
-}
-
-/// [`graph_lane_run_indexed`] with a prebuilt adjacency (the snapshot's, NEED-012): the lane body then skips
-/// the per-request rebuild over every relation.
+/// The indexed lane with a prebuilt adjacency (the snapshot's, NEED-012): the lane body skips
+/// the per-request rebuild over every relation. (The wrapper without adjacency had no caller and
+/// was removed by the dead-code audit, 2026-12-16.)
 pub fn graph_lane_run_indexed_with(
     query: &str,
     entities: &[EntityRecord],

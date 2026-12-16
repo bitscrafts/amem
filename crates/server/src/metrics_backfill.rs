@@ -38,7 +38,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use chrono::{TimeZone, Utc};
 use serde_json::Value;
@@ -384,9 +384,4 @@ pub fn run_backfill(state: &Path, out: &Path) -> i32 {
         );
     }
     0
-}
-
-/// Default output path for a backfill, mirroring the append path's default.
-pub fn default_backfill_out() -> PathBuf {
-    crate::metrics_append::default_append_log()
 }

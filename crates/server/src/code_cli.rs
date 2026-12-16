@@ -242,11 +242,3 @@ fn run_remote(
         })
     })
 }
-
-/// One line of the report, for a caller that wants the counters without parsing JSON.
-pub fn summary_line(r: &IndexReport) -> String {
-    format!(
-        "{}: {} files, {} defs, {} edges, reparsed {}, reused {} in {} ms",
-        r.repo, r.files, r.defs, r.edges, r.reparsed, r.reused, r.ms
-    )
-}

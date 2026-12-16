@@ -80,6 +80,25 @@ pub fn run_test(extra_args: &[String]) -> ExitCode {
         }
     };
     let lane_hits = out2.matches("entity_reader::tests::").count();
+    // F25 item 10 (Opus full-codebase review 2026-12-16): anti-vacuity covered ONE lane. These
+    // landmarks say the other surfaces' test binaries actually ran under --all-features too.
+    const LANDMARKS: &[(&str, &str)] = &[
+        ("entity-graph lane", "entity_reader::tests::"),
+        ("MCP NEED-015 tools", "tests/need015_tools.rs"),
+        (
+            "concept-graph flag",
+            "tests/integration_concept_graph_flag.rs",
+        ),
+        ("F07/F08/F09 regressions", "tests/f07_f08_f09.rs"),
+    ];
+    let mut missing: Vec<(&str, &str)> = Vec::new();
+    for (label, marker) in LANDMARKS {
+        let hits = out2.matches(marker).count();
+        println!("anti-vacuity\t{label}\t{marker}\t{hits}");
+        if hits == 0 {
+            missing.push((label, marker));
+        }
+    }
     println!("task\ttest(all-features)");
     // Printed unconditionally, not just on failure: the anti-vacuity
     // guarantee this task exists for (R1/T1.3) is that the lane's own test
@@ -99,14 +118,22 @@ pub fn run_test(extra_args: &[String]) -> ExitCode {
     // MANDATORY, not advisory: no `entity_reader::tests::` line means the
     // lane's contract did not run under this feature combination, whether or
     // not the process itself exited 0.
-    if lane_hits == 0 {
-        eprintln!(
-            "xtask: ANTI-VACUITY: `cargo {}` produced NO `entity_reader::tests::` \
-             output -- the entity-graph lane's tests did not compile or did not run \
-             under the `--all-features` combination. A run in which the lane's tests \
-             silently did not execute must never be reported as green.",
-            feature_args.join(" ")
-        );
+    if lane_hits == 0 || !missing.is_empty() {
+        if !missing.is_empty() {
+            eprintln!(
+                "xtask: ANTI-VACUITY: `cargo {}` did not show these test landmarks: {missing:?} \
+                 — their binaries did not compile or did not run under --all-features.",
+                feature_args.join(" ")
+            );
+        } else {
+            eprintln!(
+                "xtask: ANTI-VACUITY: `cargo {}` produced NO `entity_reader::tests::` \
+                 output -- the entity-graph lane's tests did not compile or did not run \
+                 under the `--all-features` combination. A run in which the lane's tests \
+                 silently did not execute must never be reported as green.",
+                feature_args.join(" ")
+            );
+        }
         println!("RUN OUTCOME: task=test verdict=BLOCKED reason=anti-vacuity rc=1");
         return ExitCode::from(1);
     }

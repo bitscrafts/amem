@@ -159,6 +159,12 @@ fn main() -> ExitCode {
                 println!("RUN OUTCOME: task=ci verdict=BLOCKED (fmt) rc=1");
                 return rc;
             }
+            // F25 item 11 (Opus full-codebase review 2026-12-16): `ci` lacked the feature check.
+            let rc = features::run_features(&root);
+            if rc != ExitCode::SUCCESS {
+                println!("RUN OUTCOME: task=ci verdict=BLOCKED (features) rc=1");
+                return rc;
+            }
             let rc = dead_code::run_dead_code(&root, false);
             if rc != ExitCode::SUCCESS {
                 println!("RUN OUTCOME: task=ci verdict=BLOCKED (dead-code) rc=1");
@@ -201,7 +207,22 @@ fn main() -> ExitCode {
             }
             rc = features::run_features(&root);
             if rc != ExitCode::SUCCESS {
-                println!("RUN OUTCOME: task=gate verdict=BLOCKED (features: the configured capability is not in the binary)");
+                println!(
+                    "RUN OUTCOME: task=gate verdict=BLOCKED (features: the configured capability is not in the binary)"
+                );
+                return rc;
+            }
+            // F25 item 11: `gate` lacked dead-code and `falsify`; both are deterministic and local.
+            rc = dead_code::run_dead_code(&root, false);
+            if rc != ExitCode::SUCCESS {
+                println!("RUN OUTCOME: task=gate verdict=BLOCKED (dead-code)");
+                return rc;
+            }
+            rc = falsify::run_falsify(&root);
+            if rc != ExitCode::SUCCESS {
+                println!(
+                    "RUN OUTCOME: task=gate verdict=BLOCKED (falsify: a gate could not be shown to go red)"
+                );
                 return rc;
             }
             rc = test_task::run_test(&[]);
@@ -211,10 +232,14 @@ fn main() -> ExitCode {
             }
             rc = canary::run_canary();
             if rc != ExitCode::SUCCESS {
-                println!("RUN OUTCOME: task=gate verdict=BLOCKED (canary: the running service does not answer as promised)");
+                println!(
+                    "RUN OUTCOME: task=gate verdict=BLOCKED (canary: the running service does not answer as promised)"
+                );
                 return rc;
             }
-            println!("RUN OUTCOME: task=gate verdict=OK — now stage what you commit and run: bash ~/.config/git/hooks/gate-pass.sh");
+            println!(
+                "RUN OUTCOME: task=gate verdict=OK — now stage what you commit and run: bash ~/.config/git/hooks/gate-pass.sh"
+            );
             ExitCode::SUCCESS
         }
         "help" | "--help" | "-h" => {

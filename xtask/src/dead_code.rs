@@ -76,6 +76,41 @@ struct Collector {
     depth: usize,
 }
 
+impl Collector {
+    /// Attribute arguments name code the compiler resolves through STRINGS — `#[serde(default =
+    /// "default_relation_kind")]` — and the syn visitor never reads attribute meta, so such a
+    /// function looked PROVEN-dead (F25, dead-code false positive 2026-12-16). Collect identifier-
+    /// shaped string values from `serde` / `cfg_attr` attributes as references.
+    fn record_attr_strings(&mut self, attrs: &[syn::Attribute]) {
+        for a in attrs {
+            if !a.path().is_ident("serde") && !a.path().is_ident("cfg_attr") {
+                continue;
+            }
+            let mut found: Vec<String> = Vec::new();
+            let _ = a.parse_nested_meta(|meta| {
+                if let Some(v) = meta
+                    .value()
+                    .ok()
+                    .and_then(|v| v.parse::<syn::LitStr>().ok())
+                {
+                    found.push(v.value());
+                }
+                Ok(())
+            });
+            for s in found {
+                let ident_shaped = s
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                    && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                if ident_shaped {
+                    self.other_refs.insert(s);
+                }
+            }
+        }
+    }
+}
+
 impl<'ast> Visit<'ast> for Collector {
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
         // A nested fn shadows the outer name for attribution purposes, so the
@@ -270,6 +305,18 @@ fn feature_gates(attrs: &[syn::Attribute]) -> BTreeSet<String> {
 
 fn walk_items(items: &[syn::Item], file: &Path, out: &mut Vec<FnDef>, col: &mut Collector) {
     for item in items {
+        let item_attrs: &[syn::Attribute] = match item {
+            syn::Item::Fn(f) => &f.attrs,
+            syn::Item::Struct(s) => &s.attrs,
+            syn::Item::Enum(e) => &e.attrs,
+            syn::Item::Impl(i) => &i.attrs,
+            syn::Item::Const(c) => &c.attrs,
+            syn::Item::Static(s) => &s.attrs,
+            syn::Item::Type(t) => &t.attrs,
+            syn::Item::Mod(m) => &m.attrs,
+            _ => &[],
+        };
+        col.record_attr_strings(item_attrs);
         match item {
             syn::Item::Fn(f) => {
                 let line = f.sig.ident.span().start().line;
@@ -313,6 +360,7 @@ fn walk_items(items: &[syn::Item], file: &Path, out: &mut Vec<FnDef>, col: &mut 
             syn::Item::Struct(s) => {
                 col.mentions.insert(s.ident.to_string());
                 for fld in &s.fields {
+                    col.record_attr_strings(&fld.attrs);
                     if let Some(id) = &fld.ident {
                         col.mentions.insert(id.to_string());
                     }
@@ -476,7 +524,9 @@ pub fn audit(root: &Path) -> Result<Audit, String> {
             continue;
         }
         let s = p.to_string_lossy();
-        if s.contains("/target/") {
+        if s.contains("/target/") || s.contains("/_tmp/") {
+            // _tmp is scratch (a test may write a .rs file there): auditing it turned `ci` red on a
+            // file the build never compiles (F25 item 7, Opus full-codebase review 2026-12-16).
             continue;
         }
         // Integration tests / examples / benches are not the shipped library.
@@ -545,7 +595,9 @@ pub fn audit(root: &Path) -> Result<Audit, String> {
             continue;
         }
         let s = p.to_string_lossy();
-        if s.contains("/target/") {
+        if s.contains("/target/") || s.contains("/_tmp/") {
+            // _tmp is scratch (a test may write a .rs file there): auditing it turned `ci` red on a
+            // file the build never compiles (F25 item 7, Opus full-codebase review 2026-12-16).
             continue;
         }
         let is_testish = s.contains("/tests/")
