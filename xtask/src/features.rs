@@ -149,6 +149,71 @@ pub fn run_features(root: &Path) -> ExitCode {
         }
     }
 
+    // 3. feature COMBINATIONS compile (F25, Opus full-codebase review 2026-12-16): the gate only ever
+    // built `--workspace` and `--workspace --all-features`, so `cargo check -p agent-memory-mcp`
+    // without `entity-graph` was broken for months (rmcp's `#[tool_router]` macro expands a
+    // reference to every `#[tool]` method in its impl block, so a cfg'd method inside it failed to
+    // compile). Each combination is checked here so it cannot regress silently.
+    const COMBOS: &[(&str, &[&str])] = &[
+        ("agent-memory-core", &["--no-default-features"]),
+        (
+            "agent-memory-core",
+            &["--no-default-features", "--features", "entity-graph"],
+        ),
+        (
+            "agent-memory-core",
+            &["--no-default-features", "--features", "code-index"],
+        ),
+        ("agent-memory-mcp", &["--no-default-features"]),
+        (
+            "agent-memory-mcp",
+            &["--no-default-features", "--features", "entity-graph"],
+        ),
+        (
+            "agent-memory-mcp",
+            &["--no-default-features", "--features", "code-index"],
+        ),
+        ("agent-memory-server", &["--no-default-features"]),
+        (
+            "agent-memory-server",
+            &["--no-default-features", "--features", "entity-graph"],
+        ),
+        (
+            "agent-memory-server",
+            &["--no-default-features", "--features", "code-index"],
+        ),
+    ];
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    for (pkg, flags) in COMBOS {
+        let out = std::process::Command::new(&cargo)
+            .current_dir(root)
+            .arg("check")
+            .arg("-q")
+            .arg("-p")
+            .arg(pkg)
+            .args(*flags)
+            .output();
+        let label = format!("{pkg} {}", flags.join(" "));
+        match out {
+            Ok(o) if o.status.success() => println!("ok\tcombo\t{label}"),
+            Ok(o) => {
+                blocked = true;
+                let stderr = String::from_utf8_lossy(&o.stderr);
+                let first_err = stderr
+                    .lines()
+                    .find(|l| l.starts_with("error"))
+                    .unwrap_or("cargo check failed")
+                    .to_string();
+                println!("RED\tcombo\t{label} — {first_err}");
+                println!("hint\tfix\ta feature combination must compile on its own");
+            }
+            Err(e) => {
+                blocked = true;
+                println!("RED\tcombo\t{label} — could not run cargo: {e}");
+            }
+        }
+    }
+
     if blocked {
         println!("RUN OUTCOME: task=features verdict=BLOCKED");
         return ExitCode::FAILURE;

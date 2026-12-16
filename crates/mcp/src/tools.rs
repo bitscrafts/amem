@@ -363,6 +363,7 @@ impl ConsolidateMemoryInput {
                 "max_decay_archive_fraction must be finite and in [0, 1], got {v}"
             ));
         }
+        #[cfg(feature = "llm")]
         if let Some(cfg) = &self.llm_config
             && !(cfg.base_url.starts_with("http://") || cfg.base_url.starts_with("https://"))
         {
@@ -543,10 +544,15 @@ impl AgentMemoryTools {
     /// `Arc<dyn MemoryService>`, and passes it here — this struct never
     /// names `AgentMemory` directly.
     pub fn new(memory: Arc<dyn MemoryService>, bearer_token: Option<String>) -> Self {
+        let tool_router = Self::tool_router_core();
+        #[cfg(feature = "entity-graph")]
+        let tool_router = tool_router + Self::tool_router_graph();
+        #[cfg(feature = "code-index")]
+        let tool_router = tool_router + Self::tool_router_code();
         Self {
             memory,
             bearer_token,
-            tool_router: Self::tool_router(),
+            tool_router,
         }
     }
 }
@@ -555,7 +561,7 @@ impl AgentMemoryTools {
 // Tool implementations
 // ---------------------------------------------------------------------------
 
-#[tool_router]
+#[tool_router(router = tool_router_core, vis = "pub")]
 impl AgentMemoryTools {
     /// Store (or overwrite) a memory item in `agent-memory-core`.
     ///
@@ -970,6 +976,79 @@ impl AgentMemoryTools {
         format!("{{\"status\":\"ok\",\"timestamp\":\"{ts}\"}}")
     }
 
+    // -----------------------------------------------------------------------
+    // NEED-015: tools mirroring the REST routes that had no MCP tool.
+    // -----------------------------------------------------------------------
+
+    /// Get one memory item by key (mirrors `GET /v1/memory/:topic/items/*key`).
+    #[tool(
+        description = "Fetch one memory item by its exact key. Returns the stored item (key, content, \
+                           metadata) or null when the key is not live. Use after catalog/search to pull the \
+                           full detail of a single insight."
+    )]
+    pub async fn get_item(&self, Parameters(input): Parameters<GetItemInput>) -> String {
+        match self.memory.get_item(&input.key).await {
+            Ok(Some(item)) => serde_json::json!({ "item": item }).to_string(),
+            Ok(None) => serde_json::json!({ "item": null, "key": input.key }).to_string(),
+            Err(e) => serde_json::json!({ "error": e.to_string() }).to_string(),
+        }
+    }
+
+    /// Archive (soft delete) one memory item by key (mirrors `DELETE /v1/memory/:topic/items/*key`).
+    #[tool(
+        description = "Archive (soft-delete) one memory item by its exact key. The item leaves live \
+                           retrieval and stays in ARCHIVE for the grace period; nothing is permanently deleted."
+    )]
+    pub async fn delete_item(&self, Parameters(input): Parameters<DeleteItemInput>) -> String {
+        match self.memory.archive_item(&input.key).await {
+            Ok(()) => serde_json::json!({ "archived": true, "key": input.key }).to_string(),
+            Err(e) => serde_json::json!({ "error": e.to_string() }).to_string(),
+        }
+    }
+
+    /// Concept-graph expanded, cross-topic retrieval (mirrors `GET /v1/memory/:topic/related`).
+    #[tool(
+        description = "Concept-graph expanded retrieval: expands the query's concepts one hop in the \
+                           co-occurrence graph and runs the hybrid fusion. Same result shape as search_memory. \
+                           Measured weaker than plain search on the 24-question gold set — prefer search_memory \
+                           unless exploring related concepts."
+    )]
+    pub async fn related_memory(&self, Parameters(input): Parameters<RelatedInput>) -> String {
+        let k = match bounded_count_err("k", input.k.unwrap_or(10)) {
+            None => input.k.unwrap_or(10),
+            Some(msg) => return serde_json::json!({ "error": msg }).to_string(),
+        };
+        match self
+            .memory
+            .retrieve_related(&input.topic, &input.query, k)
+            .await
+        {
+            Ok(results) => {
+                let arr: Vec<serde_json::Value> = results
+                    .into_iter()
+                    .map(|(item, score)| {
+                        serde_json::json!({
+                            "key": item.key,
+                            "content": item.content,
+                            "score": score,
+                            "metadata": item.metadata
+                        })
+                    })
+                    .collect();
+                serde_json::json!({ "count": arr.len(), "results": arr }).to_string()
+            }
+            Err(e) => serde_json::json!({ "error": e.to_string() }).to_string(),
+        }
+    }
+}
+
+// The graph and code tools live in their own `#[tool_router]` impls (named routers merged in
+// `new()`): rmcp's `#[tool_router]` expands a reference to every `#[tool]` method in its impl
+// block, so a `#[cfg(feature)]`-gated method inside the main block broke `cargo check -p
+// agent-memory-mcp` without `entity-graph` (F25, Opus full-codebase review 2026-12-16).
+#[cfg(feature = "entity-graph")]
+#[tool_router(router = tool_router_graph, vis = "pub")]
+impl AgentMemoryTools {
     /// Retrieve memory items the ENTITY GRAPH selects for a query.
     ///
     /// MCP tool name: `graph_lane`
@@ -996,7 +1075,6 @@ impl AgentMemoryTools {
     /// The one exception is an out-of-range `hops`, which is an INPUT error
     /// (`{"error": ...}`), because the caller must learn the request was wrong,
     /// not receive a plausible-looking empty lane.
-    #[cfg(feature = "entity-graph")]
     #[tool(
         description = "Retrieve memory items the entity graph SELECTS for a query (entity -> items, \
                            each labelled with the entity that led to it). Use when the question is \
@@ -1120,73 +1198,7 @@ impl AgentMemoryTools {
         }
     }
 
-    // -----------------------------------------------------------------------
-    // NEED-015: tools mirroring the REST routes that had no MCP tool.
-    // -----------------------------------------------------------------------
-
-    /// Get one memory item by key (mirrors `GET /v1/memory/:topic/items/*key`).
-    #[tool(
-        description = "Fetch one memory item by its exact key. Returns the stored item (key, content, \
-                           metadata) or null when the key is not live. Use after catalog/search to pull the \
-                           full detail of a single insight."
-    )]
-    pub async fn get_item(&self, Parameters(input): Parameters<GetItemInput>) -> String {
-        match self.memory.get_item(&input.key).await {
-            Ok(Some(item)) => serde_json::json!({ "item": item }).to_string(),
-            Ok(None) => serde_json::json!({ "item": null, "key": input.key }).to_string(),
-            Err(e) => serde_json::json!({ "error": e.to_string() }).to_string(),
-        }
-    }
-
-    /// Archive (soft delete) one memory item by key (mirrors `DELETE /v1/memory/:topic/items/*key`).
-    #[tool(
-        description = "Archive (soft-delete) one memory item by its exact key. The item leaves live \
-                           retrieval and stays in ARCHIVE for the grace period; nothing is permanently deleted."
-    )]
-    pub async fn delete_item(&self, Parameters(input): Parameters<DeleteItemInput>) -> String {
-        match self.memory.archive_item(&input.key).await {
-            Ok(()) => serde_json::json!({ "archived": true, "key": input.key }).to_string(),
-            Err(e) => serde_json::json!({ "error": e.to_string() }).to_string(),
-        }
-    }
-
-    /// Concept-graph expanded, cross-topic retrieval (mirrors `GET /v1/memory/:topic/related`).
-    #[tool(
-        description = "Concept-graph expanded retrieval: expands the query's concepts one hop in the \
-                           co-occurrence graph and runs the hybrid fusion. Same result shape as search_memory. \
-                           Measured weaker than plain search on the 24-question gold set — prefer search_memory \
-                           unless exploring related concepts."
-    )]
-    pub async fn related_memory(&self, Parameters(input): Parameters<RelatedInput>) -> String {
-        let k = match bounded_count_err("k", input.k.unwrap_or(10)) {
-            None => input.k.unwrap_or(10),
-            Some(msg) => return serde_json::json!({ "error": msg }).to_string(),
-        };
-        match self
-            .memory
-            .retrieve_related(&input.topic, &input.query, k)
-            .await
-        {
-            Ok(results) => {
-                let arr: Vec<serde_json::Value> = results
-                    .into_iter()
-                    .map(|(item, score)| {
-                        serde_json::json!({
-                            "key": item.key,
-                            "content": item.content,
-                            "score": score,
-                            "metadata": item.metadata
-                        })
-                    })
-                    .collect();
-                serde_json::json!({ "count": arr.len(), "results": arr }).to_string()
-            }
-            Err(e) => serde_json::json!({ "error": e.to_string() }).to_string(),
-        }
-    }
-
     /// The entity-graph context (mirrors `GET /v1/memory/:topic/graph-context`).
-    #[cfg(feature = "entity-graph")]
     #[tool(
         description = "Retrieve the entity-graph CONTEXT for a query: matched entities with their \
                            descriptions and the relations among them, scoped to a topic (`scope`: all|topic). \
@@ -1218,7 +1230,6 @@ impl AgentMemoryTools {
     }
 
     /// One graph node and its neighbourhood (mirrors `GET /v1/graph/node/:name`).
-    #[cfg(feature = "entity-graph")]
     #[tool(
         description = "Look up a graph node by name (entity, or code node such as \
                            'repo:path::Type::method' / 'repo:path::fn') and return it with its one-hop \
@@ -1236,7 +1247,6 @@ impl AgentMemoryTools {
     }
 
     /// Shortest path between two graph nodes (mirrors `GET /v1/graph/path`).
-    #[cfg(feature = "entity-graph")]
     #[tool(
         description = "Find the shortest path between two graph nodes (`from`, `to`). Returns the path, \
                            its length and whether the search was cut short (`max_hops` <= 8, \
@@ -1256,7 +1266,6 @@ impl AgentMemoryTools {
     }
 
     /// Graph contents per topic (mirrors `GET /v1/graph/topics`).
-    #[cfg(feature = "entity-graph")]
     #[tool(
         description = "List what the graph holds per topic (entity and item counts, derived from the \
                            first path segment of each entity's item keys)."
@@ -1272,7 +1281,6 @@ impl AgentMemoryTools {
     }
 
     /// Graph size and corpus coverage (mirrors `GET /v1/graph/stats`).
-    #[cfg(feature = "entity-graph")]
     #[tool(
         description = "Graph size and corpus coverage: entities, relations, items covered, knowledge vs \
                            telemetry items, knowledge_coverage."
@@ -1283,9 +1291,12 @@ impl AgentMemoryTools {
             Err(e) => serde_json::json!({ "error": e.to_string() }).to_string(),
         }
     }
+}
 
+#[cfg(feature = "code-index")]
+#[tool_router(router = tool_router_code, vis = "pub")]
+impl AgentMemoryTools {
     /// Stored code files for a repo (mirrors `GET /v1/code/:repo/files`).
-    #[cfg(feature = "code-index")]
     #[tool(
         description = "List the code files the store has facts for in one repo: path -> sha256 plus the \
                            extractor version (a client whose version differs must reparse every file)."
@@ -1303,7 +1314,6 @@ impl AgentMemoryTools {
     }
 
     /// Apply code facts for a repo (mirrors `POST /v1/code/:repo/facts`).
-    #[cfg(feature = "code-index")]
     #[tool(
         description = "Apply code-graph delta facts for one repo: `updates` (objects shaped like \
                            FileFactsUpdate: path, sha256, facts, extractor_version) and `deleted` paths. \
@@ -1337,7 +1347,6 @@ impl AgentMemoryTools {
     }
 
     /// Remove every code row of a repo (mirrors `DELETE /v1/code/:repo`).
-    #[cfg(feature = "code-index")]
     #[tool(
         description = "Purge every code row one repo owns (entities, relations, file states). The repair \
                            path for an unreadable code state; a purge is permanent."

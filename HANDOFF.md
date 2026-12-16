@@ -6,6 +6,9 @@
 > no-key); one real 2-item drain on a copy (ok 1, errors 1, graph 13 347 → 13 355 entities, 20.7 s).
 > A full drain over the pending knowledge items is an operator-scheduled run (paid LLM).
 
+> **2026-12-16 (F25 part 1).** MCP tools split into named routers (core / graph / code) so every
+> feature combination compiles; `xtask features` now checks 9 per-package combos and is green.
+
 > **2026-12-16 (NEED-015 MCP mirrors REST).** 11 MCP tools added to the amem `/mcp`: get_item, delete_item,
 > related_memory, graph_context, graph_node, graph_path, graph_topics, graph_stats (entity-graph), code_files,
 > code_facts, code_purge (code-index); mcp feature `code-index`; test crates/mcp/tests/need015_tools.rs (3/3).
