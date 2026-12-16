@@ -108,6 +108,9 @@ pub const RELATION_KIND_CONTAINS: &str = "contains";
 pub const RELATION_KIND_CALLS: &str = "calls";
 pub const RELATION_KIND_IMPORTS: &str = "imports";
 pub const RELATION_KIND_CASE_OF: &str = "case_of";
+/// NEED-010: a corpus entity (a memory item's extracted entity) that names a code symbol. Stored as an edge
+/// so the two graphs are one, excluded from the corpus readers (they read `related` only).
+pub const RELATION_KIND_MENTIONS: &str = "mentions";
 
 impl RelationRecord {
     /// The multigraph edge id. Relations are directional and multi-edged: the

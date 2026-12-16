@@ -1,5 +1,10 @@
 # HANDOFF — amem
 
+> **2026-12-16 (NEED-010).** The bridge ("grafo no grafo"): a corpus entity whose name matches a code
+> symbol's last path segment (≥3 chars) gets a `mentions` edge to it carrying up to 3 of its item keys;
+> rebuilt after every code-index apply. Corpus readers still read `related` only, so nothing in the hook's
+> context changes; the edge is visible through `amem graph node`/`/v1/graph/*`.
+
 > **2026-12-16 (F11 + F15).** Code identity keeps case (`graph_key`: exact for code nodes, `normalise` for
 > corpus names — `struct Widget` and `fn widget` are now two nodes; before, `normalise` merged them and the
 > callers sample showed it: recall 0.770 → **0.918** ≥ 0.90 bar). `IndexReport.symbol_kinds` added for the

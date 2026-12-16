@@ -1431,6 +1431,19 @@ impl AgentMemory {
         })?;
         // The graph changed: reload so the readers (including navigation) answer from the new snapshot.
         let _ = self.reload_entity_graph();
+        // NEED-010: rebuild the `mentions` bridge from the fresh snapshot (corpus entity <-> code symbol).
+        {
+            let snap = self.entity_snapshot();
+            let code_symbols: Vec<crate::entity_graph::EntityRecord> = snap
+                .entities()
+                .iter()
+                .filter(|e| e.entity_type == "CODE_SYMBOL")
+                .cloned()
+                .collect();
+            let edges = crate::code_index::mentions_for(snap.corpus_entities(), &code_symbols);
+            self.store.replace_mentions(&edges)?;
+            let _ = self.reload_entity_graph();
+        }
         Ok(report)
     }
 

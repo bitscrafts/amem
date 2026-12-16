@@ -1690,6 +1690,41 @@ impl RedbStore {
         Ok(())
     }
 
+    /// Replace every `mentions` edge in one transaction (NEED-010): the bridge from a corpus entity to the
+    /// code symbol it names. Called after a code-index run; idempotent because the old set is deleted first.
+    /// Returns the number of edges written.
+    pub fn replace_mentions(&self, edges: &[crate::entity_graph::RelationRecord]) -> Result<usize> {
+        use crate::entity_graph::{RELATION_KIND_MENTIONS, RelationRecord};
+        use crate::store::schema;
+        let wtx = self.db_handle().begin_write()?;
+        {
+            let mut rt = wtx.open_table(schema::RELATION)?;
+            let mut re = wtx.open_multimap_table(schema::RELATION_BY_ENTITY)?;
+            let mut doomed: Vec<(String, String, String)> = Vec::new();
+            for row in rt.iter()? {
+                let (k, v) = row?;
+                if let Ok(rec) = bincode::deserialize::<RelationRecord>(v.value())
+                    && rec.kind == RELATION_KIND_MENTIONS
+                {
+                    doomed.push((k.value().to_string(), rec.source, rec.target));
+                }
+            }
+            for (id, source, target) in doomed {
+                let _ = rt.remove(id.as_str());
+                let _ = re.remove(source.as_str(), id.as_str());
+                let _ = re.remove(target.as_str(), id.as_str());
+            }
+            for e in edges {
+                let id = RelationRecord::edge_id(&e.source, &e.target, &e.description, &e.kind);
+                rt.insert(id.as_str(), bincode::serialize(e)?.as_slice())?;
+                re.insert(e.source.as_str(), id.as_str())?;
+                re.insert(e.target.as_str(), id.as_str())?;
+            }
+        }
+        wtx.commit()?;
+        Ok(edges.len())
+    }
+
     /// Read the entity graph's size straight from the tables.
     pub fn entity_graph_counts(&self) -> Result<crate::entity_graph_io::GraphCounts> {
         use crate::store::schema;

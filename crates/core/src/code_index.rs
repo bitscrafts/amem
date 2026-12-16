@@ -381,6 +381,52 @@ fn finish_index(
     })
 }
 
+/// Bridge edges (NEED-010): a corpus entity that NAMES a code symbol, as a `mentions` relation.
+///
+/// The match rule is deliberately narrow so an edge means something: the corpus entity's normalised name
+/// equals the symbol's last path segment (`orki-ng:…::cache::fingerprint` -> `fingerprint`) or the whole
+/// symbol path. One edge per (entity, symbol), at most `MAX_PER_ENTITY` per entity so a hub name does not
+/// fan out; the edge carries up to three of the entity's item keys, so a walk from the symbol reaches the
+/// decisions that mention it.
+pub fn mentions_for(
+    corpus_entities: &[crate::entity_graph::EntityRecord],
+    code_symbols: &[crate::entity_graph::EntityRecord],
+) -> Vec<crate::entity_graph::RelationRecord> {
+    use crate::entity_graph::{RELATION_KIND_MENTIONS, RelationRecord, graph_key, normalise};
+    use std::collections::HashMap;
+    const MAX_PER_ENTITY: usize = 8;
+
+    let mut by_tail: HashMap<String, Vec<&crate::entity_graph::EntityRecord>> = HashMap::new();
+    for s in code_symbols {
+        if s.entity_type != "CODE_SYMBOL" {
+            continue;
+        }
+        let (_, tail) = s.name.rsplit_once("::").unwrap_or(("", s.name.as_str()));
+        let key = normalise(tail);
+        if key.len() >= 3 {
+            by_tail.entry(key).or_default().push(s);
+        }
+    }
+    let mut out = Vec::new();
+    for e in corpus_entities {
+        let key = normalise(&e.name);
+        let Some(syms) = by_tail.get(&key) else {
+            continue;
+        };
+        for s in syms.iter().take(MAX_PER_ENTITY) {
+            out.push(RelationRecord {
+                source: graph_key(&e.name),
+                target: graph_key(&s.name),
+                description: "mentions".to_string(),
+                kind: RELATION_KIND_MENTIONS.to_string(),
+                strength: 1.0,
+                items: e.items.iter().take(3).cloned().collect(),
+            });
+        }
+    }
+    out
+}
+
 /// The item key a file owns: `code/<repo>/<path>`.
 pub fn item_key(repo: &str, rel: &str) -> String {
     format!("code/{repo}/{rel}")

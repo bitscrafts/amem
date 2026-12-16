@@ -233,3 +233,54 @@ async fn code_rows_do_not_leak_into_the_corpus_readers() {
         .expect("node");
     assert!(view.is_some(), "the code node must be addressable by name");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mentions_bridge_links_a_corpus_entity_to_the_code_symbol_it_names() {
+    // NEED-010: a corpus entity that names a code symbol gets a `mentions` edge to it, so a walk from the
+    // symbol reaches the decisions; the corpus readers (graph-context/topics/lane) still read `related` only.
+    let dir = fresh_dir("mentions");
+    seed_two(&dir); // corpus entities: Pi, Ollama
+    let memory = AgentMemory::new(config_for(dir.clone()), Box::new(MockEmbedder::new(8)))
+        .await
+        .expect("AgentMemory::new");
+
+    let facts = agent_memory_core::code_index::parse_rust(
+        "src/lib.rs",
+        "pub fn ollama() -> i32 {\n    3\n}\n",
+    );
+    let update = agent_memory_core::code_index::FileFactsUpdate {
+        path: "src/lib.rs".to_string(),
+        sha256: "sha-ollama".to_string(),
+        facts,
+    };
+    memory
+        .code_index_apply("demo", vec![update], Vec::new())
+        .await
+        .expect("code_index_apply");
+
+    let node = memory
+        .entity_graph_node("Ollama", 2, 20)
+        .await
+        .expect("node")
+        .expect("Ollama exists");
+    let mentions: Vec<_> = node
+        .neighbours
+        .iter()
+        .filter(|e| e.direction == "out" && e.description == "mentions")
+        .collect();
+    assert!(
+        mentions
+            .iter()
+            .any(|e| e.other == "demo:src/lib.rs::ollama"),
+        "expected a mentions edge Ollama -> demo:src/lib.rs::ollama; got {:?}",
+        node.neighbours
+            .iter()
+            .map(|e| (e.direction, e.other.clone(), e.description.clone()))
+            .collect::<Vec<_>>()
+    );
+
+    // the corpus reader is unchanged: no `code` topic appears
+    let tops = memory.entity_graph_topics().await.expect("topics");
+    let names: Vec<&str> = tops.iter().map(|t| t.topic.as_str()).collect();
+    assert!(!names.contains(&"code"), "topics: {names:?}");
+}

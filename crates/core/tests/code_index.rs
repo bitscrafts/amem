@@ -385,3 +385,28 @@ fn two_symbols_differing_only_by_case_are_two_entities() {
         "case-only symbols must not collide in the graph key"
     );
 }
+
+#[test]
+fn mentions_for_links_a_corpus_entity_to_the_symbol_whose_tail_it_names() {
+    use agent_memory_core::entity_graph::EntityRecord;
+    let corpus = vec![EntityRecord {
+        name: "Ollama".to_string(),
+        entity_type: "TOOL".to_string(),
+        items: vec!["workspace/decisions/ollama".to_string()],
+        ..Default::default()
+    }];
+    let syms = vec![EntityRecord {
+        name: "demo:src/lib.rs::ollama".to_string(),
+        entity_type: "CODE_SYMBOL".to_string(),
+        ..Default::default()
+    }];
+    let edges = code_index::mentions_for(&corpus, &syms);
+    assert_eq!(edges.len(), 1, "expected one mentions edge; got {edges:?}");
+    assert_eq!(edges[0].source, "ollama");
+    assert_eq!(edges[0].target, "demo:src/lib.rs::ollama");
+    assert_eq!(edges[0].kind, "mentions");
+    assert_eq!(
+        edges[0].items,
+        vec!["workspace/decisions/ollama".to_string()]
+    );
+}
