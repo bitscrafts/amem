@@ -1,6 +1,6 @@
-# M4 — what is in a ledger write (Opus full-codebase review 2026-12-16, proposal 7)
+# Write-stage timers — what is in a ledger write (Opus review 2026-12-16, M4)
 
-Command: `cargo run -p agent-memory-core --all-features --example m4_write_timers`
+Command: `cargo run -p agent-memory-core --all-features --example write_stage_timers`
 (200 hook-shaped `workspace/activity/ledger/...` writes on a throw-away store, MockEmbedder — the
 embed column is the non-ONNX floor; the live service adds ONNX inference to `embed`).
 

@@ -32,7 +32,7 @@ use std::process::{Command, ExitCode};
 pub fn run_test(extra_args: &[String]) -> ExitCode {
     println!("task\ttest");
 
-    let (ok1, out1) = match run_cargo(&["test", "--workspace"]) {
+    let (ok1, out1) = match run_cargo(&["test", "--workspace", "--no-fail-fast"]) {
         Ok(r) => r,
         Err(e) => {
             // A gate that cannot start must not read as a pass (the C66 rule,
@@ -66,7 +66,8 @@ pub fn run_test(extra_args: &[String]) -> ExitCode {
         Some("--") => extra_args[1..].iter().map(String::as_str).collect(),
         _ => extra_args.iter().map(String::as_str).collect(),
     };
-    let mut feature_args: Vec<&str> = vec!["test", "--workspace", "--all-features"];
+    let mut feature_args: Vec<&str> =
+        vec!["test", "--workspace", "--all-features", "--no-fail-fast"];
     feature_args.extend(forwarded.iter().copied());
 
     let (ok2, out2) = match run_cargo(&feature_args) {
@@ -89,7 +90,10 @@ pub fn run_test(extra_args: &[String]) -> ExitCode {
             "concept-graph flag",
             "tests/integration_concept_graph_flag.rs",
         ),
-        ("F07/F08/F09 regressions", "tests/f07_f08_f09.rs"),
+        (
+            "store backup and lease",
+            "tests/integration_lease_and_backup.rs",
+        ),
     ];
     let mut missing: Vec<(&str, &str)> = Vec::new();
     for (label, marker) in LANDMARKS {

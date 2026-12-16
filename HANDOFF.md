@@ -6,6 +6,14 @@
 > no-key); one real 2-item drain on a copy (ok 1, errors 1, graph 13 347 → 13 355 entities, 20.7 s).
 > A full drain over the pending knowledge items is an operator-scheduled run (paid LLM).
 
+> **2026-12-16 (test files renamed to descriptive names; xtask completed).** Test suites renamed/split:
+> `integration_write_path_telemetry.rs`, `integration_derived_index_integrity.rs`,
+> `integration_lease_and_backup.rs`, `integration_code_index_parse_resilience.rs`,
+> `integration_llm_client_refusal.rs`, `integration_telemetry_switch.rs`; example `write_stage_timers.rs`;
+> doc `docs/ops/WRITE-STAGE-TIMERS-2026-12-16.md`. xtask gains `lint-files` (450-line ratchet, baseline
+> `docs/ops/LINE-LIMIT-BASELINE.tsv`, 42 offenders), `deps-check`, `doc-drift-check`, all in ci/gate and
+> all falsified.
+
 > **2026-12-16 (O5/O6).** Code-index tree digest (META row, client sends digest, empty update +
 > matching digest short-circuits as remote-digest-hit) and only changed CodeFileState rows written.
 
@@ -27,12 +35,12 @@
 > rewrite `@ line` rows, code applies serialized. LLM: error body read (402/403/quota abort, Retry-After).
 > Drain needs explicit --limit; lease nonce + heartbeat. CLI: no env on maintenance subcommands, live-store
 > confirmation flag, checksummed backup before load/import, backfill never truncates. Tests
-> `crates/core/tests/f07_f08_f09.rs` (6/6) + config tests.
+> `crates/core/tests/the lease/backup, code-index parse, llm refusal and telemetry-switch suites` (6/6) + config tests.
 
 > **2026-12-16 (F05 + F06).** Recalibration opens the HNSW journal before the snapshot; runtime rebuild
 > uses raw vectors (`maybe_rebuild_from`); concept-graph rebuild journals and replays writes; SIGTERM
 > drains + flushes; fulltext stamps its version after repopulate and reconciles a boot deficit. Tests
-> `crates/core/tests/f05_f06_integrity.rs` (3/3).
+> `crates/core/tests/integration_derived_index_integrity.rs` (3/3).
 
 > **2026-12-16 (F25 part 1).** MCP tools split into named routers (core / graph / code) so every
 > feature combination compiles; `xtask features` now checks 9 per-package combos and is green.
@@ -795,9 +803,9 @@ subcommand of the already-deployed binary** for anything *scheduled*.
 
 | was | now | proof |
 |---|---|---|
-| `deploy/amem-metrics-report.py` | `amem metrics --report` | `metrics_report_parity.rs` 3/3 |
-| `deploy/amem-metrics-append.sh` | `amem metrics --append` | `metrics_append_parity.rs` 5/5 |
-| `deploy/backfill-metrics.py` | `amem metrics --backfill` | `metrics_backfill_parity.rs` 5/5 |
+| `deploy/amem-metrics-report.py.retired-20260925T013946Z` (retired) | `amem metrics --report` | `metrics_report_parity.rs` 3/3 |
+| `deploy/amem-metrics-append.sh.retired-20260925T022924Z` (retired) | `amem metrics --append` | `metrics_append_parity.rs` 5/5 |
+| `deploy/backfill-metrics.py.retired-20260925T025145Z` (retired) | `amem metrics --backfill` | `metrics_backfill_parity.rs` 5/5 |
 
 All three retired as `.retired-<ts>`, sha-verified identical to HEAD before retirement, and
 again retired on the HOST (`.retired-20260925T033132Z`) with the live names removed. The

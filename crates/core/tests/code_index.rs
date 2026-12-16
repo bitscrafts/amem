@@ -813,7 +813,7 @@ fn an_update_from_another_extractor_version_is_refused_and_writes_nothing() {
 /// matches the stored one returns before any decode ("remote-digest-hit"); a wrong digest does not
 /// short-circuit; and on an edit only the changed file's state row is rewritten.
 #[test]
-fn o5_digest_hit_short_circuits_and_o6_only_changed_states_are_written() {
+fn tree_digest_short_circuits_and_only_changed_states_are_written() {
     let repo = tmp("repo-o5");
     sample_files(&repo);
     let store = tmp("store-o5");

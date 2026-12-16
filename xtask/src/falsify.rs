@@ -47,6 +47,27 @@ const CASES: &[Case] = &[
         snippet: "\nfn __xtask_falsify_planted_fmt(){let x=1;if x==1{}}\n",
         argv: &["fmt", "--all", "--check"],
     },
+    // Growing a file past its recorded baseline is what the 450-line ratchet refuses.
+    Case {
+        gate: "lint-files",
+        file: "crates/core/src/memory.rs",
+        snippet: "\n// falsify plant: two lines past the recorded baseline\n// (restored byte for byte)\n",
+        argv: &["xtask", "lint-files"],
+    },
+    // An upward dependency (core -> server) is what deps-check refuses.
+    Case {
+        gate: "deps-check",
+        file: "crates/core/Cargo.toml",
+        snippet: "\nagent-memory-server = { path = \"../server\" }\n",
+        argv: &["xtask", "deps-check"],
+    },
+    // A path named in HANDOFF.md that is not on disk is what doc-drift-check refuses.
+    Case {
+        gate: "doc-drift-check",
+        file: "HANDOFF.md",
+        snippet: "\nSee `docs/does-not-exist-falsify-probe.md`.\n",
+        argv: &["xtask", "doc-drift-check"],
+    },
 ];
 
 /// Puts the file back on drop, on every path.

@@ -1,4 +1,4 @@
-//! M4 (Opus full-codebase review 2026-12-16): what is in the 11 <-> 44 ms ledger write?
+//! Write-stage timers: what is in the 11 <-> 44 ms ledger write? (Opus review 2026-12-16, M4)
 //!
 //! Runs 200 hook-shaped ledger writes (`workspace/activity/ledger/YYYYMMDD/call_N`, the content
 //! shape the Hermes hooks POST) against a throw-away store twice — concept graph ON and OFF — and
@@ -8,7 +8,7 @@
 //! Default embedder is `MockEmbedder` (so the `embed` column shows the non-ONNX floor); pass
 //! `--fast-embed` (with the `fastembed-onnx` feature built) to measure the real ONNX model.
 //!
-//! Usage: cargo run -p agent-memory-core --all-features --example m4_write_timers [-- --fast-embed]
+//! Usage: cargo run -p agent-memory-core --all-features --example write_stage_timers [-- --fast-embed]
 
 use std::path::PathBuf;
 use std::time::Duration;

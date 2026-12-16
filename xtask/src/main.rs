@@ -14,21 +14,28 @@
 
 mod canary;
 mod dead_code;
+mod deps;
+mod doc_drift;
 mod falsify;
 mod features;
+mod file_size;
 mod gate;
+mod lint_files;
 mod test_task;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: cargo xtask <dead-code [--json]|lint|fmt|features|canary|usage-check|test|ci|gate|falsify>";
+const USAGE: &str = "usage: cargo xtask <dead-code [--json]|lint|fmt|lint-files [--report] [--update-baseline]|deps-check|doc-drift-check|features|canary|usage-check|test|ci|gate|falsify>";
 
 /// Tasks that exist. Kept beside USAGE so a drift between the two is testable.
 const TASKS: &[&str] = &[
     "dead-code",
     "lint",
     "fmt",
+    "lint-files",
+    "deps-check",
+    "doc-drift-check",
     "features",
     "canary",
     "usage-check",
@@ -131,6 +138,9 @@ fn main() -> ExitCode {
         "dead-code" => dead_code::run_dead_code(&root, rest.iter().any(|a| a == "--json")),
         "lint" => gate::run_lint(rest.iter().any(|a| a == "--offline")),
         "fmt" => gate::run_fmt(),
+        "lint-files" => lint_files::run_lint_files(&root, &rest),
+        "deps-check" => deps::run_deps_check(&root),
+        "doc-drift-check" => doc_drift::run_doc_drift_check(&root),
         "features" => features::run_features(&root),
         "canary" => canary::run_canary(),
         "falsify" => falsify::run_falsify(&root),
@@ -157,6 +167,21 @@ fn main() -> ExitCode {
             let rc = gate::run_fmt();
             if rc != ExitCode::SUCCESS {
                 println!("RUN OUTCOME: task=ci verdict=BLOCKED (fmt) rc=1");
+                return rc;
+            }
+            let rc = lint_files::run_lint_files(&root, &[]);
+            if rc != ExitCode::SUCCESS {
+                println!("RUN OUTCOME: task=ci verdict=BLOCKED (lint-files) rc=1");
+                return rc;
+            }
+            let rc = deps::run_deps_check(&root);
+            if rc != ExitCode::SUCCESS {
+                println!("RUN OUTCOME: task=ci verdict=BLOCKED (deps-check) rc=1");
+                return rc;
+            }
+            let rc = doc_drift::run_doc_drift_check(&root);
+            if rc != ExitCode::SUCCESS {
+                println!("RUN OUTCOME: task=ci verdict=BLOCKED (doc-drift-check) rc=1");
                 return rc;
             }
             // F25 item 11 (Opus full-codebase review 2026-12-16): `ci` lacked the feature check.
@@ -203,6 +228,27 @@ fn main() -> ExitCode {
             rc = gate::run_fmt();
             if rc != ExitCode::SUCCESS {
                 println!("RUN OUTCOME: task=gate verdict=BLOCKED (fmt)");
+                return rc;
+            }
+            rc = lint_files::run_lint_files(&root, &[]);
+            if rc != ExitCode::SUCCESS {
+                println!(
+                    "RUN OUTCOME: task=gate verdict=BLOCKED (lint-files: a file is over the 450-line limit)"
+                );
+                return rc;
+            }
+            rc = deps::run_deps_check(&root);
+            if rc != ExitCode::SUCCESS {
+                println!(
+                    "RUN OUTCOME: task=gate verdict=BLOCKED (deps-check: an upward dependency)"
+                );
+                return rc;
+            }
+            rc = doc_drift::run_doc_drift_check(&root);
+            if rc != ExitCode::SUCCESS {
+                println!(
+                    "RUN OUTCOME: task=gate verdict=BLOCKED (doc-drift-check: HANDOFF names a path that does not exist)"
+                );
                 return rc;
             }
             rc = features::run_features(&root);
