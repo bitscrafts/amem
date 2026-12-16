@@ -6,6 +6,15 @@
 > no-key); one real 2-item drain on a copy (ok 1, errors 1, graph 13 347 → 13 355 entities, 20.7 s).
 > A full drain over the pending knowledge items is an operator-scheduled run (paid LLM).
 
+> **2026-12-16 (450-line compliance, part 2 — source files).** 25 oversized `src` files are now thin
+> files that `include!` ordered parts under `<stem>_parts/partNN.rs` (<=430 lines each; inherent
+> impl blocks split into several `impl Type` blocks; inline `mod tests` moved to `<stem>/tests/mod.rs`
+> + parts; `vector/hnsw_backend.rs` extracts the rebuild body into
+> `vector/hnsw_backend_parts/rebuild.rs`). Baseline now 2: `crates/core/src/consolidate.rs` (774-line
+> `consolidate` fn) and `crates/core/examples/entity_grade.rs` (738-line `main`) — both need a hand
+> phase extraction. Known flake seen again under load: `integration_concept_graph_flag`
+> `retrieval_is_identical_with_and_without_the_graph` passed 3/3 isolated (DEF-037, open).
+
 > **2026-12-16 (450-line compliance, part 1 — tests and one example split).** 13 integration test
 > files over 450 lines became folder modules (`tests/<name>/main.rs` + `partN.rs` <= 420 lines); 5
 > Cargo.toml `[[test]]` paths updated; `mod test_support` uses `#[path = "../test_support.rs"]`;

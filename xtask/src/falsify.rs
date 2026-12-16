@@ -50,7 +50,7 @@ const CASES: &[Case] = &[
     // Growing a file past its recorded baseline is what the 450-line ratchet refuses.
     Case {
         gate: "lint-files",
-        file: "crates/core/src/memory.rs",
+        file: "crates/core/src/consolidate.rs",
         snippet: "\n// falsify plant: two lines past the recorded baseline\n// (restored byte for byte)\n",
         argv: &["xtask", "lint-files"],
     },
