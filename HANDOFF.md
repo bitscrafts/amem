@@ -1,5 +1,11 @@
 # HANDOFF — amem
 
+> **2026-12-16 (DEF-019/NEED-013 measured).** `examples/hnsw_overlap_probe.rs` on the 39 793-vector copy:
+> two full HNSW rebuilds of the same vectors share **0.965** of their top-10 on average (min 0.90 over 20
+> queries); recall@10 against exact brute force is 0.89. The set-equality assertion in `integration_persistence`
+> stays off — per-query worst case and gate #18/#19 (3/5 under load) do not support it; NEED-013 (deterministic
+> rebuild) remains open.
+
 > **2026-12-16 (DEF-025).** `POST /v1/code/:repo/facts` refuses payloads whose `extractor_version` differs from
 > the server's `EXTRACTOR_VERSION` (400, nothing written); `collect_updates` sends the version and a client
 > that predates the field sends 0 and is refused. Closes the downgrade path where old-client facts were stored

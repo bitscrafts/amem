@@ -378,3 +378,9 @@ Report: `docs/ops/OPUS-REVIEW-rereview-2026-12-16.md` (session `b6495153-…`, r
 | id | what | state | criterion | evidence |
 |---|---|---|---|---|
 | **DEF-025** | `FileFactsUpdate.extractor_version` (serde default 0 = a client that predates the field); `apply_file_facts` refuses any update whose version differs from `EXTRACTOR_VERSION` with `InvalidConfig` (HTTP 400) before touching the store, so an older client can no longer downgrade a file's facts (they used to be stored labelled with the SERVER's version, hiding the mismatch forever) and a newer client's facts are not mislabelled either. `collect_updates` sends the version | **closed** 2026-12-16 | `an_update_from_another_extractor_version_is_refused_and_writes_nothing` (older, missing/0, newer refused and store empty; same version accepted as control); `code_index` 19/19 | `crates/core/src/code_index.rs` |
+
+### 2026-12-16 (DEF-019 / NEED-013 — measured: overlap@10 0.965, recall@10 0.89)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **DEF-019 / NEED-013 (measurement)** | New `examples/hnsw_overlap_probe.rs` (copy store, 2 independent full rebuilds of the same vectors + exact brute-force cosine top-k). On the 39 793-vector, dim-384 copy (`_tmp/amem-ops017`, 20 self-queries, k=10): build 4.5 s each; **overlap@10 between two rebuilds mean 0.965** (15/20 queries 1.00, 4 queries 0.90, min 0.90); **recall@10 vs brute force 0.895 / 0.890** | **measured** 2026-12-16 | raw rows in `_tmp/amem-ops017/overlap-probe.txt`; the set-equality assertion of `integration_persistence` is NOT restored: the per-query worst case (0.90) and gate #18/#19's 3/5 under load show a from-scratch approximate rebuild does not hold the set — NEED-013 (deterministic rebuild) stays open; mean ≥ 0.95 documents the practical bound | `crates/core/examples/hnsw_overlap_probe.rs` |
