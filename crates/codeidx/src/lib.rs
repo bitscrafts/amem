@@ -332,19 +332,29 @@ impl<'a> Cx<'a> {
     }
 
     fn visit_macro(&mut self, mac: &syn::Macro) {
-        // A call inside a macro body (`assert!(foo())`, `vec![bar()]`) is still a call; parse the tokens
-        // as an expression when they look like `name(...)` and record it.
+        // F9-next (2026-12-16): a call inside a macro body (`format!("{}.patch", run8(run))`,
+        // `assert_eq!(x, rp(&s))`) is still a call. The old text scan looked for `name(` in the token
+        // stream's Display form — which puts a space between every token (`run8 (run)`), so it matched
+        // nothing with arguments and the F15 sample missed `post::cleanup -> post::run8` and the
+        // `tests::mixed_t` helpers. Parse the tokens as a comma-separated expression list instead
+        // (syn keeps the original spans, so the call site's line is right). Macro bodies that are not
+        // an expression list (`matches!` patterns, item-generating macros) fall back to the old scan.
+        if let Ok(exprs) = syn::parse::Parser::parse2(
+            syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated,
+            mac.tokens.clone(),
+        ) {
+            for e in exprs {
+                self.visit_expr(&e);
+            }
+            return;
+        }
         let tokens = mac.tokens.to_string();
         let caller = self.stack.last().cloned().unwrap_or_default();
         let caller_q = self.current_caller();
         if caller.is_empty() && caller_q.is_empty() {
             return;
         }
-        for (idx, seg) in tokens
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .enumerate()
-        {
-            let _ = idx;
+        for seg in tokens.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
             if seg.is_empty() || seg.len() < 3 {
                 continue;
             }
@@ -477,6 +487,29 @@ impl<'a> Cx<'a> {
             }
             syn::Expr::Let(l) => self.visit_expr(&l.expr),
             syn::Expr::Macro(m) => self.visit_macro(&m.mac),
+            // F9-next (2026-12-16): the variants below were missing and fell into `_ => {}`, so their
+            // whole subtree was invisible — `s.cursor = ... .map_or(s.cursor, |r| last_seq(&r));` is an
+            // `Expr::Assign`, and that skipped RHS was the last F15 miss
+            // (`loopstep::step -> loopstep::last_seq`).
+            syn::Expr::Assign(a) => {
+                self.visit_expr(&a.left);
+                self.visit_expr(&a.right);
+            }
+            syn::Expr::Cast(c) => self.visit_expr(&c.expr),
+            syn::Expr::Field(f) => self.visit_expr(&f.base),
+            syn::Expr::Index(i) => {
+                self.visit_expr(&i.expr);
+                self.visit_expr(&i.index);
+            }
+            syn::Expr::Repeat(r) => {
+                self.visit_expr(&r.expr);
+                self.visit_expr(&r.len);
+            }
+            syn::Expr::Break(b) => {
+                if let Some(e) = &b.expr {
+                    self.visit_expr(e);
+                }
+            }
             _ => {}
         }
     }
@@ -627,6 +660,57 @@ mod tests {
                 .iter()
                 .any(|c| c.name == "is_cross_device" && c.caller.ends_with("retire")),
             "the guard call must be recorded; calls: {:?}",
+            f.calls
+        );
+    }
+
+    #[test]
+    fn a_call_inside_a_macro_argument_is_recorded() {
+        // F9-next (2026-12-16): the old macro scan looked for `name(` in the token stream's Display form,
+        // which separates every token with a space (`run8 (run)`) — a call with arguments inside a macro
+        // was never seen (F15 misses: post::cleanup -> post::run8, tests::mixed_t helpers).
+        let f = parse_rust(
+            "crates/orki/src/post.rs",
+            "pub fn run8(run: u32) -> String { run.to_string() }\n\
+             pub fn cleanup(run: u32) -> String {\n\
+                 format!(\"{}.patch\", run8(run))\n\
+             }\n",
+        );
+        assert!(
+            f.calls
+                .iter()
+                .any(|c| c.name == "run8" && c.caller.ends_with("cleanup")),
+            "a call inside a macro argument must be recorded; calls: {:?}",
+            f.calls
+        );
+        // the control: the macro argument that is only a literal is not a call
+        assert!(
+            !f.calls
+                .iter()
+                .any(|c| c.name == "format" || c.name == "patch"),
+            "no bogus call from the literal: {:?}",
+            f.calls
+        );
+    }
+
+    #[test]
+    fn a_call_in_an_assignment_rhs_closure_is_recorded() {
+        // F9-next (2026-12-16): `Expr::Assign` was not handled, so the whole RHS of an assignment was
+        // skipped — the last F15 miss (`loopstep::step -> loopstep::last_seq`).
+        let f = parse_rust(
+            "crates/orki/src/loopstep.rs",
+            "fn last_seq(r: &[u32]) -> u32 { r.len() as u32 }\n\
+             pub fn step(v: Vec<u32>, cur: u32) -> u32 {\n\
+                 let mut s = cur;\n\
+                 s = v.first().map_or(s, |r| last_seq(&[*r]));\n\
+                 s\n\
+             }\n",
+        );
+        assert!(
+            f.calls
+                .iter()
+                .any(|c| c.name == "last_seq" && c.caller.ends_with("step")),
+            "a call in the RHS closure of an assignment must be recorded; calls: {:?}",
             f.calls
         );
     }

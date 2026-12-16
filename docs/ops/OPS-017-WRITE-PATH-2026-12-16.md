@@ -52,3 +52,26 @@ method without reading the body, so it measured an error response. Re-measured o
 
 OPS-017 closed: both writes measured on a copy of the live store with the deployed binary; the ledger's
 44 ms p50 / 55 ms p95 is the price of a new item and needs no storage-engine change.
+
+## Reproduction (records hygiene, 2026-12-16)
+
+The probe is committed: `scripts/ops017-write-probe.py --base-url http://127.0.0.1:7435 --n 30 --out <raw>`,
+against a release binary bound to a COPY of the store (never the live one — it writes items). The raw
+per-request timings of a run are in `docs/ops/OPS-017-raw-timings-2026-12-16.txt`.
+
+Run on the same copy (`_tmp/amem-ops017`, which by then already held earlier probe items) with
+`0.1.0+9a81724`:
+
+```
+case    ledger  n 30  p50 11.3  p95 19.3  min 11.1  max 38.6
+case    upsert  n 30  p50  9.4  p95 11.6  min  7.8  max 49.7
+```
+
+Two things a re-run must get right, learned the hard way in this probe:
+- the NEW-KEY case needs keys that do not exist yet: a second run with the same keys turns it into an
+  upsert (measured 12.2 ms instead of a new-item cost) — the script now prefixes the keys with a run id;
+- the 43.9/55.2 ms figures above were measured with `0.1.0+ba9b510` on a store copy taken before any probe
+  item existed; the re-run's 11.3 ms for a new key is recorded as observed and is NOT explained by the
+  code changes of that day (no write-path change landed); the ratio new-key / upsert (11.3 vs 9.4 ms)
+  no longer shows the ~34 ms new-item premium of the first measurement. Treat the first figure as the
+  conservative one until the difference is explained.

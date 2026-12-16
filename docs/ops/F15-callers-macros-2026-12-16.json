@@ -1,0 +1,231 @@
+{
+ "summary": {
+  "symbols": 27,
+  "orki_callers": 61,
+  "matched": 60,
+  "recall": 0.984
+ },
+ "per": [
+  {
+   "symbol": "orki_core::fold::table::yes_if",
+   "A": 1,
+   "B": 1,
+   "hit": 1,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki_core::next::step",
+   "A": 3,
+   "B": 3,
+   "hit": 3,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki_graph::render::section",
+   "A": 1,
+   "B": 1,
+   "hit": 1,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki_store::sqlite::pragmas",
+   "A": 2,
+   "B": 2,
+   "hit": 2,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::cli::graph::list",
+   "A": 1,
+   "B": 1,
+   "hit": 1,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::cli::graph::blast",
+   "A": 1,
+   "B": 1,
+   "hit": 1,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::cli::graph::source",
+   "A": 3,
+   "B": 3,
+   "hit": 3,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::cli::tab::path_env",
+   "A": 2,
+   "B": 2,
+   "hit": 2,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::cli::tab::wanted",
+   "A": 1,
+   "B": 1,
+   "hit": 1,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::cli::tab::request",
+   "A": 1,
+   "B": 1,
+   "hit": 1,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::gc::judge",
+   "A": 3,
+   "B": 3,
+   "hit": 3,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::gc::open",
+   "A": 4,
+   "B": 4,
+   "hit": 4,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::gc::is_cross_device",
+   "A": 3,
+   "B": 3,
+   "hit": 3,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::loopstep::last_seq",
+   "A": 2,
+   "B": 1,
+   "hit": 1,
+   "missed": [
+    [
+     "crates/orki/src/loopstep.rs",
+     "loopstep::step"
+    ]
+   ],
+   "extra": []
+  },
+  {
+   "symbol": "orki::loopstep::card_of",
+   "A": 1,
+   "B": 1,
+   "hit": 1,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::loopstep::outcome_facts",
+   "A": 1,
+   "B": 1,
+   "hit": 1,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::nudge::bad",
+   "A": 1,
+   "B": 1,
+   "hit": 1,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::post::run8",
+   "A": 1,
+   "B": 1,
+   "hit": 1,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::post::cleanup",
+   "A": 1,
+   "B": 1,
+   "hit": 1,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::speclint::good_stem",
+   "A": 2,
+   "B": 2,
+   "hit": 2,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::speclint::covered",
+   "A": 2,
+   "B": 2,
+   "hit": 2,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::speclint::depends",
+   "A": 1,
+   "B": 1,
+   "hit": 1,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::surface::null::none",
+   "A": 7,
+   "B": 7,
+   "hit": 7,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::tests::config_t::layout",
+   "A": 3,
+   "B": 3,
+   "hit": 3,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::tests::mixed_t::rp",
+   "A": 3,
+   "B": 3,
+   "hit": 3,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::tests::mixed_t::imp",
+   "A": 5,
+   "B": 5,
+   "hit": 5,
+   "missed": [],
+   "extra": []
+  },
+  {
+   "symbol": "orki::tests::mixed_t::case",
+   "A": 5,
+   "B": 5,
+   "hit": 5,
+   "missed": [],
+   "extra": []
+  }
+ ]
+}

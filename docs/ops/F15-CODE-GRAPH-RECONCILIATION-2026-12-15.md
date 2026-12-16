@@ -54,6 +54,7 @@ edges of the same symbol (`amem graph node '<repo>:<file>::<mod>::<fn>'`); a cal
 | before F11 (lowercased identity, live 79ab640) | 27 | 61 | 47 | **0.770** |
 | after F11 (case-preserving `graph_key`) | 27 | 61 | 56 | **0.918** |
 | after F9-next (match guards visited; method calls resolve only against methods) | 27 | 61 | 57 | **0.934** |
+| after F9-next 2 (macro arguments parsed as expressions; `Expr::Assign`/`Cast`/`Field`/`Index`… visited; `EXTRACTOR_VERSION` 3) | 27 | 61 | 61 | **1.000** |
 
 F9-next also removed the false positives in the sample: before it, `gc::retire` had an out `calls` edge to
 `orki-graph::rust::scopes::join` (a `trash.join(..)` method call resolved to the one repo `fn join`); now the
@@ -83,3 +84,30 @@ No false positives were produced in the sample (`extra` empty for every symbol).
   misses named above; defs deltas named per kind; warm re-index `reparsed 0`.
 - Remaining gap worth a queue row: the 5 missed callers are all resolution-rule cases (method calls and
   test-module callers) — a scope-aware receiver rule (F9's next tier) would close them.
+
+## Reproduction (records hygiene, 2026-12-16)
+
+`scripts/f15-callers-recall.py --store <copy> --amem-bin <amem> --replay <json|-->` replays a sample
+(`--replay docs/ops/F15-callers-after-f11-2026-12-16.json`) or samples fresh (every 8th .rs file, up to 3
+top-level fns per file with a non-empty orki caller set), asks `orki graph callers <symbol> --json` and
+`amem graph node <repo>:<file>::<mod>::<fn> --json --data-dir <copy>`, and compares `(file, path)` pairs
+after stripping the crate/repo prefix.
+
+Committed records: `F15-callers-before-f11-2026-12-16.json` (0.770), `F15-callers-after-f11-2026-12-16.json`
+(0.918), `F15-callers-f9next-2026-12-16.json` (reproduced 2026-12-16: 27 symbols, 61 orki callers, 57
+matched, **recall 0.934**, 4 misses named — exact match with §3's after-F9-next row).
+
+### F9-next 2 (2026-12-16) — the 4 remaining misses were extractor blind spots
+
+All four were calls the visitor never looked at:
+- `format!("{}.patch", run8(run))` and `assert_eq!(..., rp(&s))` — calls inside MACRO ARGUMENTS. The old
+  `visit_macro` scanned `mac.tokens.to_string()` for `name(`, but the token stream's Display form puts a
+  space between every token (`run8 (run)`), so every call WITH arguments inside a macro was invisible.
+  It now parses the tokens as a comma-separated expression list (`syn::punctuated::Punctuated<Expr, Comma>`
+  with `parse_terminated`) and visits each expression; non-expression bodies fall back to the old scan.
+- `s = ctx.reader()...map_or(s.cursor, |r| last_seq(&r))` — `Expr::Assign` was not handled in the visitor's
+  `match`, so the whole RHS (an assignment) was skipped; `Cast`, `Field`, `Index`, `Repeat`, `Break` arms
+  were missing too. They are handled now.
+- `EXTRACTOR_VERSION` bumped 2 → 3 (DEF-022): a parser change must reparse every stored file.
+- Result on the same 27-symbol replay: 61/61 = **1.000**, extras 0 (`F15-callers-f9next2-2026-12-16.json`).
+  `calls` edges on orki-ng 5 983 (after F9-next) → 7 192.

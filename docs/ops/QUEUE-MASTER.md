@@ -384,3 +384,15 @@ Report: `docs/ops/OPUS-REVIEW-rereview-2026-12-16.md` (session `b6495153-…`, r
 | id | what | state | criterion | evidence |
 |---|---|---|---|---|
 | **DEF-019 / NEED-013 (measurement)** | New `examples/hnsw_overlap_probe.rs` (copy store, 2 independent full rebuilds of the same vectors + exact brute-force cosine top-k). On the 39 793-vector, dim-384 copy (`_tmp/amem-ops017`, 20 self-queries, k=10): build 4.5 s each; **overlap@10 between two rebuilds mean 0.965** (15/20 queries 1.00, 4 queries 0.90, min 0.90); **recall@10 vs brute force 0.895 / 0.890** | **measured** 2026-12-16 | raw rows in `_tmp/amem-ops017/overlap-probe.txt`; the set-equality assertion of `integration_persistence` is NOT restored: the per-query worst case (0.90) and gate #18/#19's 3/5 under load show a from-scratch approximate rebuild does not hold the set — NEED-013 (deterministic rebuild) stays open; mean ≥ 0.95 documents the practical bound | `crates/core/examples/hnsw_overlap_probe.rs` |
+
+### 2026-12-16 (Records hygiene — F15 recall script + JSON, OPS-017 probe + raw timings)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **Records hygiene** | `scripts/f15-callers-recall.py` (sample or `--replay`) reproduces F15 §3 exactly: 27 symbols / 61 orki callers / 57 matched / **0.934**; the three sample JSONs are committed under `docs/ops/F15-callers-*.json`. `scripts/ops017-write-probe.py` + `docs/ops/OPS-017-raw-timings-2026-12-16.txt` reproduce the write-path probe (fresh-key run id; re-run on the same copy gave ledger p50 11.3 / p95 19.3 ms, upsert 9.4 / 11.6 ms — recorded in the doc as observed, first figure 43.9/55.2 kept as the conservative one) | **closed** 2026-12-16 | re-run prints 0.934; probe writes 60 raw rows + summary | `scripts/*.py`, `docs/ops/F15-*`, `docs/ops/OPS-017-*` |
+
+### 2026-12-16 (F9-next closed — callers recall 1.000; macros + Expr::Assign)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **F9-next** | The 4 remaining caller misses were extractor blind spots, fixed in `crates/codeidx/src/lib.rs`: macro arguments are parsed as an expression list (`Punctuated<Expr, Comma>::parse_terminated`) instead of scanning `name(` in the token Display string (which spaces every token, so no call with arguments inside a macro was ever seen); the visitor gained the `Expr::Assign`, `Cast`, `Field`, `Index`, `Repeat`, `Break` arms (RHS of an assignment was skipped whole); `EXTRACTOR_VERSION` 2 → 3 so stored facts are reparsed | **closed** 2026-12-16 | F15 replay: 61/61 = **1.000**, extras 0; tests `a_call_inside_a_macro_argument_is_recorded`, `a_call_in_an_assignment_rhs_closure_is_recorded`; orki-ng `calls` edges 5 983 → 7 192 | `F15-callers-f9next2-2026-12-16.json` |

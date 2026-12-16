@@ -1,5 +1,14 @@
 # HANDOFF — amem
 
+> **2026-12-16 (F9-next closed — callers recall 1.000).** Extractor blind spots fixed: macro arguments are
+> parsed as expressions (the old scan looked for `name(` in a space-separated token string) and `Expr::Assign`
+> (+ Cast/Field/Index/Repeat/Break) are visited; `EXTRACTOR_VERSION` 2 → 3 reparse. F15 replay 61/61 = 1.000,
+> extras 0; `calls` edges on orki-ng 5 983 → 7 192.
+
+> **2026-12-16 (Records hygiene).** `scripts/f15-callers-recall.py` reproduces F15's callers recall exactly
+> (0.934, 57/61, 4 misses named) and `scripts/ops017-write-probe.py` reproduces the write-path probe; both
+> scripts, the three F15 sample JSONs and the OPS-017 raw timings are committed under `scripts/` and `docs/ops/`.
+
 > **2026-12-16 (DEF-019/NEED-013 measured).** `examples/hnsw_overlap_probe.rs` on the 39 793-vector copy:
 > two full HNSW rebuilds of the same vectors share **0.965** of their top-10 on average (min 0.90 over 20
 > queries); recall@10 against exact brute force is 0.89. The set-equality assertion in `integration_persistence`

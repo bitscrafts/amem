@@ -34,7 +34,7 @@ pub use amem_codeidx::{FileFacts, parse_rust, sha256_hex, walk_rust};
 /// The facts cache is keyed by the file's sha256; a change to the PARSER does not change a file's bytes, so
 /// without this version a parser fix (e.g. visiting match guards) would never reach a file that does not
 /// change again. A state whose version differs is treated as changed: the client reparses it and sends it.
-pub const EXTRACTOR_VERSION: u32 = 2;
+pub const EXTRACTOR_VERSION: u32 = 3;
 
 /// The 5-field shape a state had before `extractor` existed (2026-12-15). Used ONLY to read such a state
 /// back: bincode is positional, so adding a field made every previously stored state undecodable, and the
