@@ -214,8 +214,19 @@ fn run_remote(
             if updates.is_empty() && deleted.is_empty() {
                 eprintln!("nothing changed: {repo} is already at this tree (0 parsed, 0 sent)");
             }
+            // O5: the client's tree digest — the server's `known` map with this run's updates and
+            // deletions applied, hashed over the sorted (path, sha256, extractor) list.
+            let mut tree = known.clone();
+            for up in &updates {
+                tree.insert(up.path.clone(), up.sha256.clone());
+            }
+            for d in &deleted {
+                tree.remove(d);
+            }
+            let digest = code_index::tree_digest(&tree, code_index::EXTRACTOR_VERSION);
             let url = format!("{base}/v1/code/{repo}/facts");
-            let body = serde_json::json!({ "updates": updates, "deleted": deleted });
+            let body =
+                serde_json::json!({ "updates": updates, "deleted": deleted, "digest": digest });
             let resp = match auth(client.post(&url).json(&body)).send().await {
                 Ok(r) => r,
                 Err(e) => {

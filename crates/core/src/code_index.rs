@@ -120,6 +120,8 @@ pub struct IndexReport {
     pub write_ms: u128,
     /// True when nothing changed and the store was not touched at all.
     pub skipped_write: bool,
+    /// O6: number of `CodeFileState` rows written on this pass (only changed files are rewritten).
+    pub states_written: usize,
     pub ms: u128,
     pub source: String,
 }
@@ -279,6 +281,19 @@ pub fn collect_updates(
     Ok((updates, deleted))
 }
 
+/// O5 (Opus full-codebase review 2026-12-16): the per-repo digest of the sorted `(path, sha256,
+/// extractor)` list. Client and server compute it identically so an empty remote update with a
+/// matching digest can return before any decode.
+pub fn tree_digest(files: &BTreeMap<String, String>, extractor: u32) -> String {
+    use sha2::Digest as _;
+    let mut h = sha2::Sha256::new();
+    for (path, sha) in files {
+        h.update(format!("{path}\t{sha}\t{extractor}\n").as_bytes());
+    }
+    let d = h.finalize();
+    d.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The SERVER half: merge the client's facts into the repo's stored facts and rebuild the graph delta.
 ///
 /// `updates` replace the stored state for those paths; `deleted` remove them. Everything the server
@@ -290,6 +305,46 @@ pub fn apply_file_facts(
     updates: &[FileFactsUpdate],
     deleted: &[String],
 ) -> Result<IndexReport> {
+    apply_file_facts_digest(store, repo, updates, deleted, None)
+}
+
+/// As [`apply_file_facts`], with the client's tree digest (O5): an empty update set whose digest
+/// equals the stored one returns immediately (`skipped_write`, `source = "remote-digest-hit"`),
+/// skipping the CODE_FILES scan, the JSON decode and the graph build.
+pub fn apply_file_facts_digest(
+    store: &RedbStore,
+    repo: &str,
+    updates: &[FileFactsUpdate],
+    deleted: &[String],
+    digest: Option<&str>,
+) -> Result<IndexReport> {
+    if updates.is_empty()
+        && deleted.is_empty()
+        && let Some(d) = digest
+        && store.code_repo_digest(repo)?.as_deref() == Some(d)
+    {
+        return Ok(IndexReport {
+            repo: repo.to_string(),
+            files: 0,
+            defs: 0,
+            symbols: 0,
+            edges: 0,
+            edge_kinds: BTreeMap::new(),
+            symbol_kinds: BTreeMap::new(),
+            parsed: 0,
+            reused: 0,
+            reparsed: 0,
+            unresolved_calls: 0,
+            rows_written: 0,
+            rows_deleted: 0,
+            parse_ms: 0,
+            write_ms: 0,
+            skipped_write: true,
+            states_written: 0,
+            ms: 0,
+            source: "remote-digest-hit".to_string(),
+        });
+    }
     let started = std::time::Instant::now();
     let parse_started = std::time::Instant::now();
     // DEF-025: refuse facts produced by a different extractor version. An older client used to be able to
@@ -357,6 +412,9 @@ fn finish_index(
     let mut delete_items: Vec<String> = Vec::new();
     let mut delete_files: Vec<String> = Vec::new();
     let mut new_states: BTreeMap<String, CodeFileState> = BTreeMap::new();
+    // O6: only files whose sha/extractor changed (or that are new) get their CodeFileState row
+    // rewritten — a one-file edit no longer rewrites every state of the repo.
+    let mut write_states: BTreeMap<String, CodeFileState> = BTreeMap::new();
 
     for (rel, f) in &facts {
         let item = item_key(repo, rel);
@@ -418,17 +476,21 @@ fn finish_index(
         if sha_changed && previous.contains_key(rel) {
             delete_items.push(item.clone());
         }
-        new_states.insert(
-            rel.clone(),
-            CodeFileState {
-                sha256: shas[rel].clone(),
-                item_key: item,
-                facts: f.clone(),
-                entity_keys: want_e,
-                relation_ids: want_r,
-                extractor: EXTRACTOR_VERSION,
-            },
-        );
+        let state = CodeFileState {
+            sha256: shas[rel].clone(),
+            item_key: item,
+            facts: f.clone(),
+            entity_keys: want_e,
+            relation_ids: want_r,
+            extractor: EXTRACTOR_VERSION,
+        };
+        if previous
+            .get(rel)
+            .is_none_or(|s| s.sha256 != state.sha256 || s.extractor != EXTRACTOR_VERSION)
+        {
+            write_states.insert(rel.clone(), state.clone());
+        }
+        new_states.insert(rel.clone(), state);
     }
     // Files that are gone: every row they owned goes with them.
     for (rel, old) in &previous {
@@ -476,8 +538,14 @@ fn finish_index(
             &delete_files,
             &insert_entities,
             &insert_relations,
-            &new_states,
+            &write_states,
         )?;
+    }
+    // O5: keep the repo's tree digest current (server-computed from the merged states) so the next
+    // empty remote POST can short-circuit.
+    let digest_now = tree_digest(&shas, EXTRACTOR_VERSION);
+    if store.code_repo_digest(repo)?.as_deref() != Some(digest_now.as_str()) {
+        store.set_code_repo_digest(repo, &digest_now)?;
     }
     let write_ms = write_started.elapsed().as_millis();
 
@@ -511,6 +579,7 @@ fn finish_index(
         parse_ms,
         write_ms,
         skipped_write,
+        states_written: write_states.len(),
         ms: started.elapsed().as_millis(),
         source: source.to_string(),
     })

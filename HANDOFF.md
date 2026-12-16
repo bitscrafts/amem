@@ -6,6 +6,9 @@
 > no-key); one real 2-item drain on a copy (ok 1, errors 1, graph 13 347 → 13 355 entities, 20.7 s).
 > A full drain over the pending knowledge items is an operator-scheduled run (paid LLM).
 
+> **2026-12-16 (O5/O6).** Code-index tree digest (META row, client sends digest, empty update +
+> matching digest short-circuits as remote-digest-hit) and only changed CodeFileState rows written.
+
 > **2026-12-16 (O4a/O4b).** context_for_query(_indexed) clone only the surviving top max_entities;
 > snapshot carries corpus_by_key (HashMap) and the graph-lane reuses it (no per-request BTreeMap of
 > 13k normalised names). O4c (hydrate top 3k) deferred: ranking-affecting.

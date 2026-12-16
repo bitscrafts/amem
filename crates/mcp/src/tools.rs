@@ -522,6 +522,9 @@ pub struct CodeFactsInput {
     pub updates: Vec<serde_json::Value>,
     #[serde(default)]
     pub deleted: Vec<String>,
+    /// O5: optional client tree digest (empty update + matching digest short-circuits).
+    #[serde(default)]
+    pub digest: Option<String>,
 }
 
 #[derive(Clone)]
@@ -1338,7 +1341,7 @@ impl AgentMemoryTools {
         }
         match self
             .memory
-            .code_index_apply(&input.repo, updates, input.deleted)
+            .code_index_apply(&input.repo, updates, input.deleted, input.digest.as_deref())
             .await
         {
             Ok(report) => serde_json::json!({ "report": report }).to_string(),

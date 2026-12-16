@@ -1891,6 +1891,32 @@ impl RedbStore {
         Ok(out)
     }
 
+    /// O5 (Opus full-codebase review 2026-12-16): the digest of the repo's last applied file tree
+    /// `(path, sha256, extractor)` list, kept in the META table so a no-op remote POST can return
+    /// before the CODE_FILES scan, decode and graph build.
+    pub fn code_repo_digest(&self, repo: &str) -> Result<Option<String>> {
+        use crate::store::schema;
+        let rtxn = self.db_handle().begin_read()?;
+        let meta = rtxn.open_table(schema::META)?;
+        let key = format!("code_digest/{repo}");
+        Ok(meta
+            .get(key.as_str())?
+            .map(|v| String::from_utf8_lossy(v.value()).into_owned()))
+    }
+
+    /// Store the repo's tree digest (see [`Self::code_repo_digest`]).
+    pub fn set_code_repo_digest(&self, repo: &str, digest: &str) -> Result<()> {
+        use crate::store::schema;
+        let wtx = self.db_handle().begin_write()?;
+        {
+            let mut meta = wtx.open_table(schema::META)?;
+            let key = format!("code_digest/{repo}");
+            meta.insert(key.as_str(), digest.as_bytes())?;
+        }
+        wtx.commit()?;
+        Ok(())
+    }
+
     /// Apply a code-graph DELTA in one transaction (spec-33).
     ///
     /// The first version scanned `ENTITY` and `RELATION` for code-owned rows and rewrote them all; measured on

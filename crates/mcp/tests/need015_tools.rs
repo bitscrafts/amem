@@ -229,6 +229,7 @@ async fn code_tools_answer() {
                 repo: "need015-repo".into(),
                 updates: vec![serde_json::json!({"path": "/abs", "sha256": "x", "facts": {}})],
                 deleted: vec![],
+                digest: None,
             }))
             .await,
     )

@@ -300,6 +300,7 @@ pub trait MemoryService: Send + Sync {
         _repo: &str,
         _updates: Vec<crate::code_index::FileFactsUpdate>,
         _deleted: Vec<String>,
+        _digest: Option<&str>,
     ) -> Result<crate::code_index::IndexReport> {
         Err(crate::error::Error::Unsupported(
             "code_index_apply: this MemoryService has no code index".to_string(),
@@ -1671,6 +1672,7 @@ impl AgentMemory {
         repo: &str,
         updates: Vec<crate::code_index::FileFactsUpdate>,
         deleted: Vec<String>,
+        digest: Option<&str>,
     ) -> Result<crate::code_index::IndexReport> {
         let repo = repo.to_string();
         let report = tokio::task::block_in_place(|| {
@@ -1679,7 +1681,13 @@ impl AgentMemory {
             // work is sync inside block_in_place, so a process-wide std Mutex is enough).
             static CODE_APPLY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
             let _guard = CODE_APPLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            crate::code_index::apply_file_facts(&self.store, &repo, &updates, &deleted)
+            crate::code_index::apply_file_facts_digest(
+                &self.store,
+                &repo,
+                &updates,
+                &deleted,
+                digest,
+            )
         })?;
         // Nothing written (same tree, same extractor) means the snapshot and the mentions bridge are
         // already right: a warm run that reloaded 13k entities twice and rebuilt the bridge cost ~350 ms
@@ -2953,8 +2961,9 @@ impl MemoryService for AgentMemory {
         repo: &str,
         updates: Vec<crate::code_index::FileFactsUpdate>,
         deleted: Vec<String>,
+        digest: Option<&str>,
     ) -> Result<crate::code_index::IndexReport> {
-        AgentMemory::code_index_apply(self, repo, updates, deleted).await
+        AgentMemory::code_index_apply(self, repo, updates, deleted, digest).await
     }
 
     async fn store_insight(&self, key: &str, content: &str, metadata: Metadata) -> Result<()> {

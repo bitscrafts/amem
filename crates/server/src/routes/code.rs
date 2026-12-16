@@ -71,6 +71,10 @@ pub struct FactsRequest {
     pub updates: Vec<agent_memory_core::code_index::FileFactsUpdate>,
     #[serde(default)]
     pub deleted: Vec<String>,
+    /// O5: the client's tree digest (sorted path/sha/extractor); a matching digest with an empty
+    /// update set lets the server return before scanning or decoding.
+    #[serde(default)]
+    pub digest: Option<String>,
 }
 
 /// `POST /v1/code/:repo/facts`
@@ -91,7 +95,7 @@ pub async fn code_apply(
     }
     let report = state
         .memory
-        .code_index_apply(&repo, req.updates, req.deleted)
+        .code_index_apply(&repo, req.updates, req.deleted, req.digest.as_deref())
         .await?;
     Ok(Json(report))
 }
