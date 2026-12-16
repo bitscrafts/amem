@@ -1,0 +1,389 @@
+use super::*;
+
+/// R5 (acceptance test): two consecutive passes over an unchanged corpus
+/// must not compound — the second pass reports no importance change. An
+/// `importance += delta` implementation compounds here (0.5667 -> 1.0 on
+/// the second pass); the `max(current, 0.85 * score)` rule does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_rescore_is_idempotent() {
+    let data_dir = test_support::tmp_workspace("rescore-idempotent");
+    let config = MemoryConfig {
+        data_dir,
+        embedding_dim: 8,
+        calibration_sample_size: 4,
+        vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
+    };
+    let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
+        .await
+        .unwrap();
+
+    let topic = "rescore";
+    let now_meta = |importance: f32| Metadata {
+        topic: topic.to_string(),
+        related_topics: vec![],
+        tags: vec![],
+        scope: MemoryScope::Topic(topic.to_string()),
+        timestamp: Utc::now(),
+        importance,
+    };
+    let old_meta = Metadata {
+        timestamp: Utc::now() - Duration::days(40),
+        importance: 0.2,
+        ..now_meta(0.2)
+    };
+    memory
+        .store_insight(
+            "rec-current-1",
+            "worker pooling scheduler runs tasks daily",
+            now_meta(0.5),
+        )
+        .await
+        .unwrap();
+    memory
+        .store_insight(
+            "rec-current-2",
+            "worker pooling improves latency under load",
+            now_meta(0.5),
+        )
+        .await
+        .unwrap();
+    memory
+        .store_insight("rec-old", "pooling layer notes", old_meta)
+        .await
+        .unwrap();
+
+    let opts = ConsolidateOptions {
+        rescore_importance: true,
+        ..Default::default()
+    };
+    let first = memory.consolidate(opts.clone()).await.unwrap();
+    let after_first = memory.get_item("rec-old").await.unwrap().unwrap();
+
+    let second = memory.consolidate(opts).await.unwrap();
+    let after_second = memory.get_item("rec-old").await.unwrap().unwrap();
+
+    assert_eq!(
+        second.memories_rescored, 0,
+        "second pass over an unchanged corpus must rescore nothing; first pass: {:?}",
+        first.memories_rescored
+    );
+    assert_eq!(
+        after_first.metadata.importance, after_second.metadata.importance,
+        "second pass must not change any item's importance"
+    );
+}
+
+/// R7: re-scoring is opt-in — `ConsolidateOptions::default()` leaves
+/// `rescore_importance` untouched (false), so a default consolidate run
+/// must leave every importance untouched and report
+/// `memories_rescored == 0`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_rescore_disabled_by_default() {
+    let data_dir = test_support::tmp_workspace("rescore-disabled");
+    let config = MemoryConfig {
+        data_dir,
+        embedding_dim: 8,
+        calibration_sample_size: 4,
+        vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
+    };
+    let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
+        .await
+        .unwrap();
+
+    let topic = "rescore";
+    let now_meta = |importance: f32| Metadata {
+        topic: topic.to_string(),
+        related_topics: vec![],
+        tags: vec![],
+        scope: MemoryScope::Topic(topic.to_string()),
+        timestamp: Utc::now(),
+        importance,
+    };
+    memory
+        .store_insight(
+            "rec-current-1",
+            "worker pooling scheduler runs tasks daily",
+            now_meta(0.5),
+        )
+        .await
+        .unwrap();
+    memory
+        .store_insight(
+            "rec-current-2",
+            "worker pooling improves latency under load",
+            now_meta(0.5),
+        )
+        .await
+        .unwrap();
+    memory
+        .store_insight(
+            "rec-old",
+            "pooling layer notes",
+            Metadata {
+                timestamp: Utc::now() - Duration::days(40),
+                ..now_meta(0.2)
+            },
+        )
+        .await
+        .unwrap();
+
+    // Default options — the rescore flag is untouched.
+    let opts = ConsolidateOptions::default();
+    assert!(
+        !opts.rescore_importance,
+        "rescore_importance must default to false"
+    );
+
+    let report = memory.consolidate(opts).await.unwrap();
+
+    assert_eq!(
+        report.memories_rescored, 0,
+        "default run must not rescore anything"
+    );
+    let after = memory.get_item("rec-old").await.unwrap().unwrap();
+    assert!(
+        (after.metadata.importance - 0.2_f32).abs() < f32::EPSILON,
+        "default run must not change any item's importance; got {}",
+        after.metadata.importance
+    );
+}
+
+/// R1 (spec-03 part 1): a `pinned` item is NOT archived, however low its
+/// decayed importance is, and the skip is counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pinned_item_is_not_archived() {
+    let (memory, key, opts) = pinned_case("spec03-pinned", vec!["pinned"]).await;
+
+    let report = memory.consolidate(opts).await.unwrap();
+
+    assert_eq!(
+        report.memories_archived, 0,
+        "a pinned item must never be archived by decay"
+    );
+    assert_eq!(
+        report.memories_pinned_skipped, 1,
+        "the spared archive candidate must be counted"
+    );
+    let still_there = memory.get_item(&key).await.unwrap();
+    assert!(
+        still_there.is_some(),
+        "the pinned item must still be retrievable after consolidation"
+    );
+}
+
+/// R2 (spec-03 part 1) — THE CONTROL. The same item WITHOUT the tag must
+/// archive exactly as before. This fails if the `pinned` check is written so
+/// that nothing is ever archived.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unpinned_item_archives_exactly_as_before() {
+    let (memory, key, opts) = pinned_case("spec03-unpinned", vec![]).await;
+
+    let report = memory.consolidate(opts).await.unwrap();
+
+    assert_eq!(
+        report.memories_archived, 1,
+        "an unpinned item below the floor must still be archived"
+    );
+    assert_eq!(
+        report.memories_pinned_skipped, 0,
+        "nothing was spared, so nothing may be counted"
+    );
+    let gone = memory.get_item(&key).await.unwrap();
+    assert!(
+        gone.is_none(),
+        "the unpinned item must be gone from the live store"
+    );
+}
+
+/// R5 (spec-03 part 1): the tag is matched EXACTLY. `type:pinned` and
+/// `"pinned "` (trailing space) are NOT the pin tag.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pin_matching_is_exact() {
+    let (memory, _key, opts) = pinned_case("spec03-exact", vec!["type:pinned", "pinned "]).await;
+
+    let report = memory.consolidate(opts).await.unwrap();
+
+    assert_eq!(
+        report.memories_pinned_skipped, 0,
+        "`type:pinned` and `\"pinned \"` must NOT pin: only the exact tag does"
+    );
+    assert_eq!(
+        report.memories_archived, 1,
+        "an item whose tags only resemble the pin tag is archived as usual"
+    );
+}
+
+/// R3 (spec-03 part 1): the counter is zero when there was no archive
+/// candidate to spare — a pinned item nowhere near the floor is not an event.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pin_skip_counter_is_zero_without_candidates() {
+    let data_dir = test_support::tmp_workspace("spec03-nocand");
+    let config = MemoryConfig {
+        data_dir,
+        embedding_dim: 8,
+        calibration_sample_size: 4,
+        vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: true,
+    };
+    let memory = AgentMemory::new(config, Box::new(MockEmbedder::new(8)))
+        .await
+        .unwrap();
+
+    // Fresh and important: nowhere near the archive floor.
+    let meta = Metadata {
+        topic: "test".to_string(),
+        related_topics: vec![],
+        tags: vec!["pinned".to_string(), "dupe".to_string()],
+        scope: MemoryScope::Topic("test".to_string()),
+        timestamp: Utc::now(),
+        importance: 0.9_f32,
+    };
+    memory
+        .store_insight("spec03-healthy", "fresh and important", meta)
+        .await
+        .unwrap();
+
+    let report = memory
+        .consolidate(ConsolidateOptions {
+            disable_llm: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        report.memories_pinned_skipped, 0,
+        "a pinned item that was never an archive candidate must not be counted"
+    );
+    assert_eq!(report.memories_archived, 0, "nothing should be archived");
+}
+
+/// R4 (spec-03 part 3) — THE ACCEPTANCE TEST, both branches.
+///
+/// A long grace must spare the archived item; the short default must let it go.
+/// Testing only the "spared" side would pass if Step 4 were deleted outright.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archive_grace_days_is_honoured() {
+    // Branch 1: the production grace of 365 days spares a just-archived item.
+    let memory = memory_with_one_archivable("spec03-grace-long").await;
+    let first = memory
+        .consolidate(ConsolidateOptions {
+            disable_llm: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        first.memories_archived, 1,
+        "run 1 must archive the stale item"
+    );
+
+    let long_grace = memory
+        .consolidate(ConsolidateOptions {
+            disable_llm: true,
+            archive_grace_days: 365.0,
+            evict_archived: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        long_grace.memories_hard_deleted, 0,
+        "with a 365-day grace nothing may be hard-deleted"
+    );
+
+    // Branch 2: a zero grace lets the same item go — proving Step 4 runs.
+    let gone = memory
+        .consolidate(ConsolidateOptions {
+            disable_llm: true,
+            archive_grace_days: 0.0,
+            evict_archived: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        gone.memories_hard_deleted, 1,
+        "with a zero grace the archived item must be hard-deleted"
+    );
+}
+
+/// R3 (spec-03 part 3): the code default stays short — do NOT raise it here.
+#[test]
+fn the_default_grace_stays_short() {
+    assert_eq!(
+        ConsolidateOptions::default().archive_grace_days,
+        14.0,
+        "the default grace must stay 14.0; production opts in explicitly"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// spec-03 follow-up (opus re-review #3) — `pinned` must survive the MERGE
+// lanes, not just the decay lane. Without these, a pinned item with the lower
+// importance was archived by Layer 1/2 and its protection was silently lost.
+// ---------------------------------------------------------------------------
+
+/// spec-03 follow-up (opus re-review #3) — the MERGE lane's winner rule must
+/// respect `pinned`, because `pinned` otherwise only guarded the decay path: a
+/// pinned item with the lower importance was archived by a merge, silently
+/// defeating the protection.
+///
+/// This calls the REAL function the merge lane uses (`merge_winner_is_a`).
+/// It is not driven through `consolidate()` because a pinned item cannot be a
+/// duplicate partner in practice: its own `pinned` tag adds a concept, dropping
+/// the lexical Jaccard below the 0.95 default (measured 0.889).
+#[test]
+fn a_pinned_item_wins_a_merge_against_a_higher_importance_partner() {
+    let mk = |key: &str, tags: Vec<&str>, importance: f32| MemoryItem {
+        key: key.to_string(),
+        content: "content".to_string(),
+        metadata: Metadata {
+            topic: "t".to_string(),
+            related_topics: vec![],
+            tags: tags.into_iter().map(|t| t.to_string()).collect(),
+            scope: MemoryScope::Topic("t".to_string()),
+            timestamp: Utc::now(),
+            importance,
+        },
+    };
+
+    let pinned_low = mk("pinned-low", vec!["pinned"], 0.1);
+    let unpinned_high = mk("unpinned-high", vec![], 0.9);
+
+    // Precondition: importance alone would lose the pinned item.
+    assert!(
+        unpinned_high.metadata.importance > pinned_low.metadata.importance,
+        "precondition: the unpinned item must be the higher-importance one"
+    );
+    assert!(
+        merge_winner_is_a(&pinned_low, &unpinned_high),
+        "the pinned item must win the merge regardless of importance"
+    );
+    assert!(
+        !merge_winner_is_a(&unpinned_high, &pinned_low),
+        "and the unpinned item must not win against a pinned partner"
+    );
+
+    // Two unpinned items fall back to importance exactly as before.
+    let low = mk("low", vec![], 0.3);
+    let high = mk("high", vec![], 0.7);
+    assert!(
+        merge_winner_is_a(&high, &low),
+        "with neither pinned, the higher-importance item wins as before"
+    );
+    assert!(
+        !merge_winner_is_a(&low, &high),
+        "with neither pinned, the lower-importance item loses as before"
+    );
+
+    // Both pinned: falls back to importance (neither is privileged).
+    let both_a = mk("a", vec!["pinned"], 0.2);
+    let both_b = mk("b", vec!["pinned"], 0.8);
+    assert!(
+        merge_winner_is_a(&both_b, &both_a),
+        "both pinned -> importance decides"
+    );
+}

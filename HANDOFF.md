@@ -6,6 +6,12 @@
 > no-key); one real 2-item drain on a copy (ok 1, errors 1, graph 13 347 → 13 355 entities, 20.7 s).
 > A full drain over the pending knowledge items is an operator-scheduled run (paid LLM).
 
+> **2026-12-16 (450-line compliance, part 1 — tests and one example split).** 13 integration test
+> files over 450 lines became folder modules (`tests/<name>/main.rs` + `partN.rs` <= 420 lines); 5
+> Cargo.toml `[[test]]` paths updated; `mod test_support` uses `#[path = "../test_support.rs"]`;
+> `examples/evict_probe.rs` includes `examples/evict_probe/helpers.rs`. Baseline now 28 offline:
+> `docs/ops/LINE-LIMIT-BASELINE.tsv` (src files + `examples/entity_grade.rs`).
+
 > **2026-12-16 (test files renamed to descriptive names; xtask completed).** Test suites renamed/split:
 > `integration_write_path_telemetry.rs`, `integration_derived_index_integrity.rs`,
 > `integration_lease_and_backup.rs`, `integration_code_index_parse_resilience.rs`,
@@ -227,7 +233,7 @@
 >   and `topics` never see code rows while `node`/`path` still navigate them (F8).
 > - Concept graph: default flipped to `false` in `core/config.rs` and `server/config.rs`; the four stale docs the
 >   review named corrected (consolidation claim, snapshot claim, flag spelling, G1/G2/G3).
-> - Tests: `crates/core/tests/code_index.rs` 6/6 (incl. two repos sharing a store, deleted file row, no item);
+> - Tests: `crates/core/tests/code_index/main.rs` 6/6 (incl. two repos sharing a store, deleted file row, no item);
 >   `crates/server/tests/entity_snapshot_parity.rs` 4/4 (incl. corpus isolation).
 > - Still open, in the queue: **F4** client-side extraction + server ingestion routes, **F9/F10/F11** resolution
 >   scope/module map/case-preserving identity, **F15** named reconciliation, **NEED-010** `mentions` bridge,

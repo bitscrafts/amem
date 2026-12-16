@@ -588,3 +588,9 @@ session 8001466e resumed, claude-opus-5-5, 8 turns, $12.76). Brief premise stale
 | id | what | state | criterion | evidence |
 |---|---|---|---|---|
 | **DEF-036 (open, flake)** | Gate #83: `integration_persistence::test_search_survives_restart` failed under the gate's parallel load — top score moved 0.031054 -> 0.029380 (5.7%, threshold 5%) across restart; passes 3/3 standalone. The failing binary also stopped `cargo test` before later binaries ran, so the anti-vacuity landmark for tests/need015_tools.rs was missing (the check did its job). `test_task` now passes `--no-fail-fast` to both runs so every binary reports even when one fails. The score-band flake itself stays open (root cause not yet established; not loosened). | open | reproduce under parallel load; find the score-band source | gate83 log |
+
+### 2026-12-16 (450-line compliance part 1: tests and evict_probe split)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **450-line (part 1)** | 13 integration test files over 450 lines folded into `tests/<name>/main.rs` + `partN.rs` (each <=420): integration_graph_lane, integration_consolidate, integration_fulltext_key_terms, code_index, integration_synthesis, integration_evict, integration_catalog_upsert, integration_usage_retention, integration_persistence, integration_graph_lane_surface, integration_entity_graph_surface, http_smoke, health_identity. `[[test]]` path lines updated; `mod test_support` uses `#[path = "../test_support.rs"]`; code_index/main.rs keeps its inner `#![cfg(...)]` at the top. `examples/evict_probe.rs` includes `examples/evict_probe/helpers.rs` (same module scope). Baseline 42 -> 28 (remaining: src files + examples/entity_grade.rs). | in progress | baseline empty | `docs/ops/LINE-LIMIT-BASELINE.tsv` |

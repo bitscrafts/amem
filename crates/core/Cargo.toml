@@ -177,12 +177,12 @@ required-features = ["entity-graph"]
 
 [[test]]
 name = "integration_consolidate"
-path = "tests/integration_consolidate.rs"
+path = "tests/integration_consolidate/main.rs"
 required-features = ["llm"]
 
 [[test]]
 name = "integration_evict"
-path = "tests/integration_evict.rs"
+path = "tests/integration_evict/main.rs"
 required-features = ["llm"]
 
 [[test]]
@@ -227,5 +227,5 @@ required-features = ["fastembed-onnx", "llm"]
 
 [[test]]
 name = "code_index"
-path = "tests/code_index.rs"
+path = "tests/code_index/main.rs"
 required-features = ["code-index"]

@@ -61,13 +61,13 @@ serde_json = { workspace = true }
 # target is skipped by a default `cargo test --workspace`.
 [[test]]
 name = "integration_entity_graph_surface"
-path = "tests/integration_entity_graph_surface.rs"
+path = "tests/integration_entity_graph_surface/main.rs"
 required-features = ["entity-graph", "llm", "code-index"]
 
 # spec-24: the graph-lane route only exists under `entity-graph`, same reason.
 [[test]]
 name = "integration_graph_lane_surface"
-path = "tests/integration_graph_lane_surface.rs"
+path = "tests/integration_graph_lane_surface/main.rs"
 required-features = ["entity-graph", "llm"]
 
 [[bin]]
