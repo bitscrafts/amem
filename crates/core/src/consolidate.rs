@@ -2006,8 +2006,11 @@ pub async fn consolidate(
     // -------------------------------------------------------------------------
 
     // Step 5: Tombstone-triggered index rebuild.
-    // If soft-deleted entries exceed 20% of live set, rebuild the index.
-    if let Ok(true) = vector.maybe_rebuild() {
+    // If soft-deleted entries exceed 20% of live set, rebuild the index. F05b: the rebuild uses
+    // the RAW stored vectors, and the journal opens BEFORE the snapshot is taken.
+    vector.begin_rebuild();
+    let raw_vectors = tokio::task::block_in_place(|| store.all_vectors())?;
+    if let Ok(true) = vector.maybe_rebuild_from(&raw_vectors) {
         report.tombstone_rebuild_triggered = true;
     }
 

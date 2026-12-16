@@ -109,4 +109,13 @@ pub trait VectorBackend: Send + Sync {
     fn maybe_rebuild(&self) -> Result<bool> {
         Ok(false) // Default: no-op for backends without soft-delete management
     }
+
+    /// Tombstone rebuild from RAW vectors supplied by the caller (F05b, Opus full-codebase review
+    /// 2026-12-16): a runtime rebuild must not reconstruct vectors from the quantized side map —
+    /// that lowered recall and produced a dump whose hashes did not match the stored vectors, so
+    /// the next boot rejected it. The caller opens `begin_rebuild()` before taking the snapshot.
+    /// Default: same as `maybe_rebuild` (backends without soft deletes / raw vectors).
+    fn maybe_rebuild_from(&self, _raw: &[(String, Vec<f32>)]) -> Result<bool> {
+        self.maybe_rebuild()
+    }
 }

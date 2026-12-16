@@ -70,6 +70,9 @@ pub struct FulltextIndex {
     /// `key_terms` and had to be recreated from scratch. The caller must
     /// repopulate it from `ITEMS`, which is the source of truth.
     reindex_required: bool,
+    /// The fulltext directory (F06, Opus full-codebase review 2026-12-16): the version stamp is
+    /// written here AFTER the repopulate commit, not before it.
+    dir: std::path::PathBuf,
     /// A single long-lived `IndexWriter`, per tantivy's recommended usage
     /// pattern (one writer per index, reused across `index_item`/
     /// `remove_item` calls, committed explicitly via
@@ -208,12 +211,9 @@ impl FulltextIndex {
             .reload_policy(tantivy::ReloadPolicy::Manual)
             .try_into()?;
 
-        // Stamp the version when the directory is new or was just rebuilt, so the
-        // next start does not rebuild again.
-        if reindex_required || !schema_ok {
-            let _ = std::fs::create_dir_all(&fulltext_dir);
-            let _ = write_index_version(&fulltext_dir, INDEX_VERSION);
-        }
+        // F06 (Opus full-codebase review 2026-12-16): the version is stamped AFTER the caller's
+        // repopulate commits (`stamp_version()`), never here — stamping first meant a crash
+        // mid-reindex left an EMPTY index marked current, and boot never repopulated it.
 
         Ok(Self {
             index,
@@ -224,6 +224,7 @@ impl FulltextIndex {
             // A directory with no index at all was just given an EMPTY one, so it
             // needs populating exactly as a retired v1 index does.
             reindex_required: reindex_required || !index_exists,
+            dir: fulltext_dir.clone(),
             writer: std::sync::Mutex::new(writer),
             reader,
             commit_count: std::sync::atomic::AtomicUsize::new(0),
@@ -413,6 +414,17 @@ impl FulltextIndex {
             }
         }
         Ok(results)
+    }
+
+    /// Number of documents currently in the committed index (F06 boot reconciliation and tests).
+    pub fn doc_count(&self) -> usize {
+        self.reader.searcher().num_docs() as usize
+    }
+
+    /// Write the INDEX_VERSION stamp (F06): call ONLY after a repopulate has been committed.
+    pub fn stamp_version(&self) {
+        let _ = std::fs::create_dir_all(&self.dir);
+        let _ = write_index_version(&self.dir, INDEX_VERSION);
     }
 
     /// True when the index had to be recreated and must be repopulated from

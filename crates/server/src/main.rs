@@ -260,9 +260,47 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    axum::serve(listener, router).await?;
+    // F06 (Opus full-codebase review 2026-12-16): SIGTERM's default action ended the process
+    // without running `Drop` — the tantivy final commit (up to 64 docs / 500 ms of writes) and the
+    // usage flush never ran, so every `systemctl restart` lost BM25 documents permanently. Drain
+    // in-flight requests, then flush explicitly.
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    tracing::info!("shutdown: draining done — flushing fulltext and usage before exit");
+    if let Err(error) = memory_owner.flush().await {
+        tracing::error!(error = %error, "shutdown: flush FAILED");
+    } else {
+        tracing::info!("shutdown: flush done");
+    }
 
     Ok(())
+}
+
+/// Resolves on SIGTERM or SIGINT (F06 graceful shutdown).
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "shutdown: cannot install SIGTERM handler");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+    tracing::info!("shutdown: signal received");
 }
 
 /// Build the `AgentMemory` WITHOUT its semantic index rebuild, which the caller runs after the listener is bound

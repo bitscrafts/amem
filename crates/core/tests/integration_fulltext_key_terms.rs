@@ -328,6 +328,9 @@ fn a_reopened_index_does_not_report_reindex_required() {
         let ft = FulltextIndex::open_or_create(&dir).unwrap();
         ft.index_item("t/a/one", "content here", &[]).unwrap();
         ft.commit().unwrap();
+        // F06: the version stamp is written AFTER the repopulate commit (the caller's job,
+        // memory.rs does it) — not by open_or_create before population.
+        ft.stamp_version();
     }
     // Reopen an index that exists and is populated: no rebuild.
     let ft2 = FulltextIndex::open_or_create(&dir).unwrap();
@@ -682,6 +685,7 @@ fn a_populated_index_does_not_report_reindex_required_after_commit() {
         );
         ft.index_item("t/a/one", "content", &[]).unwrap();
         ft.commit().unwrap();
+        ft.stamp_version();
     }
     let ft2 = FulltextIndex::open_or_create(&dir).unwrap();
     assert!(
@@ -893,6 +897,7 @@ fn a_stale_index_version_forces_a_rebuild() {
         ft.index_item("t/a/one", "content", &["tagword".to_string()])
             .unwrap();
         ft.commit().unwrap();
+        ft.stamp_version();
         // A brand-new index legitimately reports reindex_required (never
         // populated); this test is about the CONTENTS version, so the meaningful
         // check is on a REOPEN of a populated index.
@@ -928,6 +933,7 @@ fn the_version_marker_is_written_and_current_after_population() {
         let ft = FulltextIndex::open_or_create(&dir).unwrap();
         ft.index_item("t/a/one", "content", &[]).unwrap();
         ft.commit().unwrap();
+        ft.stamp_version();
     }
     let ft2 = FulltextIndex::open_or_create(&dir).unwrap();
     assert!(!ft2.reindex_required(), "a stamped index must be current");

@@ -53,7 +53,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write as IoWrite;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, RwLock};
 
 use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::EdgeRef;
@@ -86,6 +87,18 @@ pub struct ConceptGraph {
     inner: RwLock<GraphInner>,
     /// Path this graph is saved to / loaded from.
     save_path: PathBuf,
+    /// F05c (Opus full-codebase review 2026-12-16): true while a rebuild is in flight — every
+    /// index/remove is recorded in `rebuild_journal` (inside the SAME write-lock section as the
+    /// graph mutation, so nothing can slip between the check and the swap) and replayed onto the
+    /// new graph before it is installed.
+    rebuilding: AtomicBool,
+    rebuild_journal: Mutex<Vec<RebuildOp>>,
+}
+
+/// One write recorded while a rebuild is in flight (F05c).
+enum RebuildOp {
+    Index(String, Vec<String>),
+    Remove(String, Vec<String>),
 }
 
 /// Mutable inner state: the graph itself plus a concept-string -> node-index
@@ -141,6 +154,8 @@ impl ConceptGraph {
                 max_df: MAX_DF_ABSOLUTE,
             }),
             save_path: PathBuf::new(),
+            rebuilding: AtomicBool::new(false),
+            rebuild_journal: Mutex::new(Vec::new()),
         }
     }
 
@@ -159,6 +174,8 @@ impl ConceptGraph {
                     max_df: MAX_DF_ABSOLUTE,
                 }),
                 save_path,
+                rebuilding: AtomicBool::new(false),
+                rebuild_journal: Mutex::new(Vec::new()),
             });
         }
 
@@ -202,6 +219,8 @@ impl ConceptGraph {
                 max_df: MAX_DF_ABSOLUTE,
             }),
             save_path,
+            rebuilding: AtomicBool::new(false),
+            rebuild_journal: Mutex::new(Vec::new()),
         })
     }
 
@@ -291,18 +310,38 @@ impl ConceptGraph {
     /// R5: a concept above the document-frequency cap gets **no** edges.
     pub fn index_item(&self, content: &str, tags: &[String]) -> Result<()> {
         let sequence = concept_sequence(content, tags);
+        if sequence.is_empty() {
+            return Ok(());
+        }
+        let mut inner = self.inner.write().unwrap();
+        if self.rebuilding.load(Ordering::Acquire) {
+            self.rebuild_journal
+                .lock()
+                .unwrap()
+                .push(RebuildOp::Index(content.to_string(), tags.to_vec()));
+        }
+        Self::apply_index(&mut inner, &sequence);
+        Ok(())
+    }
+
+    /// Open the rebuild journal (F05c). Call BEFORE taking the item snapshot a rebuild is built
+    /// from; `rebuild_from_items` replays the journal at the swap and closes it.
+    pub fn begin_rebuild(&self) {
+        self.rebuilding.store(true, Ordering::Release);
+    }
+
+    /// The body of `index_item` on a given inner graph (used live and for journal replay).
+    fn apply_index(inner: &mut GraphInner, sequence: &[String]) {
         if sequence.len() < 2 {
             // Still record the document frequency: a one-concept item must
             // count towards df even though it contributes no pairs.
             if let Some(only) = sequence.first() {
-                let mut inner = self.inner.write().unwrap();
                 inner.live_items = inner.live_items.saturating_add(1);
                 *inner.df.entry(only.clone()).or_insert(0) += 1;
             }
-            return Ok(());
+            return;
         }
 
-        let mut inner = self.inner.write().unwrap();
         inner.live_items = inner.live_items.saturating_add(1);
 
         // Document frequency first: `dedup_concepts` collapses `sequence` to
@@ -312,25 +351,23 @@ impl ConceptGraph {
         // position-ordered `sequence`, unchanged: deduplicating the pairing
         // input would drop the adjacency a bigram needs to sit next to its
         // constituents, silently changing every edge weight.
-        for concept in dedup_concepts(&sequence) {
+        for concept in dedup_concepts(sequence) {
             *inner.df.entry(concept).or_insert(0) += 1;
         }
 
-        for (a, b) in window_pairs(&sequence) {
+        for (a, b) in window_pairs(sequence) {
             // R5: a retired hub is not paired, in either direction.
             if inner.is_retired_hub(&a) || inner.is_retired_hub(&b) {
                 continue;
             }
-            let src = ensure_node(&mut inner, &a);
-            let tgt = ensure_node(&mut inner, &b);
+            let src = ensure_node(inner, &a);
+            let tgt = ensure_node(inner, &b);
             if let Some(edge_idx) = inner.graph.find_edge(src, tgt) {
                 *inner.graph.edge_weight_mut(edge_idx).unwrap() += 1;
             } else {
                 inner.graph.add_edge(src, tgt, 1u32);
             }
         }
-
-        Ok(())
     }
 
     /// Inverse of [`index_item`][Self::index_item]: decrement document
@@ -346,8 +383,18 @@ impl ConceptGraph {
         if sequence.is_empty() {
             return;
         }
-
         let mut inner = self.inner.write().unwrap();
+        if self.rebuilding.load(Ordering::Acquire) {
+            self.rebuild_journal
+                .lock()
+                .unwrap()
+                .push(RebuildOp::Remove(content.to_string(), tags.to_vec()));
+        }
+        Self::apply_remove(&mut inner, &sequence);
+    }
+
+    /// The body of `remove_item` on a given inner graph (used live and for journal replay).
+    fn apply_remove(inner: &mut GraphInner, sequence: &[String]) {
         inner.live_items = inner.live_items.saturating_sub(1);
 
         // Decrement document frequency over the SAME deduped view `index_item`
@@ -356,7 +403,7 @@ impl ConceptGraph {
         // decrement a repeated word once per occurrence instead of once per
         // item, saturating past 0 or (via the `saturating_sub` below) simply
         // masking the double-decrement rather than preventing it.
-        for concept in dedup_concepts(&sequence) {
+        for concept in dedup_concepts(sequence) {
             if let Some(count) = inner.df.get_mut(&concept) {
                 *count = count.saturating_sub(1);
                 if *count == 0 {
@@ -369,7 +416,7 @@ impl ConceptGraph {
         // collect edge indices to remove later, because petgraph swaps the
         // last edge into a removed slot (invalidating other indices in the
         // vec). Instead: decrement first, then remove by lookup.
-        let pairs = window_pairs(&sequence);
+        let pairs = window_pairs(sequence);
         for (a, b) in &pairs {
             let (Some(&src), Some(&tgt)) = (inner.node_map.get(a), inner.node_map.get(b)) else {
                 continue;
@@ -395,7 +442,7 @@ impl ConceptGraph {
             }
         }
 
-        prune_orphans(&mut inner);
+        prune_orphans(inner);
     }
 
     /// Return up to `limit` concepts most strongly co-occurring with
@@ -600,6 +647,36 @@ impl ConceptGraph {
             inner.node_map = node_map;
             inner.df = df;
             inner.live_items = live_items;
+            // F05c: replay writes that arrived while this rebuild was in flight, still inside the
+            // write lock, then close the journal (so the next writes land on the new graph
+            // directly). Nothing can interleave: index/remove take the same write lock.
+            let ops: Vec<RebuildOp> = {
+                let mut j = self.rebuild_journal.lock().unwrap();
+                self.rebuilding.store(false, Ordering::Release);
+                std::mem::take(&mut *j)
+            };
+            if !ops.is_empty() {
+                tracing::info!(
+                    writes = ops.len(),
+                    "concept graph: replaying writes that arrived during the rebuild"
+                );
+            }
+            for op in ops {
+                match op {
+                    RebuildOp::Index(c, t) => {
+                        let seq = concept_sequence(&c, &t);
+                        if !seq.is_empty() {
+                            Self::apply_index(&mut inner, &seq);
+                        }
+                    }
+                    RebuildOp::Remove(c, t) => {
+                        let seq = concept_sequence(&c, &t);
+                        if !seq.is_empty() {
+                            Self::apply_remove(&mut inner, &seq);
+                        }
+                    }
+                }
+            }
         }
         n
     }

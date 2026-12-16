@@ -6,6 +6,11 @@
 > no-key); one real 2-item drain on a copy (ok 1, errors 1, graph 13 347 → 13 355 entities, 20.7 s).
 > A full drain over the pending knowledge items is an operator-scheduled run (paid LLM).
 
+> **2026-12-16 (F05 + F06).** Recalibration opens the HNSW journal before the snapshot; runtime rebuild
+> uses raw vectors (`maybe_rebuild_from`); concept-graph rebuild journals and replays writes; SIGTERM
+> drains + flushes; fulltext stamps its version after repopulate and reconciles a boot deficit. Tests
+> `crates/core/tests/f05_f06_integrity.rs` (3/3).
+
 > **2026-12-16 (F25 part 1).** MCP tools split into named routers (core / graph / code) so every
 > feature combination compiles; `xtask features` now checks 9 per-package combos and is green.
 

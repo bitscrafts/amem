@@ -489,6 +489,10 @@ fn build_concept_graph(
     store: &crate::store::RedbStore,
     graph: &crate::graph::ConceptGraph,
 ) -> Result<usize> {
+    // F05c (Opus full-codebase review 2026-12-16): writes (ledger rows from store_insight,
+    // removes from consolidation) arriving during the ~15 s rebuild are journaled by the graph and
+    // replayed onto the new graph at the swap — previously they were discarded with the old graph.
+    graph.begin_rebuild();
     let all_keys = store.list_all_keys()?;
     let items = store.get_items_batch(&all_keys)?;
     let live: Vec<(String, Vec<String>)> = items
@@ -687,10 +691,35 @@ impl AgentMemory {
                 n += 1;
             }
             fulltext.commit()?;
+            // F06: stamp only after the repopulate is committed (a crash before this leaves the
+            // version unstamped, so the next boot repopulates instead of trusting an empty index).
+            fulltext.stamp_version();
             tracing::info!(
                 items = n,
                 "fulltext index rebuilt from live items (register C53: key_terms field added)"
             );
+        } else {
+            // F06 boot reconciliation: BM25 loses up to 64 documents / 500 ms of writes per
+            // ungraceful stop, and nothing compared the index with ITEMS at boot. A deficit is
+            // repopulated from the source of truth (correctness, not ranking policy).
+            let live_keys = tokio::task::block_in_place(|| store.list_all_keys())?;
+            let docs = fulltext.doc_count();
+            if docs < live_keys.len() {
+                tracing::warn!(
+                    docs,
+                    live = live_keys.len(),
+                    deficit = live_keys.len() - docs,
+                    "fulltext deficit at boot — repopulating from ITEMS (BM25 lost documents on an ungraceful stop)"
+                );
+                let items = tokio::task::block_in_place(|| store.get_items_batch(&live_keys))?;
+                let mut n = 0usize;
+                for item in items.into_iter().flatten() {
+                    fulltext.index_item(&item.key, &item.content, &item.metadata.tags)?;
+                    n += 1;
+                }
+                fulltext.commit()?;
+                tracing::info!(items = n, "fulltext reconciled from live items");
+            }
         }
 
         // spec-05 R6: BUILD the concept graph from the live items rather than
@@ -2388,6 +2417,10 @@ impl AgentMemory {
             // embedders — e.g. a single ONNX invocation for
             // `FastEmbedEmbedder`) instead of paying per-call overhead
             // for every item.
+            // F05a (Opus full-codebase review 2026-12-16): open the write journal BEFORE the
+            // snapshot — the re-embedding below takes minutes, and writes landing in that window
+            // were lost from vector search until the next restart.
+            self.vector.begin_rebuild();
             let all_keys = tokio::task::block_in_place(|| self.store.list_all_keys())?;
             let mut live_keys: Vec<String> = Vec::with_capacity(all_keys.len());
             let mut contents: Vec<String> = Vec::with_capacity(all_keys.len());

@@ -928,6 +928,55 @@ impl VectorBackend for HnswBackend {
         self.rebuild(&items)?;
         Ok(true)
     }
+
+    /// F05b (Opus full-codebase review 2026-12-16): tombstone rebuild from the RAW vectors the
+    /// caller read from the store — not from the quantized side map (dequantizing lowered recall
+    /// and made the saved cache's hashes disagree with the stored vectors, so the next boot threw
+    /// the dump away). `begin_rebuild` is opened BEFORE the raw snapshot is taken.
+    fn maybe_rebuild_from(&self, raw: &[(String, Vec<f32>)]) -> Result<bool> {
+        let guard = self.inner.read().unwrap();
+        let inner = match guard.as_ref() {
+            None => return Ok(false),
+            Some(i) => i,
+        };
+        let live_count = inner
+            .key_to_id
+            .values()
+            .filter(|id| !inner.deleted.contains(id))
+            .count();
+        if live_count == 0 {
+            drop(guard);
+            *self.inner.write().unwrap() = None;
+            *self.codebook.write().unwrap() = None;
+            return Ok(true);
+        }
+        let tombstone_count = inner.deleted.len();
+        if tombstone_count <= live_count / 5 {
+            return Ok(false);
+        }
+        let live_keys: Vec<String> = inner
+            .key_to_id
+            .iter()
+            .filter(|(_, id)| !inner.deleted.contains(*id))
+            .map(|(key, _)| key.clone())
+            .collect();
+        drop(guard);
+        // Journal already opened by the caller (before it read `raw`); idempotent here.
+        self.begin_rebuild();
+        let raw_by_key: HashMap<&str, &Vec<f32>> =
+            raw.iter().map(|(k, v)| (k.as_str(), v)).collect();
+        let items: Vec<(String, Vec<f32>)> = live_keys
+            .into_iter()
+            .filter_map(|k| raw_by_key.get(k.as_str()).map(|v| (k, (*v).clone())))
+            .collect();
+        if items.is_empty() {
+            // No raw vector found for any live key: rebuild from the side map rather than empty
+            // the index with items still live.
+            return self.maybe_rebuild();
+        }
+        self.rebuild(&items)?;
+        Ok(true)
+    }
 }
 
 impl HnswBackend {
