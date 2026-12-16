@@ -566,9 +566,10 @@ impl AgentMemory {
 
         // Construct the vector backend.
         let vector: Box<dyn VectorBackend> = match &config.vector_backend {
-            VectorBackendKind::Hnsw => Box::new(HnswBackend::with_calibration(
+            VectorBackendKind::Hnsw => Box::new(HnswBackend::with_calibration_dir(
                 1024,
                 config.calibration_sample_size,
+                std::path::PathBuf::from(&data_dir),
             )),
             #[cfg(feature = "qdrant")]
             VectorBackendKind::Qdrant { .. } => {

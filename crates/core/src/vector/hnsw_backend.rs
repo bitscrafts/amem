@@ -44,7 +44,7 @@ use std::path::PathBuf;
 use std::sync::RwLock;
 
 use hnsw_rs::hnsw::Hnsw;
-use hnsw_rs::prelude::DistCosine;
+use hnsw_rs::prelude::{AnnT, DistCosine, HnswIo};
 
 use crate::error::Result;
 use crate::quantize::QuantizationCodebook;
@@ -136,8 +136,9 @@ pub struct HnswBackend {
     /// here and replayed against the new index immediately after the swap. `Some(vec![])` = a rebuild is running;
     /// `None` = no rebuild, journal nothing.
     journal: WriteJournal,
-    /// Base directory for any on-disk persistence this backend needs.
-    _data_dir: PathBuf,
+    /// Base directory of the store; `data_dir/hnsw-cache/` holds the dumped graph (NEED-004).
+    /// Empty when the backend was built without one (tests) — then the cache is simply never used.
+    data_dir: PathBuf,
     /// Number of raw embeddings to buffer before fitting the initial codebook.
     calibration_sample_size: usize,
 }
@@ -168,8 +169,26 @@ impl HnswBackend {
             inner: RwLock::new(None),
             codebook: RwLock::new(None),
             journal: std::sync::Mutex::new(None),
-            _data_dir: PathBuf::new(),
+            data_dir: PathBuf::new(),
             calibration_sample_size: 256,
+        }
+    }
+
+    /// Construct with a calibration sample size AND the store's base directory: with a directory the backend
+    /// dumps its HNSW graph to `<data_dir>/hnsw-cache/` after every rebuild and loads it back on the next boot
+    /// (NEED-004), reconciling the items written since the dump instead of re-inserting the whole corpus.
+    pub fn with_calibration_dir(
+        expected_capacity: usize,
+        calibration_sample_size: usize,
+        data_dir: PathBuf,
+    ) -> Self {
+        let _ = expected_capacity;
+        Self {
+            inner: RwLock::new(None),
+            codebook: RwLock::new(None),
+            journal: std::sync::Mutex::new(None),
+            data_dir,
+            calibration_sample_size,
         }
     }
 
@@ -181,9 +200,180 @@ impl HnswBackend {
             inner: RwLock::new(None),
             codebook: RwLock::new(None),
             journal: std::sync::Mutex::new(None),
-            _data_dir: PathBuf::new(),
+            data_dir: PathBuf::new(),
             calibration_sample_size,
         }
+    }
+
+    /// The cache directory, or `None` when this backend has no data dir.
+    fn cache_dir(&self) -> Option<PathBuf> {
+        if self.data_dir.as_os_str().is_empty() {
+            None
+        } else {
+            Some(self.data_dir.join("hnsw-cache"))
+        }
+    }
+
+    /// Try to restore the graph dumped by the previous boot (NEED-004) and reconcile it with `items`:
+    /// the dumped keys that are still live keep their id, the dumped keys that are gone become tombstones,
+    /// and the items written since the dump are inserted one by one. Returns `Ok(None)` when there is no
+    /// usable cache — the caller then does the full rebuild.
+    fn try_restore(&self, items: &[(String, Vec<f32>)]) -> Result<Option<Inner>> {
+        let Some(dir) = self.cache_dir() else {
+            return Ok(None);
+        };
+        let graph_path = dir.join("index.hnsw.graph");
+        let data_path = dir.join("index.hnsw.data");
+        let keys_path = dir.join("index.keys");
+        if !graph_path.is_file() || !data_path.is_file() || !keys_path.is_file() {
+            return Ok(None);
+        }
+        let sidecar = std::fs::read_to_string(&keys_path).map_err(|e| {
+            crate::error::Error::Vector(format!("hnsw cache: read {keys_path:?}: {e}"))
+        })?;
+        let mut lines = sidecar.lines();
+        // Header pins the construction parameters: a dump built with other parameters is not reused.
+        let header = lines.next().unwrap_or("");
+        // The dimension is part of the header: a dump built from another embedding model must never be
+        // loaded against vectors of a different length.
+        let dim = items.first().map(|(_, e)| e.len()).unwrap_or(0);
+        let want_header = format!(
+            "amem-hnsw-cache v2 dim={dim} max_nb_connection={MAX_NB_CONNECTION} max_layer={MAX_LAYER} ef_construction={EF_CONSTRUCTION}"
+        );
+        if header != want_header {
+            return Ok(None);
+        }
+        let mut ids: Vec<(usize, String)> = Vec::new();
+        for line in lines {
+            if let Some((id, key)) = line.split_once('\t')
+                && let Ok(id) = id.parse::<usize>()
+            {
+                ids.push((id, key.to_string()));
+            }
+        }
+        let by_key: HashMap<&str, &Vec<f32>> = items.iter().map(|(k, e)| (k.as_str(), e)).collect();
+        // Everything the dump does not know is a NEW item; a big gap means the cache is too old to be worth
+        // replaying one insert at a time — the caller does the full rebuild instead.
+        let known: HashSet<&str> = ids.iter().map(|(_, k)| k.as_str()).collect();
+        let unknown = items
+            .iter()
+            .filter(|(k, _)| !known.contains(k.as_str()))
+            .count();
+        let dumped_live = ids
+            .iter()
+            .filter(|(_, k)| by_key.contains_key(k.as_str()))
+            .count();
+        if unknown > 1024 || dumped_live * 2 < items.len() {
+            return Ok(None);
+        }
+        let io: &'static mut HnswIo = Box::leak(Box::new(HnswIo::new(&dir, "index")));
+        let hnsw: Hnsw<'static, f32, DistCosine> = match io.load_hnsw::<f32, DistCosine>() {
+            Ok(h) => h,
+            Err(e) => {
+                tracing::warn!(error = %e, "index cache: dump does not load — full rebuild");
+                return Ok(None);
+            }
+        };
+
+        let started = std::time::Instant::now();
+        let embeddings: Vec<Vec<f32>> = items.iter().map(|(_, e)| e.clone()).collect();
+        let codebook = QuantizationCodebook::fit(&embeddings);
+        *self.codebook.write().unwrap() = Some(codebook.clone());
+
+        let mut inner = Inner::new();
+        inner.quantization = Some(codebook.clone());
+        let mut next_id = 0usize;
+        for (id, key) in &ids {
+            if *id >= next_id {
+                next_id = id + 1;
+            }
+            match by_key.get(key.as_str()) {
+                Some(emb) => {
+                    inner.key_to_id.insert(key.clone(), *id);
+                    inner.id_to_key.insert(*id, key.clone());
+                    inner
+                        .quantized_embeddings
+                        .insert(key.clone(), codebook.quantize(emb));
+                }
+                None => {
+                    inner.deleted.insert(*id);
+                }
+            }
+        }
+        inner.next_id = next_id;
+        let mut new_pairs: Vec<(&Vec<f32>, usize)> = Vec::new();
+        for (key, emb) in items {
+            if inner.key_to_id.contains_key(key) {
+                continue;
+            }
+            let id = inner.next_id;
+            inner.next_id += 1;
+            inner.key_to_id.insert(key.clone(), id);
+            inner.id_to_key.insert(id, key.clone());
+            inner
+                .quantized_embeddings
+                .insert(key.clone(), codebook.quantize(emb));
+            new_pairs.push((emb, id));
+        }
+        for (emb, id) in &new_pairs {
+            hnsw.insert((emb.as_slice(), *id));
+        }
+        inner.hnsw = Some(hnsw);
+        tracing::info!(
+            vectors = items.len(),
+            reused_from_dump = dumped_live,
+            inserted_since_dump = new_pairs.len(),
+            tombstones = inner.deleted.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "index cache: graph restored from the dump and reconciled (no rebuild)"
+        );
+        Ok(Some(inner))
+    }
+
+    /// Dump the graph and its id -> key mapping to `<data_dir>/hnsw-cache/` (NEED-004), best effort: a cache
+    /// that cannot be written costs the next boot its speedup, never its correctness.
+    fn save_cache(
+        hnsw: &Hnsw<'static, f32, DistCosine>,
+        dir: &std::path::Path,
+        id_to_key: &HashMap<usize, String>,
+        dim: usize,
+    ) {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            tracing::warn!(error = %e, "index cache: cannot create the directory — not dumping");
+            return;
+        }
+        // hnsw_rs refuses to overwrite, so the previous dump of OUR OWN cache is removed first.
+        for name in ["index.hnsw.graph", "index.hnsw.data"] {
+            let p = dir.join(name);
+            if p.exists() {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+        let started = std::time::Instant::now();
+        match hnsw.file_dump(dir, "index") {
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "index cache: dump failed");
+                return;
+            }
+        }
+        let mut ids: Vec<(&usize, &String)> = id_to_key.iter().collect();
+        ids.sort_by_key(|(id, _)| **id);
+        let mut body = format!(
+            "amem-hnsw-cache v2 dim={dim} max_nb_connection={MAX_NB_CONNECTION} max_layer={MAX_LAYER} ef_construction={EF_CONSTRUCTION}\n"
+        );
+        for (id, key) in ids {
+            body.push_str(&format!("{id}\t{key}\n"));
+        }
+        let tmp = dir.join("index.keys.tmp");
+        let dst = dir.join("index.keys");
+        if std::fs::write(&tmp, body).is_ok() {
+            let _ = std::fs::rename(&tmp, &dst);
+        }
+        tracing::info!(
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "index cache: graph dumped"
+        );
     }
 
     /// Flush the pending pre-calibration buffer into the HNSW graph.
@@ -404,6 +594,46 @@ impl VectorBackend for HnswBackend {
         // indistinguishable from a hang). These lines make the work visible while it happens: the cost is
         // legitimate, the silence was not.
         let started = std::time::Instant::now();
+        // NEED-004: a graph dumped by a previous boot is restored and reconciled with the items written
+        // since, instead of inserting all 40k vectors again (4.8 s measured on the live store).
+        match self.try_restore(items) {
+            Ok(Some(inner)) => {
+                *self.inner.write().unwrap() = Some(inner);
+                let replay = self.journal.lock().unwrap().take().unwrap_or_default();
+                if !replay.is_empty() {
+                    tracing::info!(
+                        writes = replay.len(),
+                        "index cache: replaying writes that arrived during the restore"
+                    );
+                    for (key, value) in replay {
+                        match value {
+                            Some(embedding) => self.insert(&key, &embedding)?,
+                            None => self.remove(&key)?,
+                        }
+                    }
+                }
+                if let Some(dir) = self.cache_dir() {
+                    let guard = self.inner.read().unwrap();
+                    if let Some(inner) = guard.as_ref()
+                        && let Some(hnsw) = inner.hnsw.as_ref()
+                    {
+                        let dim = items.first().map(|(_, e)| e.len()).unwrap_or(0);
+                        Self::save_cache(hnsw, &dir, &inner.id_to_key, dim);
+                    }
+                }
+                tracing::info!(
+                    vectors = items.len(),
+                    elapsed_s = started.elapsed().as_secs(),
+                    "index rebuild: done — semantic search is available (from cache)"
+                );
+                return Ok(());
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "index cache: restore failed — full rebuild");
+            }
+        }
+
         tracing::info!(
             vectors = items.len(),
             "index rebuild: start — fitting the codebook, then inserting every vector"
@@ -483,6 +713,10 @@ impl VectorBackend for HnswBackend {
                 elapsed_s = started.elapsed().as_secs(),
                 "index rebuild: progress"
             );
+        }
+        if let Some(dir) = self.cache_dir() {
+            let dim = items.first().map(|(_, e)| e.len()).unwrap_or(0);
+            Self::save_cache(&hnsw, &dir, &new_inner.id_to_key, dim);
         }
         new_inner.hnsw = Some(hnsw);
 

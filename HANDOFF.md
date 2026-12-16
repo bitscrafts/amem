@@ -1,5 +1,11 @@
 # HANDOFF — amem
 
+> **2026-12-16 (NEED-004).** HNSW graph persisted to `<data_dir>/hnsw-cache/` (82 MB) after every rebuild and
+> restored+reconciled on the next boot: 5.08 s → **0.89 s** on the copy of the live store (42 727 items /
+> 39 793 vectors). Cache header pins dimension and construction parameters; a mismatching dump is declined.
+> Also corrected OPS-017: the search reference it quoted (0.30 ms) was a 405 from a POST on a GET route —
+> re-measured at 5.1 ms.
+
 > **2026-12-16 (OPS-017).** Write path measured on a copy of the live store (release binary, the hook's
 > own request): ledger row 43.9 ms p50 / 55.2 ms p95, upsert 9.5 / 10.9 ms, search 0.3 ms; boot to semantic
 > ready 7.8 s (2.9 s to listening + 4.8 s HNSW rebuild — NEED-004 data point).

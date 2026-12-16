@@ -26,8 +26,12 @@ and once per iteration with a fixed key for the upsert case.
 | ledger row (new key each write) | 30 | **43.9 ms** | **55.2 ms** | 29.1 | 62.4 |
 | upsert (same key, content changed each time) | 30 | **9.5 ms** | **10.9 ms** | 8.5 | 16.6 |
 
-Reference on the same server, same copy: `POST /v1/memory/workspace/search` (k=6) 0.30–0.38 ms; entity-graph
-readers on the live service 3–20 ms (earlier this night).
+Reference on the same server, same copy: `GET /v1/memory/workspace/search?q=redb single writer&k=6` 5.1–5.5 ms
+(10 ms first call); entity-graph readers on the live service 3–20 ms (earlier this night).
+
+**Correction (2026-12-16, same day).** The first version of this doc quoted a search reference of 0.30–0.38 ms.
+That figure was a `405 Method Not Allowed`: the probe used `POST` on a `GET` route, and axum answers a wrong
+method without reading the body, so it measured an error response. Re-measured on the correct route: 5.1 ms.
 
 ## What the numbers say
 
@@ -37,8 +41,8 @@ readers on the live service 3–20 ms (earlier this night).
   item write. The process embeds in-process (`FastEmbedEmbedder::default_model()` in
   `crates/server/src/main.rs:266`), so no network hop is in this figure.
 - Nothing here changes the conclusion about the storage engine: the ledger already writes a new key per
-  tool call at 44 ms while a BM25 reader answers in 0.3 ms, so the write is not the read bottleneck and the
-  read path is not what limits the product. The cost that matters is in the OTHER direction (coverage: the
+  tool call at 44 ms while a search answers in 5 ms, so the write is not the read bottleneck and the read
+  path is not what limits the product. The cost that matters is in the OTHER direction (coverage: the
   entity-graph writer's 2.7 % of items), which NEED-003 addresses.
 - Boot, observed on the same run (NEED-004 data point): first log line `01:35:38.231Z` (persisted vectors
   read from the store) → `amem listening` at `01:35:41.166Z` (2.9 s, REST answers) → HNSW rebuild done at

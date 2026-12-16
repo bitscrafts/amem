@@ -310,3 +310,9 @@ Post-deploy: `phase=ready`, 42 097 items, `canary` OK, `scope=bogus` → 400, wa
 | id | what | state | criterion | evidence |
 |---|---|---|---|---|
 | **OPS-017** | Write path measured on a copy of the live store with the deployed release binary (0.1.0+ba9b510, 42 727 items), the hook's exact POST /v1/memory/workspace/insights body: ledger row (new key) **p50 43.9 / p95 55.2 ms**; upsert (same key) **p50 9.5 / p95 10.9 ms**; search reference 0.3 ms; in-process embedder (no network hop). Boot to semantic-ready **7.8 s** (listening at 2.9 s, HNSW rebuild 4.8 s) — NEED-004 data point | **closed** 2026-12-16 | the table in the doc | `docs/ops/OPS-017-WRITE-PATH-2026-12-16.md` |
+
+### 2026-12-16 (NEED-004 — HNSW graph persisted)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **NEED-004** | The HNSW graph is dumped to `<data_dir>/hnsw-cache/` (`index.hnsw.graph` 21 MB, `index.hnsw.data` 62 MB, `index.keys` 2.4 MB = 82 MB) after every rebuild and restored on the next boot, reconciled with the items written since the dump (items in the dump keep their id; keys gone become tombstones; new items inserted one by one, up to 1024; a dump that covers less than half the corpus is declined). Cache header pins dim + construction parameters; a dump from another corpus/dimension is ignored, never trusted. Measured on the copy of the live store (42 727 items, 39 793 vectors): rebuild 27.917→33.000 = **5.08 s** vs restore+dump 56.529→57.422 = **0.89 s** (5.7× faster, −4.2 s per boot) | **closed** 2026-12-16 | `the_dumped_graph_is_restored_and_reconciled_with_what_changed`, `a_cache_that_does_not_match_the_items_is_ignored_not_trusted` | `crates/core/src/vector/hnsw_backend.rs`, `crates/core/tests/hnsw_cache.rs`, boot1.log/boot2.log in `_tmp/amem-ops017` |
