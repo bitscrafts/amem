@@ -1,5 +1,10 @@
 # HANDOFF — amem
 
+> **2026-12-16 (NEED-014 part 2a).** `ConceptGraph::rebuild_from_items` rewritten without `find_edge`
+> (hash-map pair counts keyed by packed u32 ids, one DiGraph build at the end): copy measurement 106 s → **14 s**,
+> identical graph (582 844 nodes / 6 263 411 edges). Live rebuild now ~15 s after listening, in background.
+> Remaining in NEED-014: memory (~1.1 GB RSS with the graph) and the G1–G3 lexical-lane quality gates.
+
 > **2026-12-16 (NEED-014 part 1).** The concept graph is on again and reachable: default `true` in both
 > configs, the boot rebuild deferred to the background after `amem listening` (`PendingIndexRebuild.concept_graph`
 > → `rebuild_index`), and `GET /v1/memory/:topic/related?q=&k=` routes to its only reader `retrieve_related`.

@@ -539,21 +539,67 @@ impl ConceptGraph {
     where
         I: IntoIterator<Item = (&'a str, &'a [String])>,
     {
+        // NEED-014 (2026-12-16): the sequential `index_item` loop looked up every pair with petgraph's
+        // `find_edge` — a linear scan of the source node's edge list — and measured 103–106 s on 43 735
+        // items (6.29 M edges). This does the SAME bookkeeping (df, live_items, the retired-hub rule and
+        // the canonical pair from `window_pairs`) over plain hash maps, keyed by packed (u32, u32) node
+        // ids, and builds the DiGraph once at the end. Identical graph, no per-pair scan.
+        let mut df: HashMap<String, u32> = HashMap::new();
+        let mut live_items: u32 = 0;
+        let mut node_id: HashMap<String, u32> = HashMap::new();
+        let mut id_name: Vec<String> = Vec::new();
+        let mut pairs: HashMap<u64, u32> = HashMap::new();
+        let mut n = 0usize;
+
+        for (content, tags) in items {
+            n += 1;
+            let sequence = concept_sequence(content, tags);
+            if sequence.len() < 2 {
+                // A one-concept item still counts towards df (and live_items); it contributes no pairs.
+                if let Some(only) = sequence.first() {
+                    live_items = live_items.saturating_add(1);
+                    *df.entry(only.clone()).or_insert(0) += 1;
+                }
+                continue;
+            }
+            live_items = live_items.saturating_add(1);
+            for concept in dedup_concepts(&sequence) {
+                *df.entry(concept).or_insert(0) += 1;
+            }
+            // `is_retired_hub`: df above max(MAX_DF_ABSOLUTE, live_items * MAX_DF_FRACTION) is not paired.
+            let cap = (((live_items as f64) * MAX_DF_FRACTION).floor() as u32).max(MAX_DF_ABSOLUTE);
+            for (a, b) in window_pairs(&sequence) {
+                let da = df.get(&a).copied().unwrap_or(0);
+                let db = df.get(&b).copied().unwrap_or(0);
+                if da > cap || db > cap {
+                    continue;
+                }
+                let na = intern_node(&mut node_id, &mut id_name, &a);
+                let nb = intern_node(&mut node_id, &mut id_name, &b);
+                let key = ((na as u64) << 32) | nb as u64;
+                *pairs.entry(key).or_insert(0) += 1;
+            }
+        }
+
+        // Materialise the graph: nodes in intern order (NodeIndex::new(id) == id), then the edges.
+        let mut graph: DiGraph<String, u32> = DiGraph::with_capacity(id_name.len(), pairs.len());
+        let mut node_map: HashMap<String, NodeIndex> = HashMap::with_capacity(id_name.len());
+        for (i, name) in id_name.iter().enumerate() {
+            let idx = graph.add_node(name.clone());
+            debug_assert_eq!(idx.index(), i);
+            node_map.insert(name.clone(), idx);
+        }
+        for (key, weight) in pairs {
+            let a = (key >> 32) as usize;
+            let b = (key & 0xffff_ffff) as usize;
+            graph.add_edge(NodeIndex::new(a), NodeIndex::new(b), weight);
+        }
         {
             let mut inner = self.inner.write().unwrap();
-            inner.graph = DiGraph::new();
-            inner.node_map.clear();
-            inner.df.clear();
-            inner.live_items = 0;
-        }
-        let mut n = 0;
-        for (content, tags) in items {
-            // `index_item` maintains df, live_items and edges with the same
-            // rules used on the write path, so a rebuilt graph cannot differ
-            // from an incrementally maintained one.
-            if self.index_item(content, tags).is_ok() {
-                n += 1;
-            }
+            inner.graph = graph;
+            inner.node_map = node_map;
+            inner.df = df;
+            inner.live_items = live_items;
         }
         n
     }
@@ -759,6 +805,17 @@ fn prune_orphans(inner: &mut GraphInner) {
 }
 
 /// Get or create the node for `concept`, returning its index.
+/// Assign (or read back) the dense id of a concept during `rebuild_from_items`.
+fn intern_node(node_id: &mut HashMap<String, u32>, id_name: &mut Vec<String>, name: &str) -> u32 {
+    if let Some(&id) = node_id.get(name) {
+        return id;
+    }
+    let id = id_name.len() as u32;
+    node_id.insert(name.to_string(), id);
+    id_name.push(name.to_string());
+    id
+}
+
 fn ensure_node(inner: &mut GraphInner, concept: &str) -> NodeIndex {
     if let Some(&idx) = inner.node_map.get(concept) {
         return idx;
