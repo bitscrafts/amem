@@ -143,7 +143,10 @@ fn main() {
         snap.corpus_entities(),
         snap.corpus_relations(),
         &toks,
-        Some(snap.corpus_adjacency()),
+        agent_memory_core::graph_retrieval::PrebuiltIndex {
+            adj: Some(snap.corpus_adjacency()),
+            by_key: Some(snap.corpus_by_key()),
+        },
         ReaderConfig::default(),
         agent_memory_core::graph_retrieval::LaneConfig::default(),
     );

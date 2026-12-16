@@ -1769,7 +1769,10 @@ impl AgentMemory {
                     entities,
                     relations,
                     &toks,
-                    Some(snap.corpus_adjacency()),
+                    crate::graph_retrieval::PrebuiltIndex {
+                        adj: Some(snap.corpus_adjacency()),
+                        by_key: Some(snap.corpus_by_key()),
+                    },
                     crate::entity_reader::ReaderConfig::default(),
                     lane,
                 )

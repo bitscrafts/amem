@@ -38,6 +38,9 @@ pub struct EntityGraphSnapshot {
     /// Adjacency over `corpus_relations` (NEED-012): built once at boot so a graph-lane request skips
     /// rebuilding it from every relation.
     corpus_adj: crate::graph_retrieval::Adjacency,
+    /// O4: normalised corpus entity name -> index into `corpus_entities` (the graph-lane's by_key
+    /// lookup without rebuilding a map per request).
+    corpus_by_key: HashMap<String, usize>,
     /// Normalised entity name → index into `entities`.
     by_name: HashMap<String, usize>,
     /// Item key → entity indexes that cite it (mirrors `ENTITY_BY_ITEM`, built from the dump).
@@ -84,6 +87,11 @@ impl EntityGraphSnapshot {
             .collect();
         let corpus_adj =
             crate::graph_retrieval::build_adjacency(&corpus_entities, &corpus_relations);
+        let corpus_by_key: HashMap<String, usize> = corpus_entities
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (graph_key(&e.name), i))
+            .collect();
         Self {
             entities,
             relations,
@@ -91,6 +99,7 @@ impl EntityGraphSnapshot {
             corpus_relations,
             corpus_tokens,
             corpus_adj,
+            corpus_by_key,
             by_name,
             by_item,
             generation,
@@ -129,6 +138,11 @@ impl EntityGraphSnapshot {
     /// Adjacency of the corpus relations, built once at boot (NEED-012).
     pub fn corpus_adjacency(&self) -> &crate::graph_retrieval::Adjacency {
         &self.corpus_adj
+    }
+
+    /// O4: normalised corpus name -> index in `corpus_entities()`.
+    pub fn corpus_by_key(&self) -> &HashMap<String, usize> {
+        &self.corpus_by_key
     }
 
     pub fn entity(&self, name: &str) -> Option<&EntityRecord> {

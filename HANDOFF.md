@@ -6,6 +6,10 @@
 > no-key); one real 2-item drain on a copy (ok 1, errors 1, graph 13 347 → 13 355 entities, 20.7 s).
 > A full drain over the pending knowledge items is an operator-scheduled run (paid LLM).
 
+> **2026-12-16 (O4a/O4b).** context_for_query(_indexed) clone only the surviving top max_entities;
+> snapshot carries corpus_by_key (HashMap) and the graph-lane reuses it (no per-request BTreeMap of
+> 13k normalised names). O4c (hydrate top 3k) deferred: ranking-affecting.
+
 > **2026-12-16 (proposal 7: M4, O2, O1).** Write-stage timers + m4 example (redb is the ledger stage:
 > p50 4.5 ms, p95 6.7-7.3 ms); usage flush moved outside the deltas mutex with merge-back on error;
 > telemetry excluded from the concept graph (writes, rebuild, archive/upsert/consolidation).

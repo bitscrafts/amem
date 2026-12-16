@@ -82,6 +82,15 @@ pub struct ContextEntity {
     pub name_match: bool,
 }
 
+/// O4 (Opus full-codebase review 2026-12-16): a matched entity BY REFERENCE — the match loop no
+/// longer clones every matching EntityRecord; the clone happens only for the top
+/// `ReaderConfig::max_entities` that survive ranking.
+struct MatchedRef<'a> {
+    entity: &'a EntityRecord,
+    matched_terms: Vec<String>,
+    name_match: bool,
+}
+
 /// The reader's output: context to accompany retrieval results.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GraphContext {
@@ -186,7 +195,7 @@ pub fn context_for_query_indexed(
     if terms.is_empty() {
         return GraphContext::default();
     }
-    let mut matched: Vec<ContextEntity> = Vec::new();
+    let mut matched: Vec<MatchedRef<'_>> = Vec::new();
     let mut matched_terms: HashSet<String> = HashSet::new();
     for (i, e) in entities.iter().enumerate() {
         if !e.is_described() {
@@ -208,8 +217,8 @@ pub fn context_for_query_indexed(
             }
         }
         if !hits.is_empty() {
-            matched.push(ContextEntity {
-                entity: e.clone(),
+            matched.push(MatchedRef {
+                entity: e,
                 matched_terms: hits,
                 name_match,
             });
@@ -221,7 +230,7 @@ pub fn context_for_query_indexed(
 /// The shared tail of both context builders: rank, truncate, keep the relations among the chosen, report the
 /// terms that matched nothing.
 fn finish_context(
-    mut matched: Vec<ContextEntity>,
+    mut matched: Vec<MatchedRef<'_>>,
     matched_terms: HashSet<String>,
     terms: Vec<String>,
     relations: &[RelationRecord],
@@ -257,8 +266,17 @@ fn finish_context(
         .cloned()
         .collect();
 
+    // O4: clone only the entities that survived ranking + truncation.
+    let entities: Vec<ContextEntity> = matched
+        .into_iter()
+        .map(|m| ContextEntity {
+            entity: m.entity.clone(),
+            matched_terms: m.matched_terms,
+            name_match: m.name_match,
+        })
+        .collect();
     GraphContext {
-        entities: matched,
+        entities,
         relations: rels,
         unmatched_terms,
     }
@@ -280,7 +298,7 @@ pub fn context_for_query(
         return GraphContext::default();
     }
 
-    let mut matched: Vec<ContextEntity> = Vec::new();
+    let mut matched: Vec<MatchedRef<'_>> = Vec::new();
     let mut matched_terms: HashSet<String> = HashSet::new();
 
     for e in entities {
@@ -308,8 +326,8 @@ pub fn context_for_query(
             }
         }
         if !hits.is_empty() {
-            matched.push(ContextEntity {
-                entity: e.clone(),
+            matched.push(MatchedRef {
+                entity: e,
                 matched_terms: hits,
                 name_match,
             });

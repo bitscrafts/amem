@@ -429,7 +429,14 @@ pub fn graph_lane_run(
         return Err(LaneConfigError::HopsOutOfRange);
     }
     let ctx = entity_reader::context_for_query(query, entities, relations, reader_cfg);
-    graph_lane_after_ctx(query, ctx, entities, relations, None, lane)
+    graph_lane_after_ctx(
+        query,
+        ctx,
+        entities,
+        relations,
+        PrebuiltIndex::default(),
+        lane,
+    )
 }
 
 /// [`graph_lane_run`] over precomputed entity tokens (NEED-011): the seed selection is the same function,
@@ -461,15 +468,23 @@ pub fn build_adjacency(entities: &[EntityRecord], relations: &[RelationRecord]) 
     adj
 }
 
-/// The indexed lane with a prebuilt adjacency (the snapshot's, NEED-012): the lane body skips
-/// the per-request rebuild over every relation. (The wrapper without adjacency had no caller and
-/// was removed by the dead-code audit, 2026-12-16.)
+/// Prebuilt indexes the snapshot holds (NEED-012, O4): the adjacency over corpus relations and the
+/// normalised-name -> index map. Either may be `None` (callers with no snapshot build them lazily).
+#[derive(Clone, Copy, Default)]
+pub struct PrebuiltIndex<'a> {
+    pub adj: Option<&'a Adjacency>,
+    pub by_key: Option<&'a std::collections::HashMap<String, usize>>,
+}
+
+/// The indexed lane with the snapshot's prebuilt indexes: the lane body skips the per-request
+/// rebuild over every relation and the per-request map of every entity. (The wrapper without
+/// indexes had no caller and was removed by the dead-code audit, 2026-12-16.)
 pub fn graph_lane_run_indexed_with(
     query: &str,
     entities: &[EntityRecord],
     relations: &[RelationRecord],
     tokens: &[&entity_reader::EntityTokens],
-    adj: Option<&Adjacency>,
+    prebuilt: PrebuiltIndex<'_>,
     reader_cfg: ReaderConfig,
     lane: LaneConfig,
 ) -> Result<(Vec<GraphLaneItem>, LaneStats, Vec<MatchedRelation>), LaneConfigError> {
@@ -478,7 +493,7 @@ pub fn graph_lane_run_indexed_with(
     }
     let ctx =
         entity_reader::context_for_query_indexed(query, entities, relations, tokens, reader_cfg);
-    graph_lane_after_ctx(query, ctx, entities, relations, adj, lane)
+    graph_lane_after_ctx(query, ctx, entities, relations, prebuilt, lane)
 }
 
 /// The lane body, after the seeds (`ctx`) have been selected.
@@ -487,11 +502,25 @@ fn graph_lane_after_ctx(
     ctx: entity_reader::GraphContext,
     entities: &[EntityRecord],
     relations: &[RelationRecord],
-    prebuilt_adj: Option<&Adjacency>,
+    prebuilt: PrebuiltIndex<'_>,
     lane: LaneConfig,
 ) -> Result<(Vec<GraphLaneItem>, LaneStats, Vec<MatchedRelation>), LaneConfigError> {
-    let by_key: BTreeMap<String, &EntityRecord> =
-        entities.iter().map(|e| (graph_key(&e.name), e)).collect();
+    let by_key_idx = prebuilt.by_key;
+    let prebuilt_adj = prebuilt.adj;
+    // O4 (Opus full-codebase review 2026-12-16): the snapshot's normalised-name -> index map is
+    // reused when available (no per-call BTreeMap of every entity, no 13k normalise calls). The
+    // fallback builds the map only for callers that have no index (tests, examples).
+    let fallback: Option<BTreeMap<String, &EntityRecord>> = if by_key_idx.is_none() {
+        Some(entities.iter().map(|e| (graph_key(&e.name), e)).collect())
+    } else {
+        None
+    };
+    let entity_of = |key: &str| -> Option<&EntityRecord> {
+        match by_key_idx {
+            Some(idx) => idx.get(key).and_then(|i| entities.get(*i)),
+            None => fallback.as_ref().and_then(|m| m.get(key).copied()),
+        }
+    };
 
     // Undirected adjacency: neighbour key -> summed evidence-item count
     // across every relation (in either direction, every description)
@@ -548,8 +577,8 @@ fn graph_lane_after_ctx(
             unvisited.sort_by(|(ya, ea), (yb, eb)| {
                 eb.cmp(ea)
                     .then_with(|| {
-                        let da = by_key.get(ya).map(|e| e.item_degree).unwrap_or(u32::MAX);
-                        let db = by_key.get(yb).map(|e| e.item_degree).unwrap_or(u32::MAX);
+                        let da = entity_of(ya).map(|e| e.item_degree).unwrap_or(u32::MAX);
+                        let db = entity_of(yb).map(|e| e.item_degree).unwrap_or(u32::MAX);
                         da.cmp(&db)
                     })
                     .then_with(|| ya.cmp(yb))
@@ -573,8 +602,8 @@ fn graph_lane_after_ctx(
         ranked.sort_by(|(ya, sa), (yb, sb)| {
             sb.cmp(sa)
                 .then_with(|| {
-                    let da = by_key.get(ya).map(|e| e.item_degree).unwrap_or(u32::MAX);
-                    let db = by_key.get(yb).map(|e| e.item_degree).unwrap_or(u32::MAX);
+                    let da = entity_of(ya).map(|e| e.item_degree).unwrap_or(u32::MAX);
+                    let db = entity_of(yb).map(|e| e.item_degree).unwrap_or(u32::MAX);
                     da.cmp(&db)
                 })
                 .then_with(|| ya.cmp(yb))
@@ -584,7 +613,7 @@ fn graph_lane_after_ctx(
 
         let mut new_frontier: Vec<String> = Vec::with_capacity(keep);
         for (y, _score) in ranked.into_iter().take(keep) {
-            let Some(y_entity) = by_key.get(&y) else {
+            let Some(y_entity) = entity_of(&y) else {
                 continue;
             };
             let edges = &candidate_edges[&y];
@@ -622,7 +651,7 @@ fn graph_lane_after_ctx(
     }
     let mut item_entries: BTreeMap<String, Vec<ItemEntry>> = BTreeMap::new();
     for (ekey, info) in &nodes {
-        let Some(entity) = by_key.get(ekey) else {
+        let Some(entity) = entity_of(ekey) else {
             continue;
         };
         if info.hop >= 2 && entity.item_degree as usize > lane.hub_item_limit {
@@ -666,7 +695,7 @@ fn graph_lane_after_ctx(
         let mut matched_entities: Vec<String> = entries
             .iter()
             .filter(|e| e.hop == min_hop)
-            .filter_map(|e| by_key.get(&e.entity_key).map(|ent| ent.name.clone()))
+            .filter_map(|e| entity_of(&e.entity_key).map(|ent| ent.name.clone()))
             .collect();
         matched_entities.sort();
         matched_entities.dedup();
