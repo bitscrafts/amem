@@ -238,6 +238,17 @@ pub enum EntityGraphAction {
         data_dir: PathBuf,
     },
 
+    /// NEED-003: write the CORPUS entity graph of `<from>` (a drained copy store) into `--data-dir`
+    /// (the live store). Code rows are untouched; the mentions bridge is rebuilt. Stop the service first.
+    Import {
+        /// The store copy whose corpus graph is imported.
+        #[arg(long)]
+        from: PathBuf,
+        /// The target store (must not be open by the service).
+        #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
+        data_dir: PathBuf,
+    },
+
     /// NEED-003 (minimal): drain pending KNOWLEDGE items through entity extraction and fold the
     /// result into the stored graph (lease + idle gate + resumable cache). Needs an LLM.
     Drain {

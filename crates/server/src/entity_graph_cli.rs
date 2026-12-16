@@ -36,6 +36,7 @@ pub fn run(action: &EntityGraphAction) -> i32 {
             idle_secs,
             concurrency,
         } => run_drain(data_dir, cache, *limit, *idle_secs, *concurrency),
+        EntityGraphAction::Import { from, data_dir } => run_import(from, data_dir),
     }
 }
 
@@ -274,5 +275,21 @@ fn print_report(entities: &[EntityRecord]) {
     bv.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
     for (t, n) in bv.iter().take(15) {
         println!("    {t:<14} {n}");
+    }
+}
+
+/// NEED-003 — import the drained copy's corpus entity graph into the target store (service stopped).
+fn run_import(from: &Path, data_dir: &Path) -> i32 {
+    match agent_memory_core::maintenance::import_graph(from, data_dir) {
+        Ok(c) => {
+            println!("task\tentity-graph-import");
+            println!("entities\t{}", c.entities);
+            println!("relations\t{}", c.relations);
+            0
+        }
+        Err(e) => {
+            eprintln!("FATAL: import refused: {e}");
+            1
+        }
     }
 }

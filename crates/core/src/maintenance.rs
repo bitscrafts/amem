@@ -298,6 +298,55 @@ fn merge_into_store(store: &RedbStore, recs: &[CacheRecord]) -> Result<(usize, u
     Ok((new_e.len(), new_r.len()))
 }
 
+/// Keep only the corpus graph: drop `CODE_*` entities and the code/`mentions` relations (they belong to
+/// the code index and are owned by its own delta writer). Used by `import_graph` so a drained copy's
+/// corpus graph can be written into the live store without touching the live code graph.
+fn corpus_only(
+    entities: &[crate::entity_graph::EntityRecord],
+    relations: &[crate::entity_graph::RelationRecord],
+) -> (
+    Vec<crate::entity_graph::EntityRecord>,
+    Vec<crate::entity_graph::RelationRecord>,
+) {
+    use crate::entity_graph::{
+        RELATION_KIND_CALLS, RELATION_KIND_CASE_OF, RELATION_KIND_CONTAINS, RELATION_KIND_IMPORTS,
+        RELATION_KIND_MENTIONS,
+    };
+    let ents: Vec<_> = entities
+        .iter()
+        .filter(|e| !e.entity_type.starts_with("CODE_"))
+        .cloned()
+        .collect();
+    let rels: Vec<_> = relations
+        .iter()
+        .filter(|r| {
+            !matches!(
+                r.kind.as_str(),
+                RELATION_KIND_CALLS
+                    | RELATION_KIND_CASE_OF
+                    | RELATION_KIND_CONTAINS
+                    | RELATION_KIND_IMPORTS
+                    | RELATION_KIND_MENTIONS
+            )
+        })
+        .cloned()
+        .collect();
+    (ents, rels)
+}
+
+/// Write the CORPUS entity graph of store `from_dir` into the store `to_dir` (NEED-003 / the full
+/// drain): read the drained copy's graph, keep corpus rows only, and replace the corpus side of the
+/// target (DEF-024: code rows and the `mentions` bridge are kept/rebuilt by `replace_entity_graph`).
+/// The target must not be open by the service (single-writer redb): the caller stops it first.
+pub fn import_graph(from_dir: &Path, to_dir: &Path) -> Result<crate::entity_graph_io::GraphCounts> {
+    let source = RedbStore::open(from_dir)?;
+    let (entities, relations) = source.dump_entity_graph()?;
+    drop(source);
+    let (ents, rels) = corpus_only(&entities, &relations);
+    let target = RedbStore::open(to_dir)?;
+    target.replace_entity_graph(&ents, &rels)
+}
+
 /// The drain: lease → idle gate → pending KNOWLEDGE items → extraction (resumable cache) → incremental
 /// merge into the stored graph. `limit == 0` means every pending item.
 pub async fn drain(
@@ -339,7 +388,17 @@ pub async fn drain(
     ));
 
     let store = RedbStore::open(data_dir)?;
-    let done = ok_keys(cache);
+    // Done = extracted ok in the cache OR already covered by an entity of the stored graph: an item
+    // the graph already covers was paid for once and must not be paid for again just because its cache
+    // line lives elsewhere (or predates the cache file).
+    let mut done = ok_keys(cache);
+    if let Ok((ents, _rels)) = store.dump_entity_graph() {
+        for e in ents {
+            for it in e.items {
+                done.insert(it);
+            }
+        }
+    }
     let keys = store.list_all_keys()?;
     let pending_keys = pending_knowledge(&keys, &done, limit);
     let mut report = DrainReport {
@@ -430,5 +489,50 @@ mod tests {
         assert_eq!(limited, vec!["workspace/decisions/b"]);
         let none = pending_knowledge(&keys, &done, 0);
         assert_eq!(none.len(), 2, "limit 0 means every pending item");
+    }
+
+    #[test]
+    fn corpus_only_drops_code_entities_and_code_relations() {
+        use crate::entity_graph::{EntityRecord, RelationRecord};
+        let ents = vec![
+            EntityRecord {
+                name: "Pi".into(),
+                entity_type: "TOOL".into(),
+                ..Default::default()
+            },
+            EntityRecord {
+                name: "orki-ng:crates/orki/src/x.rs".into(),
+                entity_type: "CODE_FILE".into(),
+                ..Default::default()
+            },
+        ];
+        let rels = vec![
+            RelationRecord {
+                source: "pi".into(),
+                target: "ollama".into(),
+                description: "uses".into(),
+                kind: "related".into(),
+                ..Default::default()
+            },
+            RelationRecord {
+                source: "a".into(),
+                target: "b".into(),
+                description: "calls".into(),
+                kind: "calls".into(),
+                ..Default::default()
+            },
+            RelationRecord {
+                source: "a".into(),
+                target: "b".into(),
+                description: "mentions".into(),
+                kind: "mentions".into(),
+                ..Default::default()
+            },
+        ];
+        let (e, r) = corpus_only(&ents, &rels);
+        assert_eq!(e.len(), 1, "only the corpus entity survives");
+        assert_eq!(e[0].name, "Pi");
+        assert_eq!(r.len(), 1, "only the related relation survives");
+        assert_eq!(r[0].kind, "related");
     }
 }
