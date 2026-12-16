@@ -568,3 +568,92 @@ fn purge_removes_one_repo_and_leaves_the_other_alone() {
     assert!(s.code_files_for_repo("alpha").expect("files").is_empty());
     assert_eq!(s.code_files_for_repo("beta").expect("files").len(), 1);
 }
+
+#[test]
+fn a_corpus_graph_load_keeps_the_code_graph_and_rebuilds_the_mentions_bridge() {
+    // DEF-024: replace_entity_graph used to clear ENTITY and RELATION outright, so an
+    // `amem entity-graph load` deleted the code graph and the mentions bridge.
+    let (repo, store) = sample_repo();
+    let s = RedbStore::open(&store).expect("open");
+    code_index::index_repo(&s, &repo, "demo").expect("index");
+    let (before_e, before_r) = s.dump_entity_graph().expect("dump");
+    let code_entities_before = before_e
+        .iter()
+        .filter(|e| e.entity_type.starts_with("CODE_"))
+        .count();
+    assert!(code_entities_before > 0);
+
+    let corpus = vec![agent_memory_core::entity_graph::EntityRecord {
+        name: "add".to_string(),
+        entity_type: "TOOL".to_string(),
+        items: vec!["workspace/decisions/add".to_string()],
+        ..Default::default()
+    }];
+    s.replace_entity_graph(&corpus, &[])
+        .expect("replace corpus");
+
+    let (after_e, after_r) = s.dump_entity_graph().expect("dump");
+    let code_entities_after = after_e
+        .iter()
+        .filter(|e| e.entity_type.starts_with("CODE_"))
+        .count();
+    assert_eq!(
+        code_entities_before, code_entities_after,
+        "the corpus load must not remove the code entities"
+    );
+    assert!(
+        after_e
+            .iter()
+            .any(|e| e.name == "add" && e.entity_type == "TOOL")
+    );
+    let code_relations = after_r
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.kind.as_str(),
+                "contains" | "calls" | "imports" | "case_of"
+            )
+        })
+        .count();
+    let code_relations_before = before_r
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.kind.as_str(),
+                "contains" | "calls" | "imports" | "case_of"
+            )
+        })
+        .count();
+    assert_eq!(
+        code_relations, code_relations_before,
+        "code relations survive the load"
+    );
+    // the bridge is rebuilt against the corpus graph that just loaded
+    assert!(
+        after_r
+            .iter()
+            .any(|r| r.kind == "mentions" && r.source == "add"),
+        "mentions edge for the loaded entity: {:?}",
+        after_r
+            .iter()
+            .filter(|r| r.kind == "mentions")
+            .map(|r| (&r.source, &r.target))
+            .collect::<Vec<_>>()
+    );
+
+    // a second load with an empty corpus removes the corpus entity and its mentions edge, nothing else
+    s.replace_entity_graph(&[], &[]).expect("replace empty");
+    let (final_e, final_r) = s.dump_entity_graph().expect("dump");
+    assert_eq!(
+        final_e
+            .iter()
+            .filter(|e| e.entity_type.starts_with("CODE_"))
+            .count(),
+        code_entities_before,
+        "code entities still there"
+    );
+    assert!(
+        !final_r.iter().any(|r| r.kind == "mentions"),
+        "no mentions left for a removed entity"
+    );
+}

@@ -1425,42 +1425,117 @@ impl RedbStore {
         entities: &[crate::entity_graph::EntityRecord],
         relations: &[crate::entity_graph::RelationRecord],
     ) -> Result<crate::entity_graph_io::GraphCounts> {
-        use crate::entity_graph::RelationRecord;
+        use crate::entity_graph::{
+            EntityRecord, RELATION_KIND_CALLS, RELATION_KIND_CASE_OF, RELATION_KIND_CONTAINS,
+            RELATION_KIND_IMPORTS, RelationRecord,
+        };
         use crate::store::schema;
 
+        // A corpus load REPLACES the corpus graph only (DEF-024, 2026-12-16): the code rows
+        // (`CODE_*` entities and the relations the code index wrote) are a different graph that
+        // shares the tables, and wiping them here deleted the code graph and the `mentions`
+        // bridge on every `amem entity-graph load`. The code relations are those with a code
+        // kind; `mentions` is rebuilt at the end of this transaction so it never points at an
+        // entity this load removed.
+        let keep_kind = |kind: &str| {
+            matches!(
+                kind,
+                RELATION_KIND_CALLS
+                    | RELATION_KIND_CASE_OF
+                    | RELATION_KIND_CONTAINS
+                    | RELATION_KIND_IMPORTS
+            )
+        };
         let wtx = self.db_handle().begin_write()?;
         let mut counts = crate::entity_graph_io::GraphCounts::default();
         {
             let mut et = wtx.open_table(schema::ENTITY)?;
-            et.retain(|_, _| false)?;
+            let mut ib = wtx.open_multimap_table(schema::ENTITY_BY_ITEM)?;
+            let mut rt = wtx.open_table(schema::RELATION)?;
+            let mut re = wtx.open_multimap_table(schema::RELATION_BY_ENTITY)?;
+
+            // 1. Remove the corpus entities, and their ENTITY_BY_ITEM rows with them. A code entity
+            //    (`CODE_*`) stays.
+            let mut doomed_entities: Vec<(String, Vec<String>)> = Vec::new();
+            for row in et.iter()? {
+                let (k, v) = row?;
+                let keep = match bincode::deserialize::<EntityRecord>(v.value()) {
+                    Ok(e) => e.entity_type.starts_with("CODE_"),
+                    Err(_) => false,
+                };
+                if !keep {
+                    let items = match bincode::deserialize::<EntityRecord>(v.value()) {
+                        Ok(e) => e.items,
+                        Err(_) => Vec::new(),
+                    };
+                    doomed_entities.push((k.value().to_string(), items));
+                }
+            }
+            for (key, items) in &doomed_entities {
+                let _ = et.remove(key.as_str());
+                for item in items {
+                    let _ = ib.remove(item.as_str(), key.as_str());
+                }
+            }
+
+            // 2. Remove the non-code relations (and their RELATION_BY_ENTITY rows). `related` is the
+            //    corpus relation; `mentions` is dropped here and rebuilt below.
+            let mut doomed_relations: Vec<(String, String, String)> = Vec::new();
+            for row in rt.iter()? {
+                let (k, v) = row?;
+                let keep = match bincode::deserialize::<RelationRecord>(v.value()) {
+                    Ok(r) => keep_kind(&r.kind),
+                    Err(_) => false,
+                };
+                if !keep {
+                    let (src, tgt) = match bincode::deserialize::<RelationRecord>(v.value()) {
+                        Ok(r) => (r.source, r.target),
+                        Err(_) => (String::new(), String::new()),
+                    };
+                    doomed_relations.push((k.value().to_string(), src, tgt));
+                }
+            }
+            for (id, src, tgt) in &doomed_relations {
+                let _ = rt.remove(id.as_str());
+                if !src.is_empty() {
+                    let _ = re.remove(src.as_str(), id.as_str());
+                }
+                if !tgt.is_empty() {
+                    let _ = re.remove(tgt.as_str(), id.as_str());
+                }
+            }
+
+            // 3. Insert the corpus graph.
             for e in entities {
                 let key = crate::entity_graph::graph_key(&e.name);
                 et.insert(key.as_str(), bincode::serialize(e)?.as_slice())?;
                 counts.entities += 1;
-            }
-        }
-        {
-            let mut rt = wtx.open_table(schema::RELATION)?;
-            rt.retain(|_, _| false)?;
-            for r in relations {
-                let id = RelationRecord::edge_id(&r.source, &r.target, &r.description, &r.kind);
-                rt.insert(id.as_str(), bincode::serialize(r)?.as_slice())?;
-                counts.relations += 1;
-            }
-        }
-        {
-            let mut ib = wtx.open_multimap_table(schema::ENTITY_BY_ITEM)?;
-            for e in entities {
-                let key = crate::entity_graph::graph_key(&e.name);
                 for item in &e.items {
                     ib.insert(item.as_str(), key.as_str())?;
                 }
             }
-        }
-        {
-            let mut re = wtx.open_multimap_table(schema::RELATION_BY_ENTITY)?;
             for r in relations {
                 let id = RelationRecord::edge_id(&r.source, &r.target, &r.description, &r.kind);
+                rt.insert(id.as_str(), bincode::serialize(r)?.as_slice())?;
+                re.insert(r.source.as_str(), id.as_str())?;
+                re.insert(r.target.as_str(), id.as_str())?;
+                counts.relations += 1;
+            }
+
+            // 4. Rebuild the `mentions` bridge against the CODE_SYMBOL entities that are still here.
+            let mut code_symbols: Vec<EntityRecord> = Vec::new();
+            for row in et.iter()? {
+                let (_, v) = row?;
+                if let Ok(e) = bincode::deserialize::<EntityRecord>(v.value())
+                    && e.entity_type == "CODE_SYMBOL"
+                {
+                    code_symbols.push(e);
+                }
+            }
+            let bridge = crate::code_index::mentions_for(entities, &code_symbols);
+            for r in &bridge {
+                let id = RelationRecord::edge_id(&r.source, &r.target, &r.description, &r.kind);
+                rt.insert(id.as_str(), bincode::serialize(r)?.as_slice())?;
                 re.insert(r.source.as_str(), id.as_str())?;
                 re.insert(r.target.as_str(), id.as_str())?;
             }

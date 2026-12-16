@@ -1,5 +1,10 @@
 # HANDOFF — amem
 
+> **2026-12-16 (DEF-024).** A corpus graph load (`replace_entity_graph`) cleared ENTITY/RELATION outright, so
+> `amem entity-graph load` wiped the code graph and the mentions bridge, and stale ENTITY_BY_ITEM rows stayed
+> behind. It now removes the corpus side only (unlinking its multimap rows), keeps the code kinds and
+> rebuilds `mentions` in the same transaction.
+
 > **2026-12-16 (NEED-004).** HNSW graph persisted to `<data_dir>/hnsw-cache/` (82 MB) after every rebuild and
 > restored+reconciled on the next boot: 5.08 s → **0.89 s** on the copy of the live store (42 727 items /
 > 39 793 vectors). Cache header pins dimension and construction parameters; a mismatching dump is declined.
