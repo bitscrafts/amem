@@ -304,3 +304,9 @@ Post-deploy: `phase=ready`, 42 097 items, `canary` OK, `scope=bogus` → 400, wa
 |---|---|---|---|---|
 | **DEF-023** | `CodeFileState` was stored as positional bincode; adding `extractor` made every older state undecodable, the reader's `if let Ok` dropped them SILENTLY, and the rows they owned became orphans (measured live: 316 files reparsed, 16 405 rows inserted, 0 deleted, the stale `gc::retire -> rust::scopes::join` edge survived). Fixed: states are JSON (forward-compatible), the reader accepts JSON / bincode current / bincode V1 (extractor 0) and returns an ERROR on anything else | **closed** 2026-12-16 | `a_state_written_before_the_extractor_field_still_reads_back` | `crates/core/src/code_index.rs`, `crates/core/src/store/redb_store.rs` |
 | **OPS-018** | Repair path for orphaned code rows: `DELETE /v1/code/:repo` (route, behind auth) + `amem index <path> --purge` (local and remote) removes every `CODE_*` entity, its relations and its `CODE_FILES` states | **closed** 2026-12-16 | `purge_removes_one_repo_and_leaves_the_other_alone`; route test: node 200 → DELETE → 404 | `crates/core/src/store/redb_store.rs:purge_code_repo`, `crates/server/src/routes/code.rs` |
+
+### 2026-12-16 (OPS-017)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **OPS-017** | Write path measured on a copy of the live store with the deployed release binary (0.1.0+ba9b510, 42 727 items), the hook's exact POST /v1/memory/workspace/insights body: ledger row (new key) **p50 43.9 / p95 55.2 ms**; upsert (same key) **p50 9.5 / p95 10.9 ms**; search reference 0.3 ms; in-process embedder (no network hop). Boot to semantic-ready **7.8 s** (listening at 2.9 s, HNSW rebuild 4.8 s) — NEED-004 data point | **closed** 2026-12-16 | the table in the doc | `docs/ops/OPS-017-WRITE-PATH-2026-12-16.md` |

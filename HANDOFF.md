@@ -1,5 +1,9 @@
 # HANDOFF — amem
 
+> **2026-12-16 (OPS-017).** Write path measured on a copy of the live store (release binary, the hook's
+> own request): ledger row 43.9 ms p50 / 55.2 ms p95, upsert 9.5 / 10.9 ms, search 0.3 ms; boot to semantic
+> ready 7.8 s (2.9 s to listening + 4.8 s HNSW rebuild — NEED-004 data point).
+
 > **2026-12-16 (F9-next + DEF-022 + DEF-023 + OPS-018).** Call resolution by call shape (method calls vs free
 > calls), match-arm guards visited (callers recall 0.918 → **0.934**, extras 0); `EXTRACTOR_VERSION` in the
 > facts cache with the oldest version served; and the bug the deploy exposed: positional bincode states from
