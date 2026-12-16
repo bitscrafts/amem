@@ -181,6 +181,7 @@ fn maybe_register_graph_navigation_routes(router: Router<AppState>) -> Router<Ap
         .route("/v1/graph/node/:name", get(graph_navigation::graph_node))
         .route("/v1/graph/path", get(graph_navigation::graph_path))
         .route("/v1/graph/topics", get(graph_navigation::graph_topics))
+        .route("/v1/graph/stats", get(graph_navigation::graph_stats))
 }
 
 #[cfg(not(feature = "entity-graph"))]

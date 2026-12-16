@@ -262,6 +262,15 @@ pub trait MemoryService: Send + Sync {
         ))
     }
 
+    /// OPS-022 / DEF-004: graph size and corpus coverage, split knowledge vs telemetry.
+    /// See [`AgentMemory::graph_stats`].
+    #[cfg(feature = "entity-graph")]
+    async fn graph_stats(&self) -> Result<crate::entity_graph_nav::GraphStats> {
+        Err(crate::error::Error::Unsupported(
+            "graph_stats: this MemoryService has no entity graph".to_string(),
+        ))
+    }
+
     /// spec-33 (F4): the stored code-index facts' hashes for `repo` — `path -> sha256`. The client uses
     /// this to send only the files whose hash changed.
     #[cfg(feature = "code-index")]
@@ -1452,6 +1461,43 @@ impl AgentMemory {
     pub async fn entity_graph_topics(&self) -> Result<Vec<crate::entity_graph_nav::TopicEntry>> {
         let snap = self.entity_snapshot();
         tokio::task::block_in_place(|| Ok(crate::entity_graph_nav::topics(snap.corpus_entities())))
+    }
+
+    /// OPS-022 (DEF-004): the graph's size and the corpus coverage, knowledge vs telemetry.
+    #[cfg(feature = "entity-graph")]
+    pub async fn graph_stats(&self) -> Result<crate::entity_graph_nav::GraphStats> {
+        use std::collections::HashSet;
+        let snap = self.entity_snapshot();
+        let entities = snap.entities();
+        let relations = snap.relations();
+        let mut covered: HashSet<String> = HashSet::new();
+        let mut with_items = 0usize;
+        for e in entities {
+            if !e.items.is_empty() {
+                with_items += 1;
+            }
+            for it in &e.items {
+                covered.insert(it.clone());
+            }
+        }
+        let all_keys = tokio::task::block_in_place(|| self.store.list_all_keys())?;
+        let (knowledge, telemetry, covered_knowledge) =
+            crate::entity_graph_nav::coverage_split(&all_keys, &covered);
+        let knowledge_coverage = if knowledge > 0 {
+            covered_knowledge as f64 / knowledge as f64
+        } else {
+            0.0
+        };
+        Ok(crate::entity_graph_nav::GraphStats {
+            entities: entities.len(),
+            relations: relations.len(),
+            entities_with_items: with_items,
+            items_covered: covered.len(),
+            live_items: all_keys.len(),
+            knowledge_items: knowledge,
+            telemetry_items: telemetry,
+            knowledge_coverage,
+        })
     }
 
     /// spec-33 (F4): `path -> sha256` for one repo's stored facts — what the client diffs against.
@@ -2857,6 +2903,11 @@ impl MemoryService for AgentMemory {
     #[cfg(feature = "entity-graph")]
     async fn entity_graph_topics(&self) -> Result<Vec<crate::entity_graph_nav::TopicEntry>> {
         AgentMemory::entity_graph_topics(self).await
+    }
+
+    #[cfg(feature = "entity-graph")]
+    async fn graph_stats(&self) -> Result<crate::entity_graph_nav::GraphStats> {
+        AgentMemory::graph_stats(self).await
     }
 
     #[cfg(feature = "entity-graph")]

@@ -100,6 +100,14 @@ pub async fn graph_topics(State(state): State<AppState>) -> Result<Json<TopicsRe
     }))
 }
 
+/// OPS-022 / DEF-004: `GET /v1/graph/stats` — graph size and corpus coverage (knowledge vs telemetry).
+pub async fn graph_stats(
+    State(state): State<AppState>,
+) -> Result<Json<agent_memory_core::entity_graph_nav::GraphStats>, ApiError> {
+    graph_enabled(&state)?;
+    Ok(Json(state.memory.graph_stats().await?))
+}
+
 #[derive(Debug, serde::Serialize)]
 pub struct TopicsResponse {
     /// Stated in the body, not only in a doc comment: the graph has no topic field, so this list is a derivation.

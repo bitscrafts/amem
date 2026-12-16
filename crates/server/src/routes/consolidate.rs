@@ -195,11 +195,29 @@ impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
 /// `agent_memory_core::ConsolidateOptions::default()`'s value.
 pub async fn trigger_consolidate(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Json(opts): Json<Option<ConsolidateOptionsDto>>,
 ) -> Result<Json<ConsolidationReportDto>, ApiError> {
+    // Audit (2026-12-16): the store lost ~1 200 items between 05:30 and 11:39 with no journal line, and
+    // this route is the only API path that can archive/evict. Every call is now logged with the caller's
+    // user-agent and what it did, so the next time the count drops the journal names the call.
+    let ua = headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("-")
+        .to_string();
     // Convert through the shared mapping (spec-01 Phase 2, R12) — the same
     // `into_core_options` the MCP `consolidate_memory` tool uses.
     let core_opts = opts.unwrap_or_default().into_core_options();
+    tracing::info!(user_agent = %ua, opts = ?core_opts, "consolidate: request received (audit)");
     let report = state.memory.consolidate(core_opts).await?;
+    tracing::info!(
+        user_agent = %ua,
+        archived = report.memories_archived,
+        merged = report.duplicates_merged,
+        semantic_merged = report.semantic_duplicates_merged,
+        llm_calls = report.llm_calls_made,
+        "consolidate: done (audit)"
+    );
     Ok(Json(report.into()))
 }

@@ -1,0 +1,40 @@
+probe	boot_s	16.0	questions	24	k	10
+question	amem/findings/g5-verdict-fail-plus-0.44-vs-0.50-bar-do-not-wire-the-entity-graph-2026-09-27	base_hit	false	related_hit	false	overlap	0.80
+LOST	agent-memory/benchmark/conflict-detector-3800-to-18-deployed	How many conflicts were left once the resolution was deployed in production?
+question	agent-memory/benchmark/conflict-detector-3800-to-18-deployed	base_hit	true	related_hit	false	overlap	0.60
+question	efr32mg24/sysrtc-running-before-ble-stack-2026-11-17	base_hit	true	related_hit	true	overlap	0.40
+question	hermes-lnx-optimization/fix/laguna-131k-context	base_hit	false	related_hit	false	overlap	0.50
+LOST	hermes-lnx-optimization/validation/laguna-not-agentic-coder	Was Laguna 2.1B judged usable as a code-writing workhorse?
+question	hermes-lnx-optimization/validation/laguna-not-agentic-coder	base_hit	true	related_hit	false	overlap	0.10
+LOST	hermes-lnx-optimization/validation/benchmark-corrected	Why were the ds4-bench autonomy numbers thrown out?
+question	hermes-lnx-optimization/validation/benchmark-corrected	base_hit	true	related_hit	false	overlap	0.00
+question	hermes/rules/amem-context-trap-fixed-2026-09-19	base_hit	true	related_hit	true	overlap	0.70
+question	hermes/rules/amem-per-interaction-ledger-2026-09-19	base_hit	true	related_hit	true	overlap	0.50
+question	pi-usage/diagnosis/looping-back-to-prompt-context-exhaustion	base_hit	false	related_hit	false	overlap	0.60
+question	promicro-nrf52840/ops/usb-enumeration-solved-ep0-equals-8-fixed-2026-10-14	base_hit	true	related_hit	true	overlap	0.70
+question	hermes/ops/discord-zombie-and-deepseek-injected-by-pid1-2026-11-17	base_hit	false	related_hit	false	overlap	0.10
+LOST	amem/incident/orchestrator-ran-consolidate-on-production-2026-09-20	What production mistake did the orchestrator make with consolidate?
+question	amem/incident/orchestrator-ran-consolidate-on-production-2026-09-20	base_hit	true	related_hit	false	overlap	0.30
+question	amem/ops/cutover-complete-native-under-local-2026-09-20	base_hit	true	related_hit	true	overlap	0.10
+LOST	claude-pi-delegation/review/20260812-audit-asked-the-wrong-question	What went wrong with the pidag implementation retrospective across eight specs?
+question	claude-pi-delegation/review/20260812-audit-asked-the-wrong-question	base_hit	true	related_hit	false	overlap	0.60
+question	hermes/tv/herdr-on-tv-working-chain-and-right-cut-2026-10-02	base_hit	false	related_hit	false	overlap	0.10
+question	hermes/tv/verification-error-ss-cannot-measure-http-streaming-2026-10-02	base_hit	false	related_hit	false	overlap	0.00
+LOST	workspace/decisions/process-graph-per-worker-class-20261212	What is proposed for separating process graphs per worker class?
+question	workspace/decisions/process-graph-per-worker-class-20261212	base_hit	true	related_hit	false	overlap	0.50
+question	workspace/defects/worker-brief-never-delivered-20261212	base_hit	true	related_hit	true	overlap	0.30
+question	never-publish-without-reading-what-you-publish-2026-11-14	base_hit	false	related_hit	false	overlap	0.70
+question	workspace/architecture/append-only-event-log-pattern	base_hit	true	related_hit	true	overlap	0.50
+LOST	hermes/ops/alibaba-token-plan-1M-context-and-the-no-source-patch-rule-2026-11-22	What was measured about the Alibaba token plan and the no-source patch rule?
+question	hermes/ops/alibaba-token-plan-1M-context-and-the-no-source-patch-rule-2026-11-22	base_hit	true	related_hit	false	overlap	0.30
+question	cc0452-trabalho1-mrlm-ames-implementado-2026-09-23	base_hit	false	related_hit	false	overlap	0.20
+question	cc0459-submissao-kaggle-agente-4x4-2026-09-25	base_hit	false	related_hit	false	overlap	0.00
+LOST	amem/ops/resume-handles-graphrag-intervention-2026-10-03	Where are the resume handles of the paused GraphRAG intervention?
+question	amem/ops/resume-handles-graphrag-intervention-2026-10-03	base_hit	true	related_hit	false	overlap	0.00
+total	questions	24
+total	base_hits	15
+total	related_hits	7
+total	gained	0
+total	lost	8
+mean	overlap@k	0.358
+gate	gained_over_lost	0.00	bar	>=2

@@ -1,5 +1,10 @@
 # HANDOFF — amem
 
+> **2026-12-16 (operator decisions Q1–Q6).** See `docs/ops/OPERATOR-DECISIONS-2026-12-16.md`: DEF-004 ledger =
+> telemetry (coverage split, `GET /v1/graph/stats`); concept-graph golden set + eval (24 Qs): base 15, related 7,
+> gained 0 / lost 8 → NOT wired into search; consolidate audit logging; disk warn at 85 %; NEED-013 known
+> limitation; DEF-005 parity (`GraphBuilder::from_graph`). NEED-003 minimal runner remains open.
+
 > **2026-12-16 (F9-next closed — callers recall 1.000).** Extractor blind spots fixed: macro arguments are
 > parsed as expressions (the old scan looked for `name(` in a space-separated token string) and `Expr::Assign`
 > (+ Cast/Field/Index/Repeat/Break) are visited; `EXTRACTOR_VERSION` 2 → 3 reparse. F15 replay 61/61 = 1.000,

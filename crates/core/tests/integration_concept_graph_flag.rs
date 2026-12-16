@@ -129,12 +129,18 @@ async fn retrieval_is_identical_with_and_without_the_graph() {
         "television streaming",
     ];
 
-    let mem_on = AgentMemory::new(
-        config_for(dir_on.clone(), true),
-        Box::new(MockEmbedder::new(8)),
-    )
-    .await
-    .expect("memory on");
+    // DEF-019 (operator decision Q4, 2026-12-16: known limitation): two independently built HNSW
+    // indexes rank slightly differently under load, and the RRF score is discrete in those ranks — so
+    // a cross-instance SCORE comparison with vectors in the lane measures HNSW nondeterminism, not the
+    // graph flag. The vector lane is therefore pinned out here (calibration_sample_size above the
+    // corpus: vectors stay pending) so the retrieval path under test is BM25 only and deterministic.
+    // That is also the lane where the graph once leaked: the old expansion appended terms to the BM25
+    // query. The score check itself stays exact (1e-6 relative).
+    let mut cfg_on = config_for(dir_on.clone(), true);
+    cfg_on.calibration_sample_size = 99;
+    let mem_on = AgentMemory::new(cfg_on, Box::new(MockEmbedder::new(8)))
+        .await
+        .expect("memory on");
     seed(&mem_on, corpus, "s5r").await;
     // Flush before comparing: the fulltext index commits in the background, and
     // without this the two stores can be observed at different index
@@ -142,12 +148,11 @@ async fn retrieval_is_identical_with_and_without_the_graph() {
     // the known visibility race, not a graph effect.
     mem_on.flush().await.expect("flush on");
 
-    let mem_off = AgentMemory::new(
-        config_for(dir_off.clone(), false),
-        Box::new(MockEmbedder::new(8)),
-    )
-    .await
-    .expect("memory off");
+    let mut cfg_off = config_for(dir_off.clone(), false);
+    cfg_off.calibration_sample_size = 99;
+    let mem_off = AgentMemory::new(cfg_off, Box::new(MockEmbedder::new(8)))
+        .await
+        .expect("memory off");
     seed(&mem_off, corpus, "s5r").await;
     mem_off.flush().await.expect("flush off");
 

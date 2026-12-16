@@ -396,3 +396,20 @@ Report: `docs/ops/OPUS-REVIEW-rereview-2026-12-16.md` (session `b6495153-…`, r
 | id | what | state | criterion | evidence |
 |---|---|---|---|---|
 | **F9-next** | The 4 remaining caller misses were extractor blind spots, fixed in `crates/codeidx/src/lib.rs`: macro arguments are parsed as an expression list (`Punctuated<Expr, Comma>::parse_terminated`) instead of scanning `name(` in the token Display string (which spaces every token, so no call with arguments inside a macro was ever seen); the visitor gained the `Expr::Assign`, `Cast`, `Field`, `Index`, `Repeat`, `Break` arms (RHS of an assignment was skipped whole); `EXTRACTOR_VERSION` 2 → 3 so stored facts are reparsed | **closed** 2026-12-16 | F15 replay: 61/61 = **1.000**, extras 0; tests `a_call_inside_a_macro_argument_is_recorded`, `a_call_in_an_assignment_rhs_closure_is_recorded`; orki-ng `calls` edges 5 983 → 7 192 | `F15-callers-f9next2-2026-12-16.json` |
+
+### 2026-12-16 (operator decisions Q1–Q6 — see docs/ops/OPERATOR-DECISIONS-2026-12-16.md)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **DEF-004 (decision)** | Ledger rows (`workspace/activity/…`) are TELEMETRY: excluded from the coverage metric and from extraction; coverage counts knowledge only. Option 2 (treat as knowledge) recorded for a future A/B test | **decision made** 2026-12-16 | `GET /v1/graph/stats` returns knowledge_items / telemetry_items / knowledge_coverage | `OPERATOR-DECISIONS-2026-12-16.md`, `entity_graph_nav.rs` |
+| **DEF-019 / NEED-013 (decision)** | Recorded known limitation: rebuilds share 0.965 top-10 (min 0.90), recall 0.89; cache restores make a from-scratch rebuild rare; no deterministic rebuild investment | **closed as known limitation** 2026-12-16 | the measurement + the decision doc | `OPERATOR-DECISIONS-2026-12-16.md`, `examples/hnsw_overlap_probe.rs` |
+| **Consolidate audit** | `POST /v1/memory/consolidate` logs caller user-agent + opts on entry and archived/merged/llm_calls on exit. Backup diff: 05:30Z generation has 43 534 live items → the drop to 42 211 happened after 05:30Z | **closed** 2026-12-16 | journal line `consolidate: … (audit)` on the next call | `crates/server/src/routes/consolidate.rs` |
+| **Disk warn at 85 %** | `disk-guard.sh` (skill disk-janitor, symlinked at `/projects/scripts/disk-guard.sh`) `DISK_WARN_PCT` default 90 → 85 (act at 95 unchanged) | **closed** 2026-12-16 | dry-run reports warn at 85 % | `~/.hermes/skills/devops/disk-janitor/scripts/disk-guard.sh` |
+
+### 2026-12-16 (Q3 result, DEF-005 parity, Q2 partial)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **Q3 (NEED-014 2b) — gold set + gate** | Gold set `docs/ops/GRAPH-LANE-GOLD-2026-12-16.jsonl` (24 real questions) + `examples/concept_graph_eval.rs` comparing `retrieve_related` (concept-graph expanded) with `retrieve_semantic` (plain hybrid) on the 05:30Z copy: base hits 15/24, related 7/24, gained 0, lost 8, overlap 0.358, gained/lost 0.00 vs bar >= 2 | **gate FAILED → not wired into search** (per operator decision Q3 option 1) | raw `docs/ops/CONCEPT-GRAPH-EVAL-2026-12-16.txt` | `crates/core/examples/concept_graph_eval.rs` |
+| **DEF-005 (parity)** | `GraphBuilder::from_graph` seeds a builder from an existing graph so new items fold in incrementally (the merge the runner needs); `an_incremental_merge_over_a_seeded_builder_matches_a_full_rebuild` proves incremental == full rebuild | **parity half closed** 2026-12-16 | test passes; `entity_graph` lib tests 29/29 | `crates/core/src/entity_graph.rs` |
+| **NEED-003 (runner)** | Minimal maintenance runner (lease + idle gate + extraction loop from `examples/entity_extract_corpus.rs` moved into the lib + pending KNOWLEDGE items only). LLM extraction over the pending knowledge items has a cost (ollama-cloud) — needs the extraction loop in the binary | **open — the only remaining item of the list** | a drained run over a copy with lease/idle-gate tests | — |

@@ -13,6 +13,48 @@
 use crate::entity_graph::{EntityRecord, RelationRecord};
 use crate::entity_reader::{entity_by_name, neighbours};
 
+/// DEF-004 (operator decision, 2026-12-16): a ledger/activity row is TELEMETRY, not knowledge.
+///
+/// The hook writes one row per tool call under `workspace/activity/…`; those rows are the bulk of the store
+/// and carry no design knowledge. They stay stored (the ledger is useful), but they are excluded from the
+/// coverage metric and are not to be extracted into the entity graph by the maintenance runner. The
+/// alternative (option 2 of the decision: treat them as knowledge and extract everything) is recorded in
+/// `docs/ops/DEF-004-LEDGER-IS-TELEMETRY-2026-12-16.md` for a later test, not adopted.
+pub const TELEMETRY_KEY_PREFIX: &str = "workspace/activity/";
+
+/// True when the item key names a telemetry row (DEF-004).
+pub fn is_telemetry_key(key: &str) -> bool {
+    key.starts_with(TELEMETRY_KEY_PREFIX)
+}
+
+/// Size of the entity graph and the corpus coverage split (OPS-022, DEF-004).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GraphStats {
+    pub entities: usize,
+    pub relations: usize,
+    /// Entities that carry at least one item key.
+    pub entities_with_items: usize,
+    /// Distinct item keys referenced by any entity (knowledge + telemetry, as stored).
+    pub items_covered: usize,
+    /// Every live item in the store.
+    pub live_items: usize,
+    pub knowledge_items: usize,
+    pub telemetry_items: usize,
+    /// `covered knowledge items / knowledge items`; 0.0 when the store has no knowledge items.
+    pub knowledge_coverage: f64,
+}
+
+/// The coverage split: `(knowledge_items, telemetry_items, covered_knowledge)`.
+pub fn coverage_split(
+    all_keys: &[String],
+    covered: &std::collections::HashSet<String>,
+) -> (usize, usize, usize) {
+    let telemetry = all_keys.iter().filter(|k| is_telemetry_key(k)).count();
+    let knowledge = all_keys.len() - telemetry;
+    let covered_knowledge = covered.iter().filter(|k| !is_telemetry_key(k)).count();
+    (knowledge, telemetry, covered_knowledge)
+}
+
 /// One edge as seen from a node: the far end is resolved, so a caller can walk without re-deriving names.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct EdgeView {
@@ -443,6 +485,32 @@ mod scope_tests {
             ScopeMode::parse(Some("everything")),
             None,
             "a scope nobody honours must not be accepted"
+        );
+    }
+
+    #[test]
+    fn telemetry_keys_are_split_from_knowledge_in_the_coverage() {
+        // DEF-004: `workspace/activity/...` rows are telemetry; the coverage counts knowledge only.
+        assert!(is_telemetry_key(
+            "workspace/activity/ledger/20261216/call_x"
+        ));
+        assert!(is_telemetry_key("workspace/activity/gate/20261216/abc"));
+        assert!(!is_telemetry_key("workspace/decisions/something-20261216"));
+        assert!(!is_telemetry_key("item/pi"));
+        let all = vec![
+            "workspace/activity/ledger/20261216/call_x".to_string(),
+            "workspace/decisions/a".to_string(),
+            "workspace/decisions/b".to_string(),
+        ];
+        let mut covered = std::collections::HashSet::new();
+        covered.insert("workspace/decisions/a".to_string());
+        covered.insert("workspace/activity/ledger/20261216/call_x".to_string());
+        let (knowledge, telemetry, covered_knowledge) = coverage_split(&all, &covered);
+        assert_eq!(knowledge, 2);
+        assert_eq!(telemetry, 1);
+        assert_eq!(
+            covered_knowledge, 1,
+            "a covered telemetry row must not count as knowledge"
         );
     }
 }

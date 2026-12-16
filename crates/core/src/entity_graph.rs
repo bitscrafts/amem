@@ -262,6 +262,35 @@ impl GraphBuilder {
         }
     }
 
+    /// Seed a builder from an existing graph so new items fold onto it (DEF-005 / NEED-003): the
+    /// incremental path an idle-hour maintenance runner uses instead of rebuilding the whole graph.
+    ///
+    /// Reconstructing the builder's maps from the finished records makes the merge produce exactly what
+    /// one run over all items would produce (`an_incremental_merge_over_a_seeded_builder_matches_a_full_rebuild`).
+    pub fn from_graph(entities: &[EntityRecord], relations: &[RelationRecord]) -> Self {
+        let mut b = Self::new();
+        for e in entities {
+            let key = graph_key(&e.name);
+            if key.is_empty() {
+                continue;
+            }
+            b.entities.insert(key.clone(), e.clone());
+            let set = b.items_by_entity.entry(key).or_default();
+            for it in &e.items {
+                set.insert(it.clone());
+            }
+        }
+        for r in relations {
+            let id = RelationRecord::edge_id(&r.source, &r.target, &r.description, &r.kind);
+            b.relations.insert(id.clone(), r.clone());
+            let set = b.items_by_relation.entry(id).or_default();
+            for it in &r.items {
+                set.insert(it.clone());
+            }
+        }
+        b
+    }
+
     /// Finalise: attach item provenance, compute degrees, drop dangling edges.
     ///
     /// A relation whose endpoint is not a known entity is DROPPED and counted —
@@ -496,5 +525,74 @@ mod tests {
             !without.is_described(),
             "a name alone adds a hop, not knowledge"
         );
+    }
+
+    #[test]
+    fn an_incremental_merge_over_a_seeded_builder_matches_a_full_rebuild() {
+        // DEF-005: the incremental path (seed with the existing graph, fold the new items) must equal
+        // the full rebuild over every item. A graph already holding item/a + item/b, then item/c and
+        // item/d folded in, compares byte-for-byte with one builder fed all four.
+        let items = [
+            (
+                "item/a",
+                vec![
+                    e("Pi", "TOOL", "an agent CLI"),
+                    e("Ollama", "TOOL", "the provider"),
+                ],
+                vec![r("Pi", "Ollama", "pi uses ollama", 0.6)],
+            ),
+            (
+                "item/b",
+                vec![
+                    e("Pi", "TOOL", "wraps llama.cpp"),
+                    e("llama.cpp", "TOOL", "local inference"),
+                ],
+                vec![r("Pi", "llama.cpp", "pi runs local models", 0.7)],
+            ),
+            (
+                "item/c",
+                vec![
+                    e("Ollama", "TOOL", "cloud and local"),
+                    e("llama.cpp", "TOOL", "GGUF"),
+                ],
+                vec![r("Ollama", "llama.cpp", "ollama wraps llama.cpp", 0.5)],
+            ),
+            (
+                "item/d",
+                vec![
+                    e("Pi", "TOOL", "an agent CLI"),
+                    e("Hermes", "TOOL", "the agent"),
+                ],
+                vec![r("Hermes", "Pi", "hermes drives pi", 0.9)],
+            ),
+        ];
+        let mut full = GraphBuilder::new();
+        for (k, es, rs) in &items {
+            full.add_item(k, es, rs);
+        }
+        let (fe, fr, fs) = full.finish();
+
+        let mut first = GraphBuilder::new();
+        for (k, es, rs) in &items[..2] {
+            first.add_item(k, es, rs);
+        }
+        let (be, br, _) = first.finish();
+        let mut inc = GraphBuilder::from_graph(&be, &br);
+        for (k, es, rs) in &items[2..] {
+            inc.add_item(k, es, rs);
+        }
+        let (ie, ir, is) = inc.finish();
+
+        assert_eq!(
+            format!("{fe:?}"),
+            format!("{ie:?}"),
+            "entities must match a full rebuild"
+        );
+        assert_eq!(
+            format!("{fr:?}"),
+            format!("{ir:?}"),
+            "relations must match a full rebuild"
+        );
+        assert_eq!(fs, is, "stats must match");
     }
 }

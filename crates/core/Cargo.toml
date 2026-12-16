@@ -132,6 +132,12 @@ name = "entity_eval"
 path = "examples/entity_eval.rs"
 required-features = ["entity-graph", "llm"]
 
+# Q3 / NEED-014: the concept-graph reader vs plain hybrid search on a gold set.
+[[example]]
+name = "concept_graph_eval"
+path = "examples/concept_graph_eval.rs"
+required-features = ["fastembed-onnx"]
+
 # Graded-answer eval (G5) and its frozen question generator. Skip by default.
 [[example]]
 name = "entity_grade"
