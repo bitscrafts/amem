@@ -192,6 +192,10 @@ pub struct FileFactsUpdate {
     pub path: String,
     pub sha256: String,
     pub facts: FileFacts,
+    /// The extractor version that produced `facts` (DEF-025). `serde(default)` = 0 for a client that
+    /// predates the field, so an old client is refused instead of downgrading a file's facts.
+    #[serde(default)]
+    pub extractor_version: u32,
 }
 
 /// The CLIENT half of the remote index: walk `root`, hash every file, parse only the ones the server does
@@ -231,6 +235,7 @@ pub fn collect_updates(
                     path: rel.clone(),
                     sha256: sha.clone(),
                     facts: amem_codeidx::parse_rust(rel, &text),
+                    extractor_version: EXTRACTOR_VERSION,
                 }
             })
             .collect()
@@ -256,6 +261,20 @@ pub fn apply_file_facts(
 ) -> Result<IndexReport> {
     let started = std::time::Instant::now();
     let parse_started = std::time::Instant::now();
+    // DEF-025: refuse facts produced by a different extractor version. An older client used to be able to
+    // downgrade a file's facts (they were stored labelled with the SERVER's version, so no later run saw
+    // the mismatch and the file was never reparsed); a newer client's facts would be labelled with the
+    // older server's version and misread after an upgrade. Only the same version is accepted.
+    if let Some(up) = updates
+        .iter()
+        .find(|u| u.extractor_version != EXTRACTOR_VERSION)
+    {
+        return Err(crate::error::Error::InvalidConfig(format!(
+            "facts for {} were produced by extractor version {}, the server runs {}: reindex with a \
+             client of the same version (the payload was refused, nothing was written)",
+            up.path, up.extractor_version, EXTRACTOR_VERSION
+        )));
+    }
     let previous = store.code_files_for_repo(repo)?;
     let mut facts: BTreeMap<String, FileFacts> = BTreeMap::new();
     let mut shas: BTreeMap<String, String> = BTreeMap::new();

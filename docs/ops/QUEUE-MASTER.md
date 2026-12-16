@@ -372,3 +372,9 @@ Report: `docs/ops/OPUS-REVIEW-rereview-2026-12-16.md` (session `b6495153-…`, r
 |---|---|---|---|---|
 | **NEED-014 (part 2a)** | `ConceptGraph::rebuild_from_items` no longer goes through `index_item`'s petgraph `find_edge` (linear scan per pair): it does the same df / live_items / retired-hub bookkeeping over hash maps keyed by packed (u32, u32) ids and builds the DiGraph once at the end. Measured on the 42 727-item copy: `elapsed_s=14` (was 106), **identical graph** `nodes=582844 edges=6263411`; live boot: listening then background rebuild, health 0.6 ms throughout | **closed** 2026-12-16 | parity: node/edge counts equal to the pre-change build; `integration_graph_derived` 5/5; graph unit tests 36/36 | `crates/core/src/graph.rs` |
 | **NEED-014 (part 2b)** | Still open: RSS with the graph loaded is ~1.1 GB on the live store (6.3 M edges); the lexical lane's retrieval-quality gates (G1/G2/G3, 2026-09-25) remain unaddressed | **open** | memory bounded; a gate run of the lexical lane | — |
+
+### 2026-12-16 (DEF-025 — refuse facts from another extractor version)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **DEF-025** | `FileFactsUpdate.extractor_version` (serde default 0 = a client that predates the field); `apply_file_facts` refuses any update whose version differs from `EXTRACTOR_VERSION` with `InvalidConfig` (HTTP 400) before touching the store, so an older client can no longer downgrade a file's facts (they used to be stored labelled with the SERVER's version, hiding the mismatch forever) and a newer client's facts are not mislabelled either. `collect_updates` sends the version | **closed** 2026-12-16 | `an_update_from_another_extractor_version_is_refused_and_writes_nothing` (older, missing/0, newer refused and store empty; same version accepted as control); `code_index` 19/19 | `crates/core/src/code_index.rs` |

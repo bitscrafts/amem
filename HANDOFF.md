@@ -1,5 +1,10 @@
 # HANDOFF — amem
 
+> **2026-12-16 (DEF-025).** `POST /v1/code/:repo/facts` refuses payloads whose `extractor_version` differs from
+> the server's `EXTRACTOR_VERSION` (400, nothing written); `collect_updates` sends the version and a client
+> that predates the field sends 0 and is refused. Closes the downgrade path where old-client facts were stored
+> labelled with the server's version.
+
 > **2026-12-16 (NEED-014 part 2a).** `ConceptGraph::rebuild_from_items` rewritten without `find_edge`
 > (hash-map pair counts keyed by packed u32 ids, one DiGraph build at the end): copy measurement 106 s → **14 s**,
 > identical graph (582 844 nodes / 6 263 411 edges). Live rebuild now ~15 s after listening, in background.

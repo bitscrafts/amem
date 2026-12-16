@@ -396,7 +396,13 @@ async fn code_index_routes_accept_facts_and_report_files() {
 
     let facts = parse_rust("src/lib.rs", "pub fn a() { b(); }\npub fn b() {}\n");
     let body = serde_json::json!({
-        "updates": [{"path": "src/lib.rs", "sha256": "sha-a", "facts": facts}],
+        "updates": [{
+            "path": "src/lib.rs",
+            "sha256": "sha-a",
+            "facts": facts,
+            // DEF-025: the payload carries the extractor version the facts were produced by.
+            "extractor_version": agent_memory_core::code_index::EXTRACTOR_VERSION
+        }],
         "deleted": []
     });
     let resp = router

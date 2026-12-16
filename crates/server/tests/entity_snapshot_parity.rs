@@ -252,6 +252,7 @@ async fn mentions_bridge_links_a_corpus_entity_to_the_code_symbol_it_names() {
         path: "src/lib.rs".to_string(),
         sha256: "sha-ollama".to_string(),
         facts,
+        extractor_version: agent_memory_core::code_index::EXTRACTOR_VERSION,
     };
     memory
         .code_index_apply("demo", vec![update], Vec::new())

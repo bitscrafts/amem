@@ -752,3 +752,59 @@ fn a_case_of_edge_is_only_written_when_its_enum_entity_exists() {
         "the index stays consistent"
     );
 }
+
+#[test]
+fn an_update_from_another_extractor_version_is_refused_and_writes_nothing() {
+    // DEF-025: a client older than the server used to be able to downgrade a file's facts — they were
+    // stored labelled with the SERVER's version, so no later run saw the mismatch and the file was never
+    // reparsed. The payload is now refused (and nothing is written) unless the versions are equal.
+    let repo = tmp("repo-version");
+    sample_files(&repo);
+    let store = tmp("store-version");
+    let s = RedbStore::open(&store).expect("open");
+    let (mut updates, deleted) =
+        code_index::collect_updates(&repo, &Default::default()).expect("collect");
+    assert!(!updates.is_empty());
+    let current = agent_memory_core::code_index::EXTRACTOR_VERSION;
+
+    // older client (and a client that predates the field: serde default 0)
+    for stale in [current.saturating_sub(1), 0] {
+        for up in updates.iter_mut() {
+            up.extractor_version = stale;
+        }
+        let err = code_index::apply_file_facts(&s, "demo", &updates, &deleted)
+            .expect_err("an older extractor version must be refused");
+        assert!(
+            err.to_string().contains("extractor version"),
+            "the refusal names the version: {err}"
+        );
+        assert!(
+            s.code_files_for_repo("demo").expect("files").is_empty(),
+            "nothing was written for extractor version {stale}"
+        );
+    }
+    // a newer client is refused too (the server would label newer facts with its own, older version)
+    for up in updates.iter_mut() {
+        up.extractor_version = current + 1;
+    }
+    assert!(
+        code_index::apply_file_facts(&s, "demo", &updates, &deleted).is_err(),
+        "a newer extractor version must be refused"
+    );
+    assert!(s.code_files_for_repo("demo").expect("files").is_empty());
+
+    // the same version is accepted (control: the rule must not refuse the normal path)
+    for up in updates.iter_mut() {
+        up.extractor_version = current;
+    }
+    let report = code_index::apply_file_facts(&s, "demo", &updates, &deleted).expect("apply");
+    assert!(
+        report.files > 0,
+        "the current client is accepted: {report:?}"
+    );
+    let files = s.code_files_for_repo("demo").expect("files");
+    assert!(
+        files.values().all(|st| st.extractor == current),
+        "stored states carry the client's version"
+    );
+}
