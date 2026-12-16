@@ -29,6 +29,13 @@ use crate::store::RedbStore;
 /// The extractor's surface, re-exported so callers (server routes, CLI, tests) name one crate.
 pub use amem_codeidx::{FileFacts, parse_rust, sha256_hex, walk_rust};
 
+/// The version of the extractor the stored facts were produced by (DEF-022, 2026-12-16).
+///
+/// The facts cache is keyed by the file's sha256; a change to the PARSER does not change a file's bytes, so
+/// without this version a parser fix (e.g. visiting match guards) would never reach a file that does not
+/// change again. A state whose version differs is treated as changed: the client reparses it and sends it.
+pub const EXTRACTOR_VERSION: u32 = 2;
+
 /// One indexed file: its content hash, the extractor's facts, and the rows it owns.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CodeFileState {
@@ -37,6 +44,9 @@ pub struct CodeFileState {
     pub facts: FileFacts,
     pub entity_keys: Vec<String>,
     pub relation_ids: Vec<String>,
+    /// Which extractor produced `facts` (0 for a state written before the field existed).
+    #[serde(default)]
+    pub extractor: u32,
 }
 
 /// What one `amem index` run did. Counts are reported, never rounded away.
@@ -100,6 +110,7 @@ pub fn index_repo(store: &RedbStore, root: &Path, repo: &str) -> Result<IndexRep
         shas.insert(rel.clone(), sha.clone());
         if let Some(old) = previous.get(rel)
             && old.sha256 == sha
+            && old.extractor == EXTRACTOR_VERSION
             && !old.facts.symbols.is_empty()
         {
             facts.insert(rel.clone(), old.facts.clone());
@@ -292,6 +303,7 @@ fn finish_index(
                 facts: f.clone(),
                 entity_keys: want_e,
                 relation_ids: want_r,
+                extractor: EXTRACTOR_VERSION,
             },
         );
     }
@@ -469,12 +481,15 @@ fn crate_root_of(rel: &str) -> &str {
     }
 }
 
-/// A callable candidate: its node name, the file that defines it, and that file's crate root.
+/// A callable candidate: its node name, the file that defines it, that file's crate root, and whether it
+/// is a method (`impl` member) — a free call cannot reach a method and a method call cannot reach a free
+/// function, so the two shapes resolve against disjoint candidate sets (F9, 2026-12-16).
 #[derive(Clone)]
 struct Candidate {
     node: String,
     file: String,
     crate_root: String,
+    is_method: bool,
 }
 
 /// Turn per-file facts into the entities and typed relations the store holds (F9/F10, 2026-12-15).
@@ -502,6 +517,7 @@ fn build_graph(repo: &str, facts: &BTreeMap<String, FileFacts>) -> BuiltGraph {
                     node: symbol_node(repo, rel, &s.path),
                     file: rel.clone(),
                     crate_root: root.clone(),
+                    is_method: s.kind == "method",
                 });
             }
         }
@@ -636,18 +652,35 @@ fn build_graph(repo: &str, facts: &BTreeMap<String, FileFacts>) -> BuiltGraph {
             if call.caller.is_empty() {
                 continue;
             }
-            let Some(all) = callables.get(call.name.as_str()) else {
+            // A method call (`x.foo()`) resolves only against methods, a free call only against free
+            // functions: `trash.join(..)` on a PathBuf used to resolve to the one repo `fn join` in another
+            // crate (F9, measured 2026-12-16 on orki-ng's `gc::retire`).
+            let want_method = call.method;
+            let all: Vec<&Candidate> = match callables.get(call.name.as_str()) {
+                Some(v) => v.iter().filter(|c| c.is_method == want_method).collect(),
+                None => Vec::new(),
+            };
+            if all.is_empty() {
                 g.unresolved_calls += 1;
                 continue;
+            }
+            // tiers: same file -> (free calls only: an imported file) -> the caller's crate -> unique repo-wide.
+            // A method call has no import tier: the receiver's type is not named by the `use` list.
+            let same_file: Vec<&Candidate> =
+                all.iter().filter(|c| c.file == *rel).copied().collect();
+            let from_import: Vec<&Candidate> = if want_method {
+                Vec::new()
+            } else {
+                all.iter()
+                    .filter(|c| imported.iter().any(|i| i == &c.file))
+                    .copied()
+                    .collect()
             };
-            // tiers: same file -> an imported file -> the caller's crate -> unique across the repo
-            let same_file: Vec<&Candidate> = all.iter().filter(|c| c.file == *rel).collect();
-            let from_import: Vec<&Candidate> = all
+            let same_crate: Vec<&Candidate> = all
                 .iter()
-                .filter(|c| imported.iter().any(|i| i == &c.file))
+                .filter(|c| c.crate_root == own_root)
+                .copied()
                 .collect();
-            let same_crate: Vec<&Candidate> =
-                all.iter().filter(|c| c.crate_root == own_root).collect();
             let pool: Vec<&Candidate> = if same_file.len() == 1 {
                 same_file
             } else if from_import.len() == 1 {
@@ -655,7 +688,7 @@ fn build_graph(repo: &str, facts: &BTreeMap<String, FileFacts>) -> BuiltGraph {
             } else if same_crate.len() == 1 {
                 same_crate
             } else if all.len() == 1 {
-                all.iter().collect()
+                all.clone()
             } else if !same_file.is_empty() {
                 same_file
             } else if !from_import.is_empty() {

@@ -290,3 +290,10 @@ Post-deploy: `phase=ready`, 42 097 items, `canary` OK, `scope=bogus` → 400, wa
 | id | what | state | criterion | evidence |
 |---|---|---|---|---|
 | **NEED-010** | Bridge edges `mentions`: a corpus entity that names a code symbol (its normalised name equals the symbol's last path segment, ≥3 chars) gets a `mentions` relation to it carrying up to 3 of the entity's item keys; rebuilt after every code-index apply (`code_index::mentions_for` + `RedbStore::replace_mentions`); corpus readers unchanged (`related` only) | **closed** 2026-12-16 | `mentions_bridge_links_a_corpus_entity_to_the_code_symbol_it_names` (server) + `mentions_for_links_a_corpus_entity_to_the_symbol_whose_tail_it_names` (core): the edge exists in navigation and no `code` topic appears | `crates/core/src/code_index.rs`, `crates/core/src/store/redb_store.rs`, `crates/server/tests/entity_snapshot_parity.rs` |
+
+### 2026-12-16 (F9-next + DEF-022)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **F9-next** | Call resolution by call shape: method calls resolve only against methods (`same file → crate → unique`), free calls against free functions (`same file → imported file → crate → unique`); the extractor now visits match-arm guards | **closed** 2026-12-16 | callers recall 0.918 → **0.934** (57/61), extras 0; `retire` no longer points at `rust::scopes::join` and reaches `is_cross_device` | `a_method_call_does_not_resolve_to_a_free_function_and_resolves_same_file`, `a_call_in_a_match_guard_is_recorded`, F15 doc §3 |
+| **DEF-022** | Facts cache was keyed by sha256 only: a PARSER fix never reached a file that does not change again. `CodeFileState.extractor` + `EXTRACTOR_VERSION = 2`; a mismatched state is reparsed (server reports its version on `GET /v1/code/:repo/files`) | **closed** 2026-12-16 | `stored_states_carry_the_extractor_version`; route test asserts `extractor_version` in the response | `crates/core/src/code_index.rs`, `crates/server/src/routes/code.rs` |

@@ -203,6 +203,25 @@ fn two_repos_share_one_store_without_touching_each_other() {
 }
 
 #[test]
+fn stored_states_carry_the_extractor_version() {
+    // DEF-022: facts are cached by sha256; without the extractor version in the state a parser fix would
+    // never reach a file that does not change again. A state written now carries the current version.
+    let (repo, store) = sample_repo();
+    index(&store, &repo, "demo");
+    let s = RedbStore::open(&store).expect("open");
+    let files = s.code_files_for_repo("demo").expect("code_files");
+    assert!(!files.is_empty());
+    for (path, st) in &files {
+        assert_eq!(
+            st.extractor,
+            agent_memory_core::code_index::EXTRACTOR_VERSION,
+            "state for {path} has extractor {}",
+            st.extractor
+        );
+    }
+}
+
+#[test]
 fn no_item_is_written_for_a_code_file() {
     // F7: a raw ITEMS row would bypass every index and the vector table, and a Global item could
     // surface in every topic's search.
@@ -408,5 +427,53 @@ fn mentions_for_links_a_corpus_entity_to_the_symbol_whose_tail_it_names() {
     assert_eq!(
         edges[0].items,
         vec!["workspace/decisions/ollama".to_string()]
+    );
+}
+
+#[test]
+fn a_method_call_does_not_resolve_to_a_free_function_and_resolves_same_file() {
+    // F9-next: `v.join()` is a METHOD call; it must not resolve to the free `fn join` in another module.
+    // A method defined in the same file still resolves (the one case where the receiver's type is known).
+    let repo = tmp("repo-methods");
+    let store = tmp("store-methods");
+    write(
+        &repo,
+        "crates/demo/src/lib.rs",
+        "pub mod util;\n\npub struct S;\n\nimpl S {\n    pub fn new() -> S { S }\n    pub fn ping(&self) {}\n    pub fn run(&self) { self.ping(); }\n}\n\npub fn go() {\n    let s = S::new();\n    s.run();\n    let _ = util::join();\n    let v: Vec<i32> = vec![];\n    let _ = v.join();\n}\n",
+    );
+    write(
+        &repo,
+        "crates/demo/src/util.rs",
+        "pub fn join() -> i32 {\n    1\n}\n",
+    );
+    let s = RedbStore::open(&store).expect("open");
+    code_index::index_repo(&s, &repo, "demo").expect("index");
+    let (_entities, rels) = s.dump_entity_graph().expect("dump");
+    let calls: Vec<(String, String)> = rels
+        .iter()
+        .filter(|r| r.kind == "calls")
+        .map(|r| (r.source.clone(), r.target.clone()))
+        .collect();
+    let file = "demo:crates/demo/src/lib.rs";
+    let join_node = "demo:crates/demo/src/util.rs::util::join";
+    assert!(
+        calls
+            .iter()
+            .any(|(s, t)| s == &format!("{file}::go") && t == join_node),
+        "the free call `util::join()` must resolve; calls: {calls:?}"
+    );
+    let false_positive = calls
+        .iter()
+        .filter(|(s, t)| t == join_node && s.contains("::run"))
+        .count();
+    assert_eq!(
+        false_positive, 0,
+        "a method call `v.join()` must not resolve to the free fn join; calls: {calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|(s, t)| s.ends_with("::S::run") && t.ends_with("::S::ping")),
+        "a same-file method call `self.ping()` must resolve; calls: {calls:?}"
     );
 }

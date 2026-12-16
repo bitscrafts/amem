@@ -417,6 +417,11 @@ impl<'a> Cx<'a> {
             syn::Expr::Match(m) => {
                 self.visit_expr(&m.expr);
                 for arm in &m.arms {
+                    // The GUARD is a call site too: `Err(e) if is_cross_device(&e) => …` was invisible
+                    // before (2026-12-16, F9): the guard expression was never visited.
+                    if let Some((_, guard)) = &arm.guard {
+                        self.visit_expr(guard);
+                    }
                     self.visit_expr(&arm.body);
                 }
             }
@@ -602,6 +607,29 @@ fn collect_use(tree: &syn::UseTree, prefix: String, out: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_call_in_a_match_guard_is_recorded() {
+        // F9-next (2026-12-16): `Err(e) if is_cross_device(&e) => …` was invisible — the arm guard was
+        // never visited, so orki's callers of `is_cross_device` had a caller the amem graph did not know.
+        let f = parse_rust(
+            "crates/x/src/gc.rs",
+            "fn is_cross_device(e: i32) -> bool { e == 1 }\n\
+             pub fn retire(e: i32) -> i32 {\n\
+                 match e {\n\
+                     x if is_cross_device(x) => 1,\n\
+                     _ => 0,\n\
+                 }\n\
+             }\n",
+        );
+        assert!(
+            f.calls
+                .iter()
+                .any(|c| c.name == "is_cross_device" && c.caller.ends_with("retire")),
+            "the guard call must be recorded; calls: {:?}",
+            f.calls
+        );
+    }
 
     #[test]
     fn module_of_strips_src_and_handles_mod_lib_main() {

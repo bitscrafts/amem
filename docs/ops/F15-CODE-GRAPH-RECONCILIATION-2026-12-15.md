@@ -53,6 +53,12 @@ edges of the same symbol (`amem graph node '<repo>:<file>::<mod>::<fn>'`); a cal
 |---|---|---|---|---|
 | before F11 (lowercased identity, live 79ab640) | 27 | 61 | 47 | **0.770** |
 | after F11 (case-preserving `graph_key`) | 27 | 61 | 56 | **0.918** |
+| after F9-next (match guards visited; method calls resolve only against methods) | 27 | 61 | 57 | **0.934** |
+
+F9-next also removed the false positives in the sample: before it, `gc::retire` had an out `calls` edge to
+`orki-graph::rust::scopes::join` (a `trash.join(..)` method call resolved to the one repo `fn join`); now the
+same file resolves to `is_cross_device` (the match-guard call) and no extra edges remain (`extra: 0`).
+`calls` edges went 6 783 → 5 983 (the method false positives), `unresolved_calls` 13 672 → 15 036 (honest).
 
 The bar was recall ≥ 0.90 → **met after F11**. Every one of the 14 misses before F11 was a pure case
 difference (`sqlite::SqliteStore::open_ro` vs `sqlite::sqlitestore::open_ro`), i.e. F11 itself.
@@ -61,11 +67,13 @@ The 5 misses after F11, named:
 
 | symbol | missed caller | class |
 |---|---|---|
-| `orki::gc::is_cross_device` | `gc.rs` `gc::retire` | call site is a method/associated call (`x.retire()`) — our resolver tiers did not reach it (name reused across types) |
-| `orki::loopstep::last_seq` | `loopstep.rs` `loopstep::step` | same class |
-| `orki::post::run8` | `post.rs` `post::cleanup` | call site inside a closure/argument position; our macro-body scanner does not see it |
-| `orki::tests::mixed_t::rp` | `mixed_t.rs` `tests::mixed_t::cw_dirty_tail_is_still_inconclusive` | caller inside a `#[cfg(test)]` module: the caller's `path` in amem carries the `tests::mixed_t` module but the edge was not resolved (ambiguous name) |
+| `orki::loopstep::last_seq` | `loopstep.rs` `loopstep::step` | call site in a method/associated form; still unresolved after F9-next |
+| `orki::post::run8` | `post.rs` `post::cleanup` | call site inside a closure/argument position |
+| `orki::tests::mixed_t::rp` | `mixed_t.rs` `tests::mixed_t::cw_dirty_tail_is_still_inconclusive` | caller inside a `#[cfg(test)]` module, ambiguous name |
 | `orki::tests::mixed_t::imp` | same | same |
+
+(`orki::gc::is_cross_device` ← `gc::retire` was the fifth miss and is closed by F9-next: the call sits in a
+match guard, which the extractor did not visit.)
 
 No false positives were produced in the sample (`extra` empty for every symbol).
 

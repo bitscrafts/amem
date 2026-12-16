@@ -43,6 +43,9 @@ fn check_repo(repo: &str) -> Result<(), ApiError> {
 #[derive(Debug, Serialize)]
 pub struct FilesResponse {
     pub repo: String,
+    /// The extractor version the stored facts were produced by (DEF-022): a client whose own version differs
+    /// must reparse EVERY file, because the parser changed while the bytes did not.
+    pub extractor_version: u32,
     /// repo-relative path -> sha256 of the bytes the server has facts for
     pub files: std::collections::BTreeMap<String, String>,
 }
@@ -55,7 +58,11 @@ pub async fn code_files(
     graph_enabled(&state)?;
     check_repo(&repo)?;
     let files = state.memory.code_files_index(&repo).await?;
-    Ok(Json(FilesResponse { repo, files }))
+    Ok(Json(FilesResponse {
+        repo,
+        extractor_version: agent_memory_core::code_index::EXTRACTOR_VERSION,
+        files,
+    }))
 }
 
 #[derive(Debug, Deserialize)]

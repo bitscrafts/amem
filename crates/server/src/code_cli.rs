@@ -145,10 +145,19 @@ fn run_remote(root: &Path, repo: &str, base_url: &str, token: Option<&str>, json
             }
             #[derive(serde::Deserialize)]
             struct FilesResponse {
+                #[serde(default)]
+                extractor_version: u32,
                 files: std::collections::BTreeMap<String, String>,
             }
             let known = match resp.json::<FilesResponse>().await {
-                Ok(f) => f.files,
+                Ok(f) if f.extractor_version == code_index::EXTRACTOR_VERSION => f.files,
+                Ok(_) => {
+                    // the server's facts came from an older extractor: reparse everything (DEF-022)
+                    eprintln!(
+                        "extractor version differs from the server's: reparsing all files (DEF-022)"
+                    );
+                    std::collections::BTreeMap::new()
+                }
                 Err(e) => {
                     eprintln!("FATAL: GET {url} returned unreadable JSON: {e}");
                     return 2;
