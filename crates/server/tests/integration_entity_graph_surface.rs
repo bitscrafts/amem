@@ -456,6 +456,7 @@ async fn code_index_routes_accept_facts_and_report_files() {
 
     // the code node is addressable through the navigation route after the ingestion
     let resp = router
+        .clone()
         .oneshot(
             Request::builder()
                 .uri("/v1/graph/node/demo%3Asrc%2Flib.rs%3A%3Aa")
@@ -468,5 +469,39 @@ async fn code_index_routes_accept_facts_and_report_files() {
         resp.status(),
         StatusCode::OK,
         "the ingested code node is navigable"
+    );
+
+    // DELETE /v1/code/:repo is the repair path: every code row the repo owns goes, and the node that was
+    // navigable a moment ago is gone
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/v1/code/demo")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "purge answers 200");
+    let purged = body_json(resp).await;
+    assert!(
+        purged["rows_removed"].as_u64().unwrap_or(0) >= 3,
+        "purge reports what it removed: {purged}"
+    );
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .uri("/v1/graph/node/demo%3Asrc%2Flib.rs%3A%3Aa")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::NOT_FOUND,
+        "the purged code node is gone from navigation"
     );
 }

@@ -477,3 +477,94 @@ fn a_method_call_does_not_resolve_to_a_free_function_and_resolves_same_file() {
         "a same-file method call `self.ping()` must resolve; calls: {calls:?}"
     );
 }
+
+#[test]
+fn a_state_written_before_the_extractor_field_still_reads_back() {
+    // bincode is positional: adding `extractor` made every 5-field state undecodable, the reader's
+    // `if let Ok` dropped them silently, and the rows they owned were orphaned (2026-12-16). The V1
+    // fallback reads such a state with extractor = 0 (which forces the next index to reparse the file);
+    // the current encoding is JSON so a future field reads back with #[serde(default)].
+    #[derive(serde::Serialize)]
+    struct V1 {
+        sha256: String,
+        item_key: String,
+        facts: agent_memory_core::code_index::FileFacts,
+        entity_keys: Vec<String>,
+        relation_ids: Vec<String>,
+    }
+    let v1 = V1 {
+        sha256: "sha".to_string(),
+        item_key: "code/demo/src/lib.rs".to_string(),
+        facts: Default::default(),
+        entity_keys: vec!["k".to_string()],
+        relation_ids: vec!["r".to_string()],
+    };
+    let bytes = bincode::serialize(&v1).expect("bincode");
+    let st = agent_memory_core::code_index::decode_code_file_state(&bytes).expect("V1 reads back");
+    assert_eq!(st.extractor, 0, "a pre-extractor state carries version 0");
+    assert_eq!(st.sha256, "sha");
+
+    let cur = agent_memory_core::code_index::CodeFileState {
+        sha256: "sha2".to_string(),
+        item_key: "code/demo/src/lib.rs".to_string(),
+        facts: Default::default(),
+        entity_keys: vec![],
+        relation_ids: vec![],
+        extractor: agent_memory_core::code_index::EXTRACTOR_VERSION,
+    };
+    let json = agent_memory_core::code_index::encode_code_file_state(&cur).expect("encode");
+    let back =
+        agent_memory_core::code_index::decode_code_file_state(&json).expect("json reads back");
+    assert_eq!(
+        back.extractor,
+        agent_memory_core::code_index::EXTRACTOR_VERSION
+    );
+    assert_eq!(back.sha256, "sha2");
+
+    assert!(
+        agent_memory_core::code_index::decode_code_file_state(b"not a state").is_err(),
+        "an undecodable state must be an ERROR, never a silent skip"
+    );
+}
+
+#[test]
+fn purge_removes_one_repo_and_leaves_the_other_alone() {
+    let repo_a = tmp("repo-purge-a");
+    let repo_b = tmp("repo-purge-b");
+    let store = tmp("store-purge");
+    write(
+        &repo_a,
+        "crates/demo/src/lib.rs",
+        "pub fn aaa() -> i32 {\n    1\n}\n",
+    );
+    write(
+        &repo_b,
+        "crates/demo/src/lib.rs",
+        "pub fn bbb() -> i32 {\n    2\n}\n",
+    );
+    let s = RedbStore::open(&store).expect("open");
+    code_index::index_repo(&s, &repo_a, "alpha").expect("a");
+    code_index::index_repo(&s, &repo_b, "beta").expect("b");
+    let removed = s.purge_code_repo("alpha").expect("purge");
+    assert!(
+        removed >= 4,
+        "entities + relations + state removed, got {removed}"
+    );
+    let (entities, rels) = s.dump_entity_graph().expect("dump");
+    assert!(
+        !entities.iter().any(|e| e.name.starts_with("alpha:")),
+        "alpha entities gone: {:?}",
+        entities.iter().map(|e| &e.name).collect::<Vec<_>>()
+    );
+    assert!(
+        !rels
+            .iter()
+            .any(|r| r.source.starts_with("alpha:") || r.target.starts_with("alpha:"))
+    );
+    assert!(
+        entities.iter().any(|e| e.name.starts_with("beta:")),
+        "beta must be untouched"
+    );
+    assert!(s.code_files_for_repo("alpha").expect("files").is_empty());
+    assert_eq!(s.code_files_for_repo("beta").expect("files").len(), 1);
+}

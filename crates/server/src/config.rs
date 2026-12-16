@@ -96,6 +96,10 @@ pub enum Command {
         /// Bearer token for the remote service, when it requires one.
         #[arg(long, env = "AGENT_MEMORY_TOKEN")]
         token: Option<String>,
+        /// Repair: DELETE every code row this repo owns BEFORE indexing it (orphaned rows from a state
+        /// that could not be read). The repo is fully re-established by the run that follows.
+        #[arg(long)]
+        purge: bool,
     },
 
     Metrics {

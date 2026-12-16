@@ -24,6 +24,7 @@ pub fn run(
     data_dir: Option<&Path>,
     base_url: Option<&str>,
     token: Option<&str>,
+    purge: bool,
 ) -> i32 {
     if !path.is_dir() {
         eprintln!(
@@ -54,7 +55,7 @@ pub fn run(
     };
 
     if let Some(base) = base_url {
-        return run_remote(&root, &repo_name, base, token, json);
+        return run_remote(&root, &repo_name, base, token, json, purge);
     }
 
     let Some(data_dir) = data_dir else {
@@ -77,6 +78,15 @@ pub fn run(
             return 2;
         }
     };
+    if purge {
+        match store.purge_code_repo(&repo_name) {
+            Ok(n) => eprintln!("purged: {n} stored code row(s) of `{repo_name}` removed (repair)"),
+            Err(e) => {
+                eprintln!("FATAL: purge failed: {e}");
+                return 2;
+            }
+        }
+    }
     match code_index::index_repo(&store, &root, &repo_name) {
         Ok(report) => {
             print_report(&report, json);
@@ -101,7 +111,14 @@ fn print_report(report: &IndexReport, json: bool) {
 }
 
 /// The remote path (F4): ask the server what it has, parse only what changed, send the facts.
-fn run_remote(root: &Path, repo: &str, base_url: &str, token: Option<&str>, json: bool) -> i32 {
+fn run_remote(
+    root: &Path,
+    repo: &str,
+    base_url: &str,
+    token: Option<&str>,
+    json: bool,
+    purge: bool,
+) -> i32 {
     let base = base_url.trim_end_matches('/').to_string();
     // `main` is a multi-thread tokio runtime, so a blocking call must step aside for the workers — AND the
     // current-thread runtime must be built and dropped INSIDE `block_in_place`: dropping a runtime in an async
@@ -129,6 +146,24 @@ fn run_remote(root: &Path, repo: &str, base_url: &str, token: Option<&str>, json
                 rb
             };
 
+            if purge {
+                let purl = format!("{base}/v1/code/{repo}");
+                match auth(client.delete(&purl)).send().await {
+                    Ok(r) if r.status().is_success() => {
+                        eprintln!("purged: every stored code row of `{repo}` was removed (repair)");
+                    }
+                    Ok(r) => {
+                        let code = r.status().as_u16();
+                        let body = r.text().await.unwrap_or_default();
+                        eprintln!("FATAL: DELETE {purl} -> {code}: {body}");
+                        return 2;
+                    }
+                    Err(e) => {
+                        eprintln!("FATAL: DELETE {purl} failed: {e}");
+                        return 2;
+                    }
+                }
+            }
             let url = format!("{base}/v1/code/{repo}/files");
             let resp = match auth(client.get(&url)).send().await {
                 Ok(r) => r,

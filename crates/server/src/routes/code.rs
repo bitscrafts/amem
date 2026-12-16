@@ -95,3 +95,22 @@ pub async fn code_apply(
         .await?;
     Ok(Json(report))
 }
+
+#[derive(Debug, Serialize)]
+pub struct PurgeResponse {
+    pub repo: String,
+    pub rows_removed: usize,
+}
+
+/// `DELETE /v1/code/:repo` — remove every code row this repo owns (entities, their relations, the
+/// `CODE_FILES` states). The repair path for a store whose state was unreadable: a lost `CodeFileState`
+/// puts the rows it owned out of reach of the delta write, so they can only be removed by prefix.
+pub async fn code_purge(
+    State(state): State<AppState>,
+    Path(repo): Path<String>,
+) -> Result<Json<PurgeResponse>, ApiError> {
+    graph_enabled(&state)?;
+    check_repo(&repo)?;
+    let rows_removed = state.memory.code_purge(&repo).await?;
+    Ok(Json(PurgeResponse { repo, rows_removed }))
+}

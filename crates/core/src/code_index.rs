@@ -36,6 +36,50 @@ pub use amem_codeidx::{FileFacts, parse_rust, sha256_hex, walk_rust};
 /// change again. A state whose version differs is treated as changed: the client reparses it and sends it.
 pub const EXTRACTOR_VERSION: u32 = 2;
 
+/// The 5-field shape a state had before `extractor` existed (2026-12-15). Used ONLY to read such a state
+/// back: bincode is positional, so adding a field made every previously stored state undecodable, and the
+/// reader's `if let Ok` silently dropped them - which orphaned every row they owned (2026-12-16).
+#[derive(Deserialize)]
+struct CodeFileStateV1 {
+    sha256: String,
+    item_key: String,
+    facts: FileFacts,
+    entity_keys: Vec<String>,
+    relation_ids: Vec<String>,
+}
+
+/// Encode a state for `CODE_FILES`: JSON, so that a field added later reads back with `#[serde(default)]`.
+pub fn encode_code_file_state(s: &CodeFileState) -> Result<Vec<u8>> {
+    Ok(serde_json::to_vec(s)?)
+}
+
+/// Decode a stored state: JSON (current), or bincode of the current struct, or bincode of the 5-field V1
+/// (with `extractor = 0`, which makes the next index reparse the file). An entry that matches NONE of the
+/// three is an ERROR, never a silent skip.
+pub fn decode_code_file_state(bytes: &[u8]) -> Result<CodeFileState> {
+    if let Ok(s) = serde_json::from_slice::<CodeFileState>(bytes) {
+        return Ok(s);
+    }
+    if let Ok(s) = bincode::deserialize::<CodeFileState>(bytes) {
+        return Ok(s);
+    }
+    match bincode::deserialize::<CodeFileStateV1>(bytes) {
+        Ok(v1) => Ok(CodeFileState {
+            sha256: v1.sha256,
+            item_key: v1.item_key,
+            facts: v1.facts,
+            entity_keys: v1.entity_keys,
+            relation_ids: v1.relation_ids,
+            extractor: 0,
+        }),
+        Err(e) => Err(crate::error::Error::Serialization(Box::new(
+            bincode::ErrorKind::Custom(format!(
+                "CODE_FILES state is neither JSON nor bincode (V1 or current): {e}"
+            )),
+        ))),
+    }
+}
+
 /// One indexed file: its content hash, the extractor's facts, and the rows it owns.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CodeFileState {

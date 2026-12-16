@@ -80,6 +80,7 @@ async fn main() -> anyhow::Result<()> {
                 data_dir,
                 base_url,
                 token,
+                purge,
             } => {
                 let code = agent_memory_server::code_cli::run(
                     path,
@@ -88,6 +89,7 @@ async fn main() -> anyhow::Result<()> {
                     data_dir.as_deref(),
                     base_url.as_deref(),
                     token.as_deref(),
+                    *purge,
                 );
                 std::process::exit(code);
             }

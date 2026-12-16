@@ -1574,6 +1574,82 @@ impl RedbStore {
     }
 
     /// Every indexed file's state for ONE repo, by repo-relative path.
+    /// Delete every code row this repo owns: its `CODE_*` entities, every relation touching one of them,
+    /// and its `CODE_FILES` states. Used to repair a store whose ownership was lost (a state that could not
+    /// be read put every row it owned out of reach of the delta write, 2026-12-16). Returns rows removed.
+    pub fn purge_code_repo(&self, repo: &str) -> Result<usize> {
+        use crate::entity_graph::{EntityRecord, RELATION_KIND_CALLS};
+        use crate::store::schema;
+        use redb::ReadableMultimapTable;
+        let wtx = self.db_handle().begin_write()?;
+        let mut removed = 0usize;
+        {
+            let mut et = wtx.open_table(schema::ENTITY)?;
+            let mut rt = wtx.open_table(schema::RELATION)?;
+            let mut re = wtx.open_multimap_table(schema::RELATION_BY_ENTITY)?;
+            let mut cf = wtx.open_table(schema::CODE_FILES)?;
+            let mut eti = wtx.open_multimap_table(schema::ENTITY_BY_ITEM)?;
+            let prefix = format!("{repo}:");
+            let mut keys: Vec<String> = Vec::new();
+            for row in et.iter()? {
+                let (k, v) = row?;
+                let Ok(e) = bincode::deserialize::<EntityRecord>(v.value()) else {
+                    if k.value().starts_with(&prefix) {
+                        keys.push(k.value().to_string());
+                    }
+                    continue;
+                };
+                if e.entity_type.starts_with("CODE_") && e.name.starts_with(&prefix) {
+                    keys.push(k.value().to_string());
+                }
+            }
+            let _ = RELATION_KIND_CALLS;
+            let mut rel_ids: Vec<String> = Vec::new();
+            for key in &keys {
+                for id in re.get(key.as_str())? {
+                    rel_ids.push(id?.value().to_string());
+                }
+            }
+            rel_ids.sort();
+            rel_ids.dedup();
+            for id in &rel_ids {
+                if let Ok(Some(v)) = rt.remove(id.as_str())
+                    && let Ok(rec) =
+                        bincode::deserialize::<crate::entity_graph::RelationRecord>(v.value())
+                {
+                    let _ = re.remove(rec.source.as_str(), id.as_str());
+                    let _ = re.remove(rec.target.as_str(), id.as_str());
+                    removed += 1;
+                }
+            }
+            for key in &keys {
+                if let Some(v) = et.remove(key.as_str())?
+                    && let Ok(e) = bincode::deserialize::<EntityRecord>(v.value())
+                {
+                    for item in &e.items {
+                        let _ = eti.remove(item.as_str(), key.as_str());
+                    }
+                    removed += 1;
+                }
+            }
+            let file_prefix = format!("{repo}\0");
+            let mut dead: Vec<String> = Vec::new();
+            for row in cf.iter()? {
+                let (k, _) = row?;
+                if k.value().starts_with(&file_prefix) {
+                    dead.push(k.value().to_string());
+                }
+            }
+            for k in dead {
+                if cf.remove(k.as_str())?.is_some() {
+                    removed += 1;
+                }
+            }
+        }
+        wtx.commit()?;
+        Ok(removed)
+    }
+
     pub fn code_files_for_repo(
         &self,
         repo: &str,
@@ -1589,11 +1665,8 @@ impl RedbStore {
                 let Some(rel) = key.strip_prefix(&prefix) else {
                     continue;
                 };
-                if let Ok(state) =
-                    bincode::deserialize::<crate::code_index::CodeFileState>(v.value())
-                {
-                    out.insert(rel.to_string(), state);
-                }
+                let state = crate::code_index::decode_code_file_state(v.value())?;
+                out.insert(rel.to_string(), state);
             }
         }
         Ok(out)
@@ -1683,7 +1756,10 @@ impl RedbStore {
             }
             for (path, state) in states {
                 let key = Self::code_file_key(repo, path);
-                cf.insert(key.as_str(), bincode::serialize(state)?.as_slice())?;
+                cf.insert(
+                    key.as_str(),
+                    crate::code_index::encode_code_file_state(state)?.as_slice(),
+                )?;
             }
         }
         wtx.commit()?;

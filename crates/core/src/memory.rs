@@ -274,6 +274,14 @@ pub trait MemoryService: Send + Sync {
         ))
     }
 
+    /// Remove every code row a repo owns (repair path, see `RedbStore::purge_code_repo`).
+    #[cfg(feature = "entity-graph")]
+    async fn code_purge(&self, _repo: &str) -> Result<usize> {
+        Err(crate::error::Error::Unsupported(
+            "code_purge: this MemoryService has no code index".to_string(),
+        ))
+    }
+
     /// spec-33 (F4): merge the client's facts into `repo`'s code index and rebuild the graph delta.
     ///
     /// Default reports [`crate::error::Error::Unsupported`] like the graph reads above.
@@ -1423,6 +1431,15 @@ impl AgentMemory {
                 .collect();
             Ok((map, oldest))
         })
+    }
+
+    /// Remove every code row one repo owns and reload the snapshot (repair path for lost ownership).
+    #[cfg(feature = "entity-graph")]
+    pub async fn code_purge(&self, repo: &str) -> Result<usize> {
+        let repo = repo.to_string();
+        let n = tokio::task::block_in_place(|| self.store.purge_code_repo(&repo))?;
+        let _ = self.reload_entity_graph();
+        Ok(n)
     }
 
     /// spec-33 (F4): apply a client's facts and swap the in-memory graph so the next read sees them.
@@ -2646,6 +2663,11 @@ impl MemoryService for AgentMemory {
         repo: &str,
     ) -> Result<(std::collections::BTreeMap<String, String>, u32)> {
         AgentMemory::code_files_index(self, repo).await
+    }
+
+    #[cfg(feature = "entity-graph")]
+    async fn code_purge(&self, repo: &str) -> Result<usize> {
+        AgentMemory::code_purge(self, repo).await
     }
 
     #[cfg(feature = "entity-graph")]

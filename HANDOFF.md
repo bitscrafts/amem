@@ -1,5 +1,11 @@
 # HANDOFF — amem
 
+> **2026-12-16 (F9-next + DEF-022 + DEF-023 + OPS-018).** Call resolution by call shape (method calls vs free
+> calls), match-arm guards visited (callers recall 0.918 → **0.934**, extras 0); `EXTRACTOR_VERSION` in the
+> facts cache with the oldest version served; and the bug the deploy exposed: positional bincode states from
+> the older shape were dropped silently and orphaned their rows — states are JSON now with a V1 fallback and
+> an error instead of a skip, plus `DELETE /v1/code/:repo` / `amem index --purge` to repair.
+
 > **2026-12-16 (NEED-010).** The bridge ("grafo no grafo"): a corpus entity whose name matches a code
 > symbol's last path segment (≥3 chars) gets a `mentions` edge to it carrying up to 3 of its item keys;
 > rebuilt after every code-index apply. Corpus readers still read `related` only, so nothing in the hook's
