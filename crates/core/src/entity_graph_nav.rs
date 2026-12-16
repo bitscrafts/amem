@@ -56,7 +56,7 @@ pub fn node_view(
     limit: usize,
 ) -> Option<NodeView> {
     let entity = entity_by_name(name, entities)?;
-    let key = crate::entity_graph::normalise(&entity.name);
+    let key = crate::entity_graph::graph_key(&entity.name);
 
     let (neighbours_out, truncated) = if depth == 0 {
         (Vec::new(), false)
@@ -121,7 +121,7 @@ pub fn shortest_path(
     max_visited: usize,
 ) -> PathView {
     let from_key = match entity_by_name(from, entities) {
-        Some(e) => crate::entity_graph::normalise(&e.name),
+        Some(e) => crate::entity_graph::graph_key(&e.name),
         None => {
             return PathView {
                 from: from.to_string(),
@@ -133,7 +133,7 @@ pub fn shortest_path(
             };
         }
     };
-    let to_key = crate::entity_graph::normalise(to);
+    let to_key = crate::entity_graph::graph_key(to);
 
     let mut frontier: Vec<String> = vec![from_key.clone()];
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();

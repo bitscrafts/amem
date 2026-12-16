@@ -276,3 +276,11 @@ Post-deploy: `phase=ready`, 42 097 items, `canary` OK, `scope=bogus` → 400, wa
 | **NEED-004** | Persist the HNSW index (boot rebuild 5.15 s for 39 964 vectors in release) | **open** | boot-to-ready ≤ 1 s | journal 22:03:12–18Z |
 | **DEF-019 / NEED-013** | Deterministic HNSW rebuild (gates #14/#18/#19: near-equal heads swap, up to 2 of 5 results replaced under load) | **open** | two rebuilds on the same vectors give the same top-k | `integration_persistence` comments 2026-12-15 |
 | **OPS-017** | Measure the write path (hook ledger row, `/v1/memory/…/insights`) before any storage-engine discussion | **open** | p50/p95 of the two writes | analysis §2.4 |
+
+### 2026-12-15 (night, F11 + F15)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **F11** | Code identity is case-sensitive: `graph_key(name)` = exact name for code nodes (`repo:path`, `repo:path::symbol`), `normalise` for corpus names; used in the store keys, snapshot `by_name`, edge endpoints, nav/reader/retrieval lookups | **closed** 2026-12-15 | `two_symbols_differing_only_by_case_are_two_entities` (`struct Widget` + `fn widget` are two nodes) and `graph_key_keeps_code_case_and_lowers_corpus_names` | `crates/core/src/entity_graph.rs`, `crates/core/tests/code_index.rs`; callers recall rose 0.770 → 0.918 |
+| **F15** | Named reconciliation vs `orki graph`: per-kind defs deltas (fn +47, method −11, struct/enum/impl +1 each, const +3, static +2, type +15; common sum +59), callers recall 0.918 on 27 sampled symbols (≥0.90 bar met), 5 misses named by class | **closed** 2026-12-15 | the table in the doc, measured on the same 316 files | `docs/ops/F15-CODE-GRAPH-RECONCILIATION-2026-12-15.md`; `IndexReport.symbol_kinds` |
+| **F9-next** | The 5 missed callers are method-call / test-module cases: a receiver-scope tier (type of `self`/receiver) would close them | **open** | recall ≥ 0.98 on the same sample | doc §3 |

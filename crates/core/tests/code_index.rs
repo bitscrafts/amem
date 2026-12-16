@@ -331,15 +331,15 @@ fn a_module_file_owns_its_symbols_and_no_phantom_container_exists() {
     );
     // case_of points at the real enum entity (module-qualified), not the bare ident. Relation endpoints are
     // the NORMALISED keys while entity names keep their case, so compare on the normalised form.
-    let normalised: Vec<String> = entities
+    let keys: Vec<String> = entities
         .iter()
-        .map(|e| agent_memory_core::entity_graph::normalise(&e.name))
+        .map(|e| agent_memory_core::entity_graph::graph_key(&e.name))
         .collect();
     let case_edges: Vec<_> = rels.iter().filter(|r| r.kind == "case_of").collect();
     assert!(!case_edges.is_empty());
     for e in &case_edges {
         assert!(
-            normalised.contains(&e.target),
+            keys.contains(&e.target),
             "case_of target {} is not an entity; entities: {names:?}",
             e.target
         );
@@ -347,11 +347,41 @@ fn a_module_file_owns_its_symbols_and_no_phantom_container_exists() {
     assert!(
         case_edges
             .iter()
-            .any(|r| r.target == format!("{calc_file}::calc::mode").to_lowercase()),
+            .any(|r| r.target == format!("{calc_file}::calc::Mode")),
         "a module-level enum's variant must be case_of the module-qualified enum; got {:?}",
         case_edges
             .iter()
             .map(|r| (r.source.clone(), r.target.clone()))
             .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn two_symbols_differing_only_by_case_are_two_entities() {
+    // F11: Rust lets `struct Widget` and `fn widget` live side by side (type vs value namespace).
+    // `normalise` lowercases both into one key; code identity must keep case (graph_key).
+    let repo = tmp("repo-case");
+    let store = tmp("store-case");
+    write(&repo, "crates/demo/src/lib.rs", "pub mod gadgets;\n");
+    write(
+        &repo,
+        "crates/demo/src/gadgets.rs",
+        "pub struct Widget { pub n: i32 }\npub fn widget() -> Widget { Widget { n: 1 } }\n",
+    );
+    let s = RedbStore::open(&store).expect("open");
+    let r = code_index::index_repo(&s, &repo, "demo").expect("index");
+    assert_eq!(r.files, 2);
+    let (entities, _rels) = s.dump_entity_graph().expect("dump");
+    let names: Vec<&str> = entities.iter().map(|e| e.name.as_str()).collect();
+    let ty = "demo:crates/demo/src/gadgets.rs::gadgets::Widget";
+    let f = "demo:crates/demo/src/gadgets.rs::gadgets::widget";
+    assert!(names.contains(&ty), "type entity missing: {names:?}");
+    assert!(names.contains(&f), "fn entity missing: {names:?}");
+    // the two must have distinct keys (the store key of the type, looked up through graph_key)
+    let k_ty = agent_memory_core::entity_graph::graph_key(ty);
+    let k_f = agent_memory_core::entity_graph::graph_key(f);
+    assert_ne!(
+        k_ty, k_f,
+        "case-only symbols must not collide in the graph key"
     );
 }

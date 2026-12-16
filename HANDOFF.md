@@ -1,5 +1,11 @@
 # HANDOFF — amem
 
+> **2026-12-16 (F11 + F15).** Code identity keeps case (`graph_key`: exact for code nodes, `normalise` for
+> corpus names — `struct Widget` and `fn widget` are now two nodes; before, `normalise` merged them and the
+> callers sample showed it: recall 0.770 → **0.918** ≥ 0.90 bar). `IndexReport.symbol_kinds` added for the
+> reconciliation; F15 measured and written down in `docs/ops/F15-CODE-GRAPH-RECONCILIATION-2026-12-15.md`
+> (per-kind deltas named; defs 3 918 vs orki 4 052 is a model difference, not a missing count).
+
 > **2026-12-15 (end of night).** Six commits landed with green gates (`0a83a1a`, `ad28a6a`, `c66cd5d`,
 > `4c3d1dc`, `79ab640`, + docs), each deployed in release. **Live now (`0.1.0+79ab640`, 23:32Z)**: graph-context
 > **3.2 ms**, graph-lane **14.5 ms**, search **5.7 ms**, node **1.9 ms** (was 892 / 758 / 31 / 216 ms in the

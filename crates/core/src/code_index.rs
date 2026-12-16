@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::entity_graph::{
     EntityRecord, RELATION_KIND_CALLS, RELATION_KIND_CASE_OF, RELATION_KIND_CONTAINS,
-    RELATION_KIND_IMPORTS, RelationRecord, normalise,
+    RELATION_KIND_IMPORTS, RelationRecord, graph_key,
 };
 use crate::error::Result;
 use crate::store::RedbStore;
@@ -50,6 +50,9 @@ pub struct IndexReport {
     pub edges: usize,
     /// Edge count per kind (`contains`, `calls`, `imports`, `case_of`).
     pub edge_kinds: BTreeMap<String, usize>,
+    /// Symbol count per kind (`fn`, `method`, `struct`, `enum`, `variant`, …) — what a reconciliation
+    /// against another indexer is made of (F15).
+    pub symbol_kinds: BTreeMap<String, usize>,
     pub parsed: usize,
     pub reused: usize,
     pub reparsed: usize,
@@ -347,6 +350,12 @@ fn finish_index(
     for r in &graph.relations {
         *edge_kinds.entry(r.kind.clone()).or_default() += 1;
     }
+    let mut symbol_kinds: BTreeMap<String, usize> = BTreeMap::new();
+    for st in new_states.values() {
+        for s in &st.facts.symbols {
+            *symbol_kinds.entry(s.kind.clone()).or_default() += 1;
+        }
+    }
     let rows_written = insert_entities.len() + insert_relations.len();
     let rows_deleted = delete_entities.len() + delete_relations.len();
 
@@ -357,6 +366,7 @@ fn finish_index(
         symbols: new_states.values().map(|s| s.facts.symbols.len()).sum(),
         edges: graph.relations.len(),
         edge_kinds,
+        symbol_kinds,
         parsed,
         reused,
         reparsed: parsed,
@@ -539,7 +549,7 @@ fn build_graph(repo: &str, facts: &BTreeMap<String, FileFacts>) -> BuiltGraph {
             let container = match local.rsplit_once("::") {
                 Some((parent, _)) => {
                     let cand = symbol_node(repo, rel, &format!("{mp}{parent}"));
-                    if g.entity_keys.contains(&normalise(&cand)) {
+                    if g.entity_keys.contains(&graph_key(&cand)) {
                         cand
                     } else {
                         file.clone()
@@ -615,7 +625,7 @@ fn build_graph(repo: &str, facts: &BTreeMap<String, FileFacts>) -> BuiltGraph {
             }
             let callee = &pool[0].node;
             let caller = symbol_node(repo, rel, &call.caller);
-            if normalise(&caller) == normalise(callee) {
+            if graph_key(&caller) == graph_key(callee) {
                 continue;
             }
             push_edge(&mut g, &caller, callee, "calls", RELATION_KIND_CALLS, &item);
@@ -638,7 +648,7 @@ fn build_graph(repo: &str, facts: &BTreeMap<String, FileFacts>) -> BuiltGraph {
 }
 
 fn add_entity(g: &mut BuiltGraph, rec: EntityRecord, item: &str) {
-    let key = normalise(&rec.name);
+    let key = graph_key(&rec.name);
     if g.entity_keys.insert(key.clone()) {
         g.entity_by_key.insert(key.clone(), rec.clone());
         g.entities.push(rec);
@@ -650,8 +660,8 @@ fn add_entity(g: &mut BuiltGraph, rec: EntityRecord, item: &str) {
 }
 
 fn push_edge(g: &mut BuiltGraph, from: &str, to: &str, description: &str, kind: &str, item: &str) {
-    let from_key = normalise(from);
-    let to_key = normalise(to);
+    let from_key = graph_key(from);
+    let to_key = graph_key(to);
     if from_key == to_key {
         return;
     }
@@ -722,6 +732,12 @@ pub fn render_report(r: &IndexReport) -> String {
         .map(|(k, v)| format!("{k}={v}"))
         .collect::<Vec<_>>()
         .join(",");
+    let sym_kinds: String = r
+        .symbol_kinds
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join(",");
     for (k, v) in [
         ("repo", r.repo.clone()),
         ("files", r.files.to_string()),
@@ -729,6 +745,7 @@ pub fn render_report(r: &IndexReport) -> String {
         ("symbols", r.symbols.to_string()),
         ("edges", r.edges.to_string()),
         ("edge_kinds", kinds),
+        ("symbol_kinds", sym_kinds),
         ("parsed", r.parsed.to_string()),
         ("reused", r.reused.to_string()),
         ("reparsed", r.reparsed.to_string()),

@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 
-use crate::entity_graph::{EntityRecord, RelationRecord, normalise};
+use crate::entity_graph::{EntityRecord, RelationRecord, graph_key};
 
 /// Immutable view of `ENTITY` + `RELATION`, with the lookups the readers need.
 #[derive(Debug, Default, Clone)]
@@ -63,7 +63,7 @@ impl EntityGraphSnapshot {
         let mut by_name = HashMap::with_capacity(entities.len());
         let mut by_item: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, e) in entities.iter().enumerate() {
-            by_name.insert(normalise(&e.name), i);
+            by_name.insert(graph_key(&e.name), i);
             for item in &e.items {
                 by_item.entry(item.clone()).or_default().push(i);
             }
@@ -133,7 +133,7 @@ impl EntityGraphSnapshot {
 
     pub fn entity(&self, name: &str) -> Option<&EntityRecord> {
         self.by_name
-            .get(&normalise(name))
+            .get(&graph_key(name))
             .map(|&i| &self.entities[i])
     }
 

@@ -1426,7 +1426,6 @@ impl RedbStore {
         relations: &[crate::entity_graph::RelationRecord],
     ) -> Result<crate::entity_graph_io::GraphCounts> {
         use crate::entity_graph::RelationRecord;
-        use crate::entity_graph::normalise;
         use crate::store::schema;
 
         let wtx = self.db_handle().begin_write()?;
@@ -1435,7 +1434,7 @@ impl RedbStore {
             let mut et = wtx.open_table(schema::ENTITY)?;
             et.retain(|_, _| false)?;
             for e in entities {
-                let key = normalise(&e.name);
+                let key = crate::entity_graph::graph_key(&e.name);
                 et.insert(key.as_str(), bincode::serialize(e)?.as_slice())?;
                 counts.entities += 1;
             }
@@ -1452,7 +1451,7 @@ impl RedbStore {
         {
             let mut ib = wtx.open_multimap_table(schema::ENTITY_BY_ITEM)?;
             for e in entities {
-                let key = normalise(&e.name);
+                let key = crate::entity_graph::graph_key(&e.name);
                 for item in &e.items {
                     ib.insert(item.as_str(), key.as_str())?;
                 }
@@ -1626,7 +1625,7 @@ impl RedbStore {
         relations: &[crate::entity_graph::RelationRecord],
         states: &std::collections::BTreeMap<String, crate::code_index::CodeFileState>,
     ) -> Result<()> {
-        use crate::entity_graph::{RelationRecord, normalise};
+        use crate::entity_graph::RelationRecord;
         use crate::store::schema;
 
         let wtx = self.db_handle().begin_write()?;
@@ -1644,7 +1643,7 @@ impl RedbStore {
                 }
             }
             for e in entities {
-                let key = normalise(&e.name);
+                let key = crate::entity_graph::graph_key(&e.name);
                 et.insert(key.as_str(), bincode::serialize(e)?.as_slice())?;
                 for item in &e.items {
                     ib.insert(item.as_str(), key.as_str())?;

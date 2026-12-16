@@ -41,7 +41,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::entity_graph::{EntityRecord, RelationRecord, normalise};
+use crate::entity_graph::{EntityRecord, RelationRecord, graph_key, normalise};
 
 /// Tunables, named rather than inlined so a caller can see and vary them.
 #[derive(Debug, Clone, Copy)]
@@ -236,7 +236,7 @@ fn finish_context(
     });
     matched.truncate(cfg.max_entities);
 
-    let chosen_keys: HashSet<String> = matched.iter().map(|c| normalise(&c.entity.name)).collect();
+    let chosen_keys: HashSet<String> = matched.iter().map(|c| graph_key(&c.entity.name)).collect();
     let mut rels: Vec<RelationRecord> = relations
         .iter()
         .filter(|r| chosen_keys.contains(&r.source) && chosen_keys.contains(&r.target))
@@ -331,8 +331,8 @@ fn token_contains(hay: &str, needle: &str) -> bool {
 
 /// Look up an entity by exact normalised name — the "what is X" path.
 pub fn entity_by_name<'a>(name: &str, entities: &'a [EntityRecord]) -> Option<&'a EntityRecord> {
-    let key = normalise(name);
-    entities.iter().find(|e| normalise(&e.name) == key)
+    let key = graph_key(name);
+    entities.iter().find(|e| graph_key(&e.name) == key)
 }
 
 /// One-hop neighbours of a named entity, strongest first. The other half of

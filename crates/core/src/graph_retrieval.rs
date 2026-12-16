@@ -46,7 +46,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use crate::entity_graph::{EntityRecord, RelationRecord, normalise};
+use crate::entity_graph::{EntityRecord, RelationRecord, graph_key, normalise};
 use crate::entity_reader::{self, ReaderConfig};
 use crate::types::MemoryItem;
 
@@ -442,7 +442,7 @@ pub type Adjacency = BTreeMap<String, BTreeMap<String, usize>>;
 /// Build the adjacency for a graph (the snapshot's copy uses this at boot; the dump path uses it per call).
 pub fn build_adjacency(entities: &[EntityRecord], relations: &[RelationRecord]) -> Adjacency {
     let by_key: std::collections::HashSet<String> =
-        entities.iter().map(|e| normalise(&e.name)).collect();
+        entities.iter().map(|e| graph_key(&e.name)).collect();
     let mut adj: Adjacency = BTreeMap::new();
     for r in relations {
         if !by_key.contains(&r.source) || !by_key.contains(&r.target) {
@@ -501,7 +501,7 @@ fn graph_lane_after_ctx(
     lane: LaneConfig,
 ) -> Result<(Vec<GraphLaneItem>, LaneStats, Vec<MatchedRelation>), LaneConfigError> {
     let by_key: BTreeMap<String, &EntityRecord> =
-        entities.iter().map(|e| (normalise(&e.name), e)).collect();
+        entities.iter().map(|e| (graph_key(&e.name), e)).collect();
 
     // Undirected adjacency: neighbour key -> summed evidence-item count
     // across every relation (in either direction, every description)
@@ -525,7 +525,7 @@ fn graph_lane_after_ctx(
 
     let mut nodes: BTreeMap<String, NodeInfo> = BTreeMap::new();
     for c in &ctx.entities {
-        let key = normalise(&c.entity.name);
+        let key = graph_key(&c.entity.name);
         nodes.entry(key.clone()).or_insert_with(|| NodeInfo {
             hop: 1,
             seeds: BTreeSet::from([key]),

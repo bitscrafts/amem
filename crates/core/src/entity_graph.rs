@@ -129,6 +129,32 @@ impl RelationRecord {
 /// `"PI 0.2.0"`, `"pi 0.2.0"` and `"pi  0.2.0"` are one node. Hyphens and dots
 /// are PRESERVED: `agent-memory` and `amem-hold` are real distinct names in this
 /// corpus, and stripping the separator would merge unrelated things.
+/// Whether `name` is a CODE node: `repo:path` (a file) or `repo:path::symbol` (a symbol).
+///
+/// Code node identity is CASE-SENSITIVE (F11, 2026-12-15): Rust allows `struct Gadget` and `fn gadget`
+/// side by side (different namespaces), and `normalise` lowercases them into one key, merging two entities.
+pub fn is_code_node(name: &str) -> bool {
+    if name.contains("::") {
+        return true;
+    }
+    match name.split_once(':') {
+        Some((repo, rest)) => {
+            !repo.is_empty() && !repo.chars().any(char::is_whitespace) && rest.contains('/')
+        }
+        None => false,
+    }
+}
+
+/// The identity key of a name: `normalise` for a corpus name, the EXACT trimmed name for a code node.
+/// Every reader, edge endpoint and store key must go through this so the two agree.
+pub fn graph_key(name: &str) -> String {
+    if is_code_node(name) {
+        name.trim().to_string()
+    } else {
+        normalise(name)
+    }
+}
+
 pub fn normalise(name: &str) -> String {
     let lowered = name.trim().to_lowercase();
     let mut out = String::with_capacity(lowered.len());
@@ -178,7 +204,7 @@ impl GraphBuilder {
         relations: &[(String, String, String, f64)], // (source, target, desc, strength)
     ) {
         for (name, etype, desc) in entities {
-            let key = normalise(name);
+            let key = graph_key(name);
             if key.is_empty() {
                 continue;
             }
@@ -205,7 +231,7 @@ impl GraphBuilder {
         }
 
         for (source, target, desc, strength) in relations {
-            let (sk, tk) = (normalise(source), normalise(target));
+            let (sk, tk) = (graph_key(source), graph_key(target));
             // A self-loop carries no navigational value and would inflate degree.
             if sk.is_empty() || tk.is_empty() || sk == tk {
                 continue;
@@ -306,6 +332,23 @@ mod tests {
     }
     fn r(s: &str, t: &str, d: &str, st: f64) -> (String, String, String, f64) {
         (s.into(), t.into(), d.into(), st)
+    }
+
+    #[test]
+    fn graph_key_keeps_code_case_and_lowers_corpus_names() {
+        assert_eq!(graph_key("Redb"), "redb");
+        assert_eq!(graph_key("Agent-Memory Service"), "agent-memory service");
+        assert_eq!(
+            graph_key("orki-ng:crates/orki-graph/src/cache.rs::Widget"),
+            "orki-ng:crates/orki-graph/src/cache.rs::Widget"
+        );
+        assert_eq!(
+            graph_key("demo:crates/demo/src/gadgets.rs::gadgets::widget"),
+            "demo:crates/demo/src/gadgets.rs::gadgets::widget"
+        );
+        assert!(is_code_node("demo:crates/demo/src/lib.rs"));
+        assert!(!is_code_node("redb"));
+        assert!(!is_code_node("/projects/amem"));
     }
 
     #[test]
