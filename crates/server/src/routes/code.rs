@@ -57,10 +57,10 @@ pub async fn code_files(
 ) -> Result<Json<FilesResponse>, ApiError> {
     graph_enabled(&state)?;
     check_repo(&repo)?;
-    let files = state.memory.code_files_index(&repo).await?;
+    let (files, extractor_version) = state.memory.code_files_index(&repo).await?;
     Ok(Json(FilesResponse {
         repo,
-        extractor_version: agent_memory_core::code_index::EXTRACTOR_VERSION,
+        extractor_version,
         files,
     }))
 }

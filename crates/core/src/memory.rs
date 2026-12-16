@@ -268,7 +268,7 @@ pub trait MemoryService: Send + Sync {
     async fn code_files_index(
         &self,
         _repo: &str,
-    ) -> Result<std::collections::BTreeMap<String, String>> {
+    ) -> Result<(std::collections::BTreeMap<String, String>, u32)> {
         Err(crate::error::Error::Unsupported(
             "code_files_index: this MemoryService has no code index".to_string(),
         ))
@@ -1401,19 +1401,27 @@ impl AgentMemory {
     }
 
     /// spec-33 (F4): `path -> sha256` for one repo's stored facts — what the client diffs against.
+    /// spec-33 (F4): `path -> sha256` for one repo's stored facts, plus the OLDEST extractor version among
+    /// those facts (DEF-022): a client whose extractor differs from that re-parses every file, because a
+    /// parser change does not change the bytes the sha256 is computed over.
     #[cfg(feature = "entity-graph")]
     pub async fn code_files_index(
         &self,
         repo: &str,
-    ) -> Result<std::collections::BTreeMap<String, String>> {
+    ) -> Result<(std::collections::BTreeMap<String, String>, u32)> {
         let repo = repo.to_string();
         tokio::task::block_in_place(|| {
-            Ok(self
-                .store
-                .code_files_for_repo(&repo)?
+            let states = self.store.code_files_for_repo(&repo)?;
+            let oldest = states
+                .values()
+                .map(|s| s.extractor)
+                .min()
+                .unwrap_or(crate::code_index::EXTRACTOR_VERSION);
+            let map = states
                 .into_iter()
                 .map(|(path, st)| (path, st.sha256))
-                .collect())
+                .collect();
+            Ok((map, oldest))
         })
     }
 
@@ -2636,7 +2644,7 @@ impl MemoryService for AgentMemory {
     async fn code_files_index(
         &self,
         repo: &str,
-    ) -> Result<std::collections::BTreeMap<String, String>> {
+    ) -> Result<(std::collections::BTreeMap<String, String>, u32)> {
         AgentMemory::code_files_index(self, repo).await
     }
 
