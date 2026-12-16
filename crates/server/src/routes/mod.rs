@@ -15,6 +15,7 @@ mod graph_navigation;
 pub mod health;
 pub mod insights;
 pub mod items;
+pub mod related;
 pub mod search;
 pub mod tags;
 pub mod upsert;
@@ -91,6 +92,7 @@ pub fn build_router(state: AppState) -> Router {
         // Protected routes:
         .route("/v1/memory/:topic/insights", post(insights::store_insight))
         .route("/v1/memory/:topic/search", get(search::search))
+        .route("/v1/memory/:topic/related", get(related::related))
         .route("/v1/memory/:topic/catalog", get(catalog::catalog))
         .route("/v1/memory/:topic/upsert", post(upsert::upsert))
         .route("/v1/memory/:topic/tag/:tag", get(tags::by_tag))

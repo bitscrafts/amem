@@ -103,9 +103,9 @@ pub struct MemoryConfig {
     /// from `ITEMS` at startup, so it is cheaply rebuildable and retiring the
     /// snapshot (already gone) loses no knowledge.
     ///
-    /// **Default `false` since 2026-12-15** (Opus review Q2; the deployed unit had already set it off
-    /// explicitly since 2026-09-25, and the lane failed its three pre-registered gates). Set
-    /// `AGENT_MEMORY_CONCEPT_GRAPH=true` (or `--concept-graph true`) to re-enable for an experiment.
+    /// **Default `true` again since 2026-12-16** (operator: «o grafo de conceitos tem de estar funcional»).
+    /// The boot rebuild is deferred to the background (measured 103 s on the 42 727-item store; it used to
+    /// block `amem listening`) and the graph is reachable through `GET /v1/memory/:topic/related`.
     /// NOT `=0`/`=1` — this is a clap `bool` and it rejects `0` with `invalid value '0'` (measured
     /// 2026-09-25); only `true`/`false` parse.
     pub concept_graph_enabled: bool,
@@ -123,9 +123,10 @@ impl Default for MemoryConfig {
             embedding_dim: 384,
             calibration_sample_size: 256,
             vector_backend: VectorBackendKind::Hnsw,
-            // Default false since 2026-12-15: the lexical lane failed G1/G2/G3 and nothing routes to
-            // its only reader. See the field docs.
-            concept_graph_enabled: false,
+            // NEED-014 (operator, 2026-12-16): the concept graph has to be functional — default on.
+            // The boot build is deferred to the background (rebuild_index) and the graph is reachable
+            // through GET /v1/memory/:topic/related.
+            concept_graph_enabled: true,
         }
     }
 }

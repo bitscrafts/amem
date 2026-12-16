@@ -459,3 +459,56 @@ async fn test_bind_addr_and_port_from_env() {
         "expected 200 OK from GET /v1/health, got:\n{response_str}"
     );
 }
+
+/// NEED-014: the concept graph has a reader again — `GET /v1/memory/{topic}/related` expands the query's
+/// concepts one hop in the co-occurrence graph and answers with the same response shape as search.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_related_route_answers_with_graph_expanded_results() {
+    let state = make_state(None).await;
+    for (key, content) in [
+        (
+            "rel-1",
+            "scheduler pooling reduces allocation pressure on the worker",
+        ),
+        (
+            "rel-2",
+            "pooling buffers and scheduler queues in the runtime",
+        ),
+    ] {
+        let router = build_router(state.clone());
+        let body = serde_json::json!({
+            "key": key,
+            "content": content,
+            "scope": {"type": "global"}
+        });
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/memory/rel-topic/insights")
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_string(&body).unwrap()))
+            .unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        assert!(resp.status().is_success(), "store {key}");
+    }
+
+    // BM25 commits in a 500 ms window (COMMIT_WINDOW) and the vectors are still in the pre-calibration
+    // buffer at 2 items (calibration_sample_size = 4), so wait out the window before asking the route.
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    let router = build_router(state.clone());
+    let req = Request::builder()
+        .method("GET")
+        .uri("/v1/memory/rel-topic/related?q=scheduler%20pooling&k=5")
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), 200, "the related route exists and answers");
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let response: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let results = response["results"].as_array().expect("results array");
+    assert!(
+        results.iter().any(|r| r["key"] == "rel-1"),
+        "the related route returns the item the query names: {response}"
+    );
+}

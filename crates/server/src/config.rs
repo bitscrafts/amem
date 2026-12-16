@@ -336,7 +336,11 @@ pub struct ServerConfig {
 
     /// Whether to build and maintain the co-occurrence concept graph.
     ///
-    /// **Default OFF since 2026-12-15** (register C92/C93, decided 2026-09-25; Opus review Q2, 2026-12-15).
+    /// **Default ON since 2026-12-16** (operator: «o grafo de conceitos tem de estar funcional»); it was
+    /// OFF from 2026-12-15 for the gate failures below. The boot rebuild now runs in the background after
+    /// the listener is up and the graph has a route (`GET /v1/memory/:topic/related`); the 103 s rebuild
+    /// cost on the 42 727-item store is recorded in NEED-014. The historical 2026-12-15 note:
+    /// (register C92/C93, decided 2026-09-25; Opus review Q2, 2026-12-15).
     /// The lexical lane failed its three pre-registered gates (G1 local recovery 2.19 %/2.38 % vs the null
     /// control, G2 harm 29 gained / 286 lost, G3 thematic 2.79 vs a ≥10 bar — `entity_graph.rs:15-18`);
     /// `retrieve_related` is its only reader and no route reaches it. The deployed unit has set it off
@@ -349,7 +353,7 @@ pub struct ServerConfig {
     #[arg(
         long = "concept-graph",
         env = "AGENT_MEMORY_CONCEPT_GRAPH",
-        default_value_t = false,
+        default_value_t = true,
         action = clap::ArgAction::Set
     )]
     pub concept_graph_enabled: bool,

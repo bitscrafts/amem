@@ -1,5 +1,16 @@
 # HANDOFF — amem
 
+> **2026-12-16 (NEED-014 part 1).** The concept graph is on again and reachable: default `true` in both
+> configs, the boot rebuild deferred to the background after `amem listening` (`PendingIndexRebuild.concept_graph`
+> → `rebuild_index`), and `GET /v1/memory/:topic/related?q=&k=` routes to its only reader `retrieve_related`.
+> Part 2 (open): the rebuild takes 103 s / 6.3 M edges (petgraph `find_edge` linear scan) and the lexical lane
+> still stands on its failed 2026-09-25 gates.
+
+> **2026-12-16 (NEED-014, concept graph).** Operator reminder: the concept graph has to be functional. It is
+> still off (default false + unit drop-in) and measured on the 42 727-item copy: boot rebuild **103 s**
+> (582 844 nodes / 6 263 411 edges, RSS +370 MB, blocks listening), only reader `retrieve_related` has no
+> route. Plan in QUEUE (non-blocking rebuild, edge map instead of `find_edge`, a route, default on).
+
 > **2026-12-16 (OPS-021).** Code indexing is its own feature: `code-index` (server default, forwards to
 > `agent-memory-core/code-index` which needs `entity-graph`), gating `code_index`, `code_cli`, `Command::Index`,
 > the `/v1/code/*` routes; `xtask features` guards both the default line and the `/v1/code/` marker in the binary.

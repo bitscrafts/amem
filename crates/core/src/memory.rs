@@ -394,6 +394,10 @@ impl IndexPhase {
 
 pub struct PendingIndexRebuild {
     vectors: Vec<(String, Vec<f32>)>,
+    /// NEED-014: the concept graph still has to be rebuilt from the live items. When the boot build is
+    /// deferred it runs AFTER the listener is up — measured at 103 s on the 42 727-item store, which used to
+    /// block `amem listening`.
+    concept_graph: bool,
 }
 
 impl PendingIndexRebuild {
@@ -404,7 +408,7 @@ impl PendingIndexRebuild {
 
     /// True when the store had nothing to index (a fresh deployment), so the caller can skip the background task.
     pub fn is_empty(&self) -> bool {
-        self.vectors.is_empty()
+        self.vectors.is_empty() && !self.concept_graph
     }
 }
 
@@ -470,6 +474,22 @@ pub struct AgentMemory {
     llm_config: Option<crate::llm::LlmConfig>,
 }
 
+/// Rebuild the concept graph from the live items (spec-05 R6): the items are the source of truth and the
+/// graph is derived, so a rebuild is always correct. Returns the number of items indexed.
+fn build_concept_graph(
+    store: &crate::store::RedbStore,
+    graph: &crate::graph::ConceptGraph,
+) -> Result<usize> {
+    let all_keys = store.list_all_keys()?;
+    let items = store.get_items_batch(&all_keys)?;
+    let live: Vec<(String, Vec<String>)> = items
+        .into_iter()
+        .flatten()
+        .map(|item| (item.content, item.metadata.tags))
+        .collect();
+    Ok(graph.rebuild_from_items(live.iter().map(|(c, t)| (c.as_str(), t.as_slice()))))
+}
+
 impl AgentMemory {
     /// Construct a new [`AgentMemory`], wiring up every subsystem from
     /// `config` and `embedder`.
@@ -503,10 +523,12 @@ impl AgentMemory {
         embedder: Box<dyn Embedder>,
     ) -> Result<(Self, PendingIndexRebuild)> {
         let (memory, pending) = Self::new_with(config, embedder, true).await?;
+        let (vectors, concept_graph) = pending.unwrap_or_default();
         Ok((
             memory,
             PendingIndexRebuild {
-                vectors: pending.unwrap_or_default(),
+                vectors,
+                concept_graph,
             },
         ))
     }
@@ -521,19 +543,37 @@ impl AgentMemory {
 
     /// Rebuilds the semantic index from vectors read at construction. Call from a background task.
     pub async fn rebuild_index(&self, pending: PendingIndexRebuild) -> Result<()> {
-        if pending.vectors.is_empty() {
+        if pending.vectors.is_empty() && !pending.concept_graph {
             self.index_phase
                 .store(1, std::sync::atomic::Ordering::Relaxed);
             tracing::info!("index rebuild: nothing to rebuild (empty store)");
             return Ok(());
         }
-        tokio::task::block_in_place(|| self.vector.rebuild(&pending.vectors))?;
+        if !pending.vectors.is_empty() {
+            tokio::task::block_in_place(|| self.vector.rebuild(&pending.vectors))?;
+        }
         self.index_phase
             .store(1, std::sync::atomic::Ordering::Relaxed);
-        tracing::info!(
-            vectors = pending.vectors.len(),
-            "index rebuild: semantic search is available"
-        );
+        if !pending.vectors.is_empty() {
+            tracing::info!(
+                vectors = pending.vectors.len(),
+                "index rebuild: semantic search is available"
+            );
+        }
+        // NEED-014: the concept graph is rebuilt AFTER the listener is up (it took 103 s on the
+        // 42 727-item store and blocked `amem listening` when built in `new_with`).
+        if pending.concept_graph {
+            let started = std::time::Instant::now();
+            let indexed =
+                tokio::task::block_in_place(|| build_concept_graph(&self.store, &self.graph))?;
+            tracing::info!(
+                items = indexed,
+                nodes = self.graph.node_count(),
+                edges = self.graph.edge_count(),
+                elapsed_s = started.elapsed().as_secs(),
+                "concept graph rebuilt from live items (spec-05 R6, background)"
+            );
+        }
         Ok(())
     }
 
@@ -541,7 +581,7 @@ impl AgentMemory {
         config: MemoryConfig,
         embedder: Box<dyn Embedder>,
         defer_rebuild: bool,
-    ) -> Result<(Self, Option<Vec<(String, Vec<f32>)>>)> {
+    ) -> Result<(Self, Option<(Vec<(String, Vec<f32>)>, bool)>)> {
         use crate::config::VectorBackendKind;
         use crate::vector::hnsw_backend::HnswBackend;
 
@@ -585,6 +625,7 @@ impl AgentMemory {
         // already skipped (also with a warning) inside
         // `RedbStore::all_vectors`. Startup never aborts on a bad row.
         let mut pending_rebuild: Option<Vec<(String, Vec<f32>)>> = None;
+        let mut concept_pending = false;
         // The journal opens BEFORE the snapshot is read: that, and not the rebuild itself, is the window in which a
         // write would otherwise be applied to an index about to be discarded (spec-29 R1.3).
         vector.begin_rebuild();
@@ -668,21 +709,21 @@ impl AgentMemory {
         let graph_enabled = config.concept_graph_enabled;
         let graph = Arc::new(ConceptGraph::new());
         if graph_enabled {
-            let all_keys = tokio::task::block_in_place(|| store.list_all_keys())?;
-            let items = tokio::task::block_in_place(|| store.get_items_batch(&all_keys))?;
-            let live: Vec<(String, Vec<String>)> = items
-                .into_iter()
-                .flatten()
-                .map(|item| (item.content, item.metadata.tags))
-                .collect();
-            let indexed =
-                graph.rebuild_from_items(live.iter().map(|(c, t)| (c.as_str(), t.as_slice())));
-            tracing::info!(
-                items = indexed,
-                nodes = graph.node_count(),
-                edges = graph.edge_count(),
-                "concept graph rebuilt from live items (spec-05 R6)"
-            );
+            if defer_rebuild {
+                // NEED-014: the graph is rebuilt in the background after the listener is up (103 s on the
+                // 42 727-item store); a reader gets an empty graph until then (`expand_query` -> []).
+                concept_pending = true;
+            } else {
+                let started = std::time::Instant::now();
+                let indexed = tokio::task::block_in_place(|| build_concept_graph(&store, &graph))?;
+                tracing::info!(
+                    items = indexed,
+                    nodes = graph.node_count(),
+                    edges = graph.edge_count(),
+                    elapsed_s = started.elapsed().as_secs(),
+                    "concept graph rebuilt from live items (spec-05 R6)"
+                );
+            }
         }
 
         // spec-34: decode the entity graph ONCE, here, so no request pays a table scan.
@@ -744,7 +785,11 @@ impl AgentMemory {
                 #[cfg(feature = "llm")]
                 llm_config,
             },
-            pending_rebuild,
+            if defer_rebuild && (pending_rebuild.is_some() || concept_pending) {
+                Some((pending_rebuild.unwrap_or_default(), concept_pending))
+            } else {
+                None
+            },
         ))
     }
 
