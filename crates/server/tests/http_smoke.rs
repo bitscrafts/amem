@@ -492,8 +492,33 @@ async fn test_related_route_answers_with_graph_expanded_results() {
     }
 
     // BM25 commits in a 500 ms window (COMMIT_WINDOW) and the vectors are still in the pre-calibration
-    // buffer at 2 items (calibration_sample_size = 4), so wait out the window before asking the route.
-    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    // buffer at 2 items (calibration_sample_size = 4). Poll the plain search until the commit is
+    // visible instead of sleeping a fixed 700 ms: under the gate's parallel test load the commit
+    // lagged past the fixed sleep and the related route answered empty (gate #50, 2026-12-16).
+    let mut visible = false;
+    for _ in 0..60 {
+        let router = build_router(state.clone());
+        let req = Request::builder()
+            .method("GET")
+            .uri("/v1/memory/rel-topic/search?q=scheduler%20pooling&k=5")
+            .body(Body::empty())
+            .unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes)
+            && v["results"]
+                .as_array()
+                .map(|a| a.iter().any(|r| r["key"] == "rel-1"))
+                .unwrap_or(false)
+        {
+            visible = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(visible, "search never saw rel-1 (store/commit path broken)");
     let router = build_router(state.clone());
     let req = Request::builder()
         .method("GET")

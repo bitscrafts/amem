@@ -338,7 +338,10 @@ pub fn entity_by_name<'a>(name: &str, entities: &'a [EntityRecord]) -> Option<&'
 /// One-hop neighbours of a named entity, strongest first. The other half of
 /// "what touches X".
 pub fn neighbours(name: &str, relations: &[RelationRecord], limit: usize) -> Vec<RelationRecord> {
-    let key = normalise(name);
+    // F02 (Opus full review 2026-12-16): `normalise` lowercased a code node's exact key, so every
+    // symbol whose path carries an uppercase letter (every `Type::method`) matched nothing.
+    // `graph_key` is `normalise` for corpus names and the exact trimmed name for code nodes.
+    let key = graph_key(name);
     let mut out: Vec<RelationRecord> = relations
         .iter()
         .filter(|r| r.source == key || r.target == key)
@@ -547,5 +550,35 @@ mod tests {
     fn an_empty_graph_yields_empty_context() {
         let ctx = context_for_query("pi", &[], &[], ReaderConfig::default());
         assert!(ctx.is_empty());
+    }
+
+    /// F02 (Opus full review 2026-12-16): a code node whose key carries uppercase letters (every
+    /// `Type::method`) must find its edges — `neighbours` used to lower-case the key.
+    #[test]
+    fn neighbours_match_code_nodes_with_uppercase_keys() {
+        use crate::entity_graph::RelationRecord;
+        let rel = RelationRecord {
+            source: "orki-ng:crates/x/src/a.rs::Store".into(),
+            target: "orki-ng:crates/x/src/a.rs::Store::open".into(),
+            description: "contains".into(),
+            kind: "contains".into(),
+            ..Default::default()
+        };
+        let n = neighbours(
+            "orki-ng:crates/x/src/a.rs::Store::open",
+            std::slice::from_ref(&rel),
+            10,
+        );
+        assert_eq!(n.len(), 1, "an uppercase code key must match its relation");
+        assert_eq!(n[0].source, rel.source);
+        // Control: a corpus name is still normalised (case-insensitive match).
+        let corpus = RelationRecord {
+            source: "pi".into(),
+            target: "ollama".into(),
+            description: "uses".into(),
+            kind: "related".into(),
+            ..Default::default()
+        };
+        assert_eq!(neighbours("Pi", &[corpus], 10).len(), 1);
     }
 }

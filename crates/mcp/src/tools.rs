@@ -115,6 +115,16 @@ pub struct SearchMemoryInput {
     pub type_filter: Option<String>,
 }
 
+/// F04 (Opus full review 2026-12-16): a client-supplied count stays in 1..=200, the same bound the
+/// REST routes enforce — an unbounded `k` feeds tantivy `TopDocs::with_limit(2*k)` and the HNSW ef.
+fn bounded_count_err(what: &str, n: usize) -> Option<String> {
+    if (1..=200).contains(&n) {
+        None
+    } else {
+        Some(format!("{what} must be between 1 and 200, got {n}"))
+    }
+}
+
 fn default_k() -> usize {
     10
 }
@@ -566,6 +576,9 @@ impl AgentMemoryTools {
             }
         }
 
+        if let Some(msg) = bounded_count_err("k", input.k) {
+            return serde_json::json!({ "error": msg }).to_string();
+        }
         // Use search_with_type when type_filter is provided, otherwise use retrieve_semantic
         let search_result = if let Some(type_filter) = input.type_filter.clone() {
             if let Some(topic) = &input.topic {
@@ -632,6 +645,9 @@ impl AgentMemoryTools {
             }
         }
 
+        if let Some(msg) = bounded_count_err("limit", input.limit) {
+            return serde_json::json!({ "error": msg }).to_string();
+        }
         match self.memory.retrieve_by_tag(&input.tag, input.limit).await {
             Ok(items) => {
                 let arr: Vec<serde_json::Value> = items
@@ -916,6 +932,9 @@ impl AgentMemoryTools {
             }
         }
         let k = input.k.unwrap_or(5);
+        if let Some(msg) = bounded_count_err("k", k) {
+            return serde_json::json!({ "error": msg }).to_string();
+        }
         let excluded: std::collections::HashSet<String> = input
             .exclude_keys
             .as_deref()

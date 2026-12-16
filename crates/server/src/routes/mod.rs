@@ -24,6 +24,27 @@ use axum::Router;
 
 use crate::state::AppState;
 
+/// Upper bound for a client-supplied `k` (Opus full review 2026-12-16, F04): `k * 3` feeds tantivy's
+/// `TopDocs::with_limit`, which pre-allocates `2 * k` entries, and the HNSW `ef` — `?k=1e9` asks
+/// for multi-GB allocations, and a failed allocation aborts the process, not the request. Hooks use
+/// k = 6-10, so nothing legitimate changes.
+pub const MAX_K: usize = 200;
+
+/// Validate a client-supplied `k` (`default` when omitted): must be in `1..=MAX_K`, else 400.
+pub fn bounded_k(
+    what: &str,
+    k: Option<usize>,
+    default: usize,
+) -> Result<usize, crate::error::ApiError> {
+    let k = k.unwrap_or(default);
+    if !(1..=MAX_K).contains(&k) {
+        return Err(crate::error::ApiError::BadRequest(format!(
+            "{what} must be between 1 and {MAX_K}, got {k}"
+        )));
+    }
+    Ok(k)
+}
+
 /// Build the full `agent-memory-server` router.
 ///
 /// Routes (base `/v1`, per `PLAN.md`'s "REST API" section):

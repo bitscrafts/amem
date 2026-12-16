@@ -97,7 +97,7 @@ pub async fn graph_context(
         }
     };
 
-    let k = params.k.unwrap_or(DEFAULT_MAX_ENTITIES);
+    let k = crate::routes::bounded_k("k", params.k, DEFAULT_MAX_ENTITIES)?;
     let (in_scope, total) = state.memory.entity_graph_scope_counts(&topic, mode).await?;
     let ctx = state
         .memory

@@ -57,7 +57,7 @@ pub async fn search(
         .search_with_type(
             &params.q,
             &topic,
-            params.k.unwrap_or(10),
+            crate::routes::bounded_k("k", params.k, 10)?,
             params.type_filter,
         )
         .await?;

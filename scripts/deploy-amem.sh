@@ -96,6 +96,17 @@ say "5/6 restart $UNIT (user unit)"
 ssh -o ConnectTimeout=10 "$HOST" "systemctl --user restart $UNIT" || refuse "restart failed"
 
 say "6/6 verify the service"
+# Bearer token for the authenticated verify calls (F01, 2026-12-16): the service on 0.0.0.0 now
+# refuses to start without a token, and /v1/graph/topics needs it. From AGENT_MEMORY_TOKEN or the
+# 0600 file ~/.hermes/amem-bearer; the health probe is public and needs none.
+TOK="${AGENT_MEMORY_TOKEN:-}"
+if [ -z "$TOK" ] && [ -r "${AGENT_MEMORY_TOKEN_FILE:-$HOME/.hermes/amem-bearer}" ]; then
+    TOK="$(tr -d '[:space:]' < "${AGENT_MEMORY_TOKEN_FILE:-$HOME/.hermes/amem-bearer}")"
+fi
+remote_get() { # $1 = path; token travels over stdin, never on the ssh command line
+    local path="$1"
+    printf '%s\n' "$TOK" | ssh -o ConnectTimeout=10 "$HOST" "IFS= read -r T; curl -s -m 10 -H \"Authorization: Bearer \$T\" 'http://localhost:7420${path}'"
+}
 ok=0
 for attempt in $(seq 1 45); do
     if ssh -o ConnectTimeout=8 "$HOST" 'curl -s -m 4 http://localhost:7420/v1/health >/dev/null 2>&1'; then
@@ -111,8 +122,11 @@ health=$(ssh -o ConnectTimeout=10 "$HOST" 'curl -s -m 8 http://localhost:7420/v1
 echo "$health" | grep -q '"entity_graph_serving":true' || refuse "health does not report the graph serving: $health"
 echo "$health" | grep -q '"phase"' || refuse "health does not report vector_index.phase: $health"
 
-topics=$(ssh -o ConnectTimeout=10 "$HOST" 'curl -s -m 10 http://localhost:7420/v1/graph/topics')
+topics=$(remote_get /v1/graph/topics)
 echo "$topics" | grep -q '"count":[1-9]' || refuse "the navigation surface answers but holds no topic: $topics"
-say "    health ok, graph serving, topics present"
+# Negative control (F01): a protected route with no token must be 401 — the auth is really on.
+code=$(ssh -o ConnectTimeout=10 "$HOST" 'curl -s -o /dev/null -m 8 -w "%{http_code}" http://localhost:7420/v1/graph/topics')
+[ "$code" = "401" ] || refuse "a protected route answered $code with no token — auth is NOT in force"
+say "    health ok, graph serving (with token), topics present, no-token request = 401"
 
 say "DEPLOYED: $BIN → $HOST:$REMOTE_BIN (backup .bak-$stamp)"

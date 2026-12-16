@@ -28,7 +28,11 @@ pub async fn related(
 ) -> Result<Json<SearchResponse>, ApiError> {
     let results = state
         .memory
-        .retrieve_related(&topic, &params.q, params.k.unwrap_or(10))
+        .retrieve_related(
+            &topic,
+            &params.q,
+            crate::routes::bounded_k("k", params.k, 10)?,
+        )
         .await?;
     let scored: Vec<ScoredItem> = results
         .into_iter()

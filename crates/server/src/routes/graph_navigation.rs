@@ -80,7 +80,10 @@ pub async fn graph_path(
 ) -> Result<Json<agent_memory_core::entity_graph_nav::PathView>, ApiError> {
     graph_enabled(&state)?;
     let hops = params.max_hops.unwrap_or(DEFAULT_MAX_HOPS).min(8);
-    let visited = params.max_visited.unwrap_or(DEFAULT_MAX_VISITED);
+    let visited = params
+        .max_visited
+        .unwrap_or(DEFAULT_MAX_VISITED)
+        .min(DEFAULT_MAX_VISITED);
     Ok(Json(
         state
             .memory

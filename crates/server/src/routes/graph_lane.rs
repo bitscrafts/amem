@@ -122,7 +122,7 @@ pub async fn graph_lane(
         return Err(ApiError::EntityGraphDisabled);
     }
 
-    let k = params.k.unwrap_or(DEFAULT_K);
+    let k = crate::routes::bounded_k("k", params.k, DEFAULT_K)?;
     let exclude: HashSet<String> = params
         .exclude_keys
         .as_deref()
@@ -132,10 +132,18 @@ pub async fn graph_lane(
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect();
+    // `hops` out of 1..=3 is a 400, the contract the surface already pinned
+    // (`multihop_hops_out_of_range_is_400`) and the one the MCP tool enforces.
+    let hops = params
+        .hops
+        .unwrap_or(agent_memory_core::graph_retrieval::DEFAULT_HOPS);
+    if !(1..=3).contains(&hops) {
+        return Err(crate::error::ApiError::BadRequest(format!(
+            "hops must be 1..=3, got {hops}"
+        )));
+    }
     let lane = LaneConfig {
-        hops: params
-            .hops
-            .unwrap_or(agent_memory_core::graph_retrieval::DEFAULT_HOPS),
+        hops,
         relation_targets: params
             .relations
             .unwrap_or(agent_memory_core::graph_retrieval::DEFAULT_RELATION_TARGETS),
