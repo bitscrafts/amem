@@ -101,6 +101,8 @@ pub async fn health(State(state): State<AppState>) -> Json<Value> {
         "entity_graph_enabled": graph_enabled,
         "entity_graph_available": graph_available,
         "entity_graph_serving": graph_enabled && graph_available,
+        // Operator switch (2026-12-16): AGENT_MEMORY_TELEMETRY=0 stops storing telemetry rows.
+        "telemetry_enabled": agent_memory_core::telemetry::telemetry_enabled(),
     });
     if graph_enabled && !graph_available {
         flags["entity_graph_mismatch"] = json!(

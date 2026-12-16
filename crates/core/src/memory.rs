@@ -855,6 +855,15 @@ impl AgentMemory {
     /// redb. Call [`flush`][Self::flush] when read-after-write search
     /// visibility is required.
     pub async fn store_insight(&self, key: &str, content: &str, metadata: Metadata) -> Result<()> {
+        // Telemetry switch (operator, 2026-12-16): with AGENT_MEMORY_TELEMETRY=0 a telemetry row
+        // (`workspace/activity/...`) is accepted with 200 but not stored — no embed, no index, no graph.
+        if !crate::telemetry::telemetry_enabled() && crate::telemetry::is_telemetry_key(key) {
+            tracing::debug!(
+                key,
+                "telemetry disabled (AGENT_MEMORY_TELEMETRY) — row not stored"
+            );
+            return Ok(());
+        }
         // 1. Embed the content for vector indexing (async; FastEmbed
         //    bridges its own blocking ONNX call internally).
         let embedding = self.embedder.embed(content).await?;
@@ -972,6 +981,12 @@ impl AgentMemory {
         let key = key.to_string();
         let store = self.store.clone();
         tokio::task::block_in_place(move || store.read_usage(&key))
+    }
+
+    /// Deterministic fulltext layout (DEF-033): merge every committed segment into one. Used by
+    /// tests that compare BM25 scores across two independently built stores.
+    pub async fn compact_fulltext(&self) -> Result<()> {
+        tokio::task::block_in_place(|| self.fulltext.merge_to_one_segment().map(|_| ()))
     }
 
     pub async fn flush(&self) -> Result<()> {

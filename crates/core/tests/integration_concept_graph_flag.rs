@@ -147,6 +147,7 @@ async fn retrieval_is_identical_with_and_without_the_graph() {
     // generations. That produced a spurious 1-vs-4 result in this very test —
     // the known visibility race, not a graph effect.
     mem_on.flush().await.expect("flush on");
+    mem_on.compact_fulltext().await.expect("compact on");
 
     let mut cfg_off = config_for(dir_off.clone(), false);
     cfg_off.calibration_sample_size = 99;
@@ -155,6 +156,7 @@ async fn retrieval_is_identical_with_and_without_the_graph() {
         .expect("memory off");
     seed(&mem_off, corpus, "s5r").await;
     mem_off.flush().await.expect("flush off");
+    mem_off.compact_fulltext().await.expect("compact off");
 
     for q in queries {
         let mut on: Vec<(String, f64)> = mem_on
@@ -250,7 +252,9 @@ async fn typed_search_is_identical_with_and_without_the_graph() {
     // already flushes; this one was missing it, which is a check that fails for a reason unrelated to
     // what it claims to test (the graph flag).
     mem_on.flush().await.expect("flush on");
+    mem_on.compact_fulltext().await.expect("compact on");
     mem_off.flush().await.expect("flush off");
+    mem_off.compact_fulltext().await.expect("compact off");
 
     let on: Vec<String> = mem_on
         .search_with_type("scheduler pooling", "s5t", 5, Some("insight".to_string()))

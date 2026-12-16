@@ -93,6 +93,7 @@ pub mod quantize;
 pub mod search;
 pub mod store;
 pub mod synthesis;
+pub mod telemetry;
 pub mod types;
 pub mod vector;
 

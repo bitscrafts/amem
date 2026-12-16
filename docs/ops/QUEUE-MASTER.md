@@ -501,3 +501,29 @@ Report: `docs/ops/OPUS-REVIEW-rereview-2026-12-16.md` (session `b6495153-…`, r
 | **F09b** | `backup_store_file` (core): copies `agent-memory.redb` to `<data_dir>/../amem-cli-backups/<ts>/` and verifies the copy's sha256 before the write; called by `run_load` and `run_import` (refuses on mismatch). Test `backup_store_file_copies_and_checksums`. | closed | test + gate | `maintenance.rs`, `entity_graph_cli.rs` |
 | **F09c** | `metrics --backfill` moves an existing output to `<path>.old-<ts>` before writing (never truncates the live series; refuses if the move fails). | closed | gate | `metrics_backfill.rs` |
 | **F09 remaining** | Graph-nav CLI still takes its own `--data-dir` (env unset) instead of the global one — read-only commands, left for the next pass. | open | - | - |
+
+### 2026-12-16 (disk at 100% mid-gate — freed 90 GB through the approved tool; DEF-035)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **INCIDENT (disk 100%)** | Gate #66 failed at test-compile with `No space left on device`. Frozen at 100 % (4.7 MB free). Freed through `disk-janitor/scripts/safe-remove.sh --apply --age 24h`: `/projects/_tmp` 1 048 557 files -> 26 GB; `/projects/pi-improved/_tmp` 16 201 926 files -> 64 GB. Now 90 % (61 GB free). Gate #67 then ran and passed. |
+| **DEF-035** | `safe-remove.sh --selftest` reports `FAIL: allowed /projects/orki-ng/target` (14/15) because `must_refuse` runs against a directory that no longer exists (targets are shared in `_cache/targets`); a refusal test that depends on the filesystem state must instead point at a path that exists (e.g. a fixture created by the selftest). Open — not touched. |
+| **disk hogs observed** | `/projects/_cache/targets` 194 GB and `/projects/_cache/sccache` 11 GB (both refused by `safe-remove` by design; `disk-guard` has no step for them), `/projects/pi-improved/_tmp` 106 GB before sweep, `/root` 47 GB. The shared target grows by ~20 GB on a full gate cycle (rebuilds both profiles), so disk needs a policy decision on pruning it. |
+
+### 2026-12-16 (DEF-033 root cause and fix — same test, no tolerance change)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **DEF-033 (closed)** | Second occurrence (gate #69): `s5r/c` scores 0.016393418949910366 vs 0.016393437362271883, |Δ|=1.8e-8 (1.1e-6 relative — just past the 1e-6 tolerance) with the vector lane pinned out. Root cause: tantivy BM25 scores are f32 summed PER SEGMENT; the two stores commit in the background at different times while seeding, so the same documents landed in different segment layouts and the f32 sums rounded differently. Fix: `FulltextIndex::merge_to_one_segment()` + `AgentMemory::compact_fulltext()`; the test merges both stores to one segment after `flush()` (deterministic layout) and the 1e-6 relative assertion is untouched. Standalone 3/3 green. | closed | test x3 green | `fulltext.rs`, `memory.rs`, `integration_concept_graph_flag.rs` |
+
+### 2026-12-16 (telemetry switch — operator: "a telemetria é importante, podemos te a opção de usá-la ou não")
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **OPS-021** | `AGENT_MEMORY_TELEMETRY=0|false|off|no` makes `store_insight` accept a telemetry row (`workspace/activity/...`) with HTTP 200 but NOT store it (no embed, no index, no graph); default enabled. Always-compiled module `core::telemetry` (no feature gate — the combo check caught the first version inside the gated `entity_graph_nav`). `/v1/health` reports `flags.telemetry_enabled`. Existing rows untouched. Test `telemetry_switch_stops_storing_telemetry_rows`. | closed | test + gate | `telemetry.rs`, `memory.rs`, `health.rs` |
+
+### 2026-12-16 (shared cargo target pruned — operator: "do the cleaning")
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **INCIDENT follow-up** | Operator approved pruning the shared target. Deleted files older than 2 days under `/projects/_cache/targets` (280 838 files): 58 GB -> 107 GB free (91% -> 83%). Manifest: /projects/_trash/clean-shared-target-<ts>/MANIFEST.txt. Guard: exact path check, refuses while cargo/rustc alive. `_cache/sccache` (11 GB) kept on purpose. |

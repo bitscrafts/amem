@@ -20,12 +20,9 @@ use crate::entity_reader::{entity_by_name, neighbours};
 /// coverage metric and are not to be extracted into the entity graph by the maintenance runner. The
 /// alternative (option 2 of the decision: treat them as knowledge and extract everything) is recorded in
 /// `docs/ops/DEF-004-LEDGER-IS-TELEMETRY-2026-12-16.md` for a later test, not adopted.
-pub const TELEMETRY_KEY_PREFIX: &str = "workspace/activity/";
-
-/// True when the item key names a telemetry row (DEF-004).
-pub fn is_telemetry_key(key: &str) -> bool {
-    key.starts_with(TELEMETRY_KEY_PREFIX)
-}
+pub use crate::telemetry::{
+    TELEMETRY_ENV, TELEMETRY_KEY_PREFIX, is_telemetry_key, telemetry_enabled,
+};
 
 /// Size of the entity graph and the corpus coverage split (OPS-022, DEF-004).
 #[derive(Debug, Clone, serde::Serialize)]

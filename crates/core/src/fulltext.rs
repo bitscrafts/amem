@@ -457,6 +457,33 @@ impl FulltextIndex {
         Ok(())
     }
 
+    /// Collapse every committed segment into ONE (DEF-033). BM25 scores are f32 and are summed per
+    /// segment, so two stores whose background commits split the same documents into different
+    /// segments score the same query a few f32 ULPs apart. Merging gives both stores the same
+    /// segment layout, making the comparison exact again. `Ok(false)` when there was nothing to do.
+    pub fn merge_to_one_segment(&self) -> Result<bool> {
+        let ids: Vec<tantivy::SegmentId> = self
+            .reader
+            .searcher()
+            .segment_readers()
+            .iter()
+            .map(|r| r.segment_id())
+            .collect();
+        if ids.len() <= 1 {
+            return Ok(false);
+        }
+        {
+            let mut writer = self.writer.lock().unwrap();
+            let merged = writer.merge(&ids);
+            let _ = merged.wait();
+            writer.commit()?;
+        }
+        self.reader.reload()?;
+        self.commit_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(true)
+    }
+
     /// Number of [`commit`][Self::commit] calls performed on this
     /// instance since it was opened (process-local, monotonic).
     ///
