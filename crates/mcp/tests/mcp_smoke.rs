@@ -210,7 +210,7 @@ fn mcp_post(body: &serde_json::Value) -> axum::http::Request<Body> {
         // validation rejects requests without one even when allowed-host
         // filtering is disabled; synthetic oneshot requests must set it
         // explicitly. Uses the production hostname to mirror deployment.
-        .header("host", "lnx:7421")
+        .header("host", "127.0.0.1:7421")
         .header("accept", "application/json, text/event-stream")
         .header("content-type", "application/json")
         .body(Body::from(body.to_string()))

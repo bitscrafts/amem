@@ -115,25 +115,25 @@ pub fn build_router(state: AppState) -> Router {
     let router = maybe_register_graph_navigation_routes(router);
     let router = maybe_register_code_routes(router);
 
-    router
-        // Apply auth middleware to all routes defined above.
+    // One auth surface (Opus full review 2026-12-16, F01): the REST routes and the MCP router are
+    // merged first and the SAME bearer middleware is layered over both. The MCP tools are built
+    // with no per-tool token (the seven private copies of the check were the drift); `/mcp` is
+    // covered by this layer like every other route.
+    let protected = router
+        .with_state(state.clone())
+        // The MCP tool surface over the SAME Arc<dyn MemoryService> — one process, one store
+        // (spec-01 Phase 2 R8/R9): `build_router` nests its service at `/mcp`.
+        .merge(agent_memory_mcp::build_router(state.memory.clone(), None))
+        // Apply auth middleware to every route above, REST and MCP alike.
         .layer(middleware::from_fn_with_state(
             state.clone(),
             crate::auth::bearer_auth,
-        ))
-        // Health route added AFTER the layer — NOT protected by auth.
+        ));
+    // Health is a separate router merged AFTER the layer — structurally never authenticated.
+    Router::new()
         .route("/v1/health", get(health::health))
-        // Provide state to all route handlers.
-        .with_state(state.clone())
-        // Merge in the MCP tool surface over the SAME Arc<dyn
-        // MemoryService> — one process, one store (spec-01 Phase 2 R8/R9).
-        // agent_memory_mcp::build_router returns a Router already nesting
-        // its service at `/mcp`, so merging composes both surfaces on one
-        // listener with no route overlap (REST owns /v1/*, MCP owns /mcp).
-        .merge(agent_memory_mcp::build_router(
-            state.memory.clone(),
-            state.bearer_token.clone(),
-        ))
+        .with_state(state)
+        .merge(protected)
 }
 
 /// Compile-time seam for spec-12's route: with the `entity-graph` feature,

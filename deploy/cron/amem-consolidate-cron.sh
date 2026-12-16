@@ -47,6 +47,16 @@ set -uo pipefail
 
 STATE_DIR="${AMEM_STATE_DIR:-$HOME/.local/state/amem}"
 URL="${AMEM_URL:-http://127.0.0.1:7420}"
+
+# Bearer token (Opus full review 2026-12-16, F01): sent when present so the day the service
+# requires one these calls keep working. Token from AGENT_MEMORY_BEARER_TOKEN (systemd
+# EnvironmentFile) or the 0600 file ~/.config/amem/bearer.env. Empty array = no header sent.
+if [ -z "${AGENT_MEMORY_BEARER_TOKEN:-}" ] && [ -r "${AMEM_BEARER_ENV:-$HOME/.config/amem/bearer.env}" ]; then
+  . "${AMEM_BEARER_ENV:-$HOME/.config/amem/bearer.env}"
+fi
+AMEM_AUTH=()
+[ -n "${AGENT_MEMORY_BEARER_TOKEN:-}" ] && AMEM_AUTH=(-H "Authorization: Bearer $AGENT_MEMORY_BEARER_TOKEN")
+
 OPTS="${AMEM_CONSOLIDATE_OPTS:-{\"rescore_importance\":true,\"infer_types\":true,\"archive_grace_days\":365,\"synthesise\":true}}"
 KEEP="${AMEM_CONSOLIDATE_KEEP:-4}"
 # spec-14 R3: at most this many preserved error bodies are kept on disk.
@@ -122,7 +132,7 @@ rotate "$SUMMARY"
 # 000 via -w on a connection failure, so the fallback would yield "000000"
 # and the error line would report a nonsense code. Take curl's output as-is
 # and normalise an empty result instead.
-code="$(curl -s -o /dev/null -m 10 -w '%{http_code}' "$URL/v1/health" 2>/dev/null)"
+code="$(curl "${AMEM_AUTH[@]}" -s -o /dev/null -m 10 -w '%{http_code}' "$URL/v1/health" 2>/dev/null)"
 code="${code:-000}"
 if [ "$code" != "200" ]; then
   printf '%s ERROR: amem unreachable at %s (health=%s); consolidation NOT attempted\n' \
@@ -136,7 +146,7 @@ part="$(mktemp "$STATE_DIR/.consolidate.XXXXXX")" || exit 2
 # Headroom: with num_predict=512 the production pass measured ~9-12 min and
 # grows with the store; 900s had no margin left. 1800s bounds the wait while
 # still failing loudly (never hangs cron) if the service stalls.
-http="$(curl -s -m 1800 -o "$part" -w '%{http_code}' \
+http="$(curl "${AMEM_AUTH[@]}" -s -m 1800 -o "$part" -w '%{http_code}' \
           -X POST "$URL/v1/memory/consolidate" \
           -H 'Content-Type: application/json' -d "$OPTS" 2>/dev/null || echo 000)"
 

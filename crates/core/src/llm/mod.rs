@@ -50,7 +50,7 @@ pub enum LlmApi {
 /// Loaded from `<data_dir>/llm-config.json` at [`crate::memory::AgentMemory`]
 /// construction time when that file exists; otherwise the field
 /// `AgentMemory::llm_config` remains `None` and Layer 3 is inactive.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct LlmConfig {
     /// Base URL of the LLM server, e.g. `"http://localhost:11434"` (Ollama)
     /// or `"http://localhost:8082"` (llama.cpp). Cloud endpoints are also
@@ -96,6 +96,24 @@ pub struct LlmConfig {
     /// Set to `false` for cloud thinking models to get faster, cleaner JSON.
     #[serde(default)]
     pub think: Option<bool>,
+}
+
+/// `Debug` built by hand so `api_key` can never be printed (F16a, Opus full review 2026-12-16):
+/// `#[derive(Debug)]` put the key into any `?config` log line, the consolidate audit included.
+impl std::fmt::Debug for LlmConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LlmConfig")
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("api", &self.api)
+            .field("timeout_secs", &self.timeout_secs)
+            .field("max_retries", &self.max_retries)
+            .field("max_concurrent", &self.max_concurrent)
+            .field("num_predict", &self.num_predict)
+            .field("think", &self.think)
+            .finish()
+    }
 }
 
 fn default_timeout() -> u64 {

@@ -69,7 +69,7 @@ fn mcp_post(body: &serde_json::Value) -> Request<Body> {
     Request::builder()
         .method("POST")
         .uri("/mcp")
-        .header("host", "lnx:7420")
+        .header("host", "127.0.0.1:7420")
         .header("accept", "application/json, text/event-stream")
         .header("content-type", "application/json")
         .body(Body::from(body.to_string()))

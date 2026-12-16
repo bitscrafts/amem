@@ -1,4 +1,14 @@
 #!/usr/bin/env bash
+
+# Bearer token (Opus full review 2026-12-16, F01): sent when present so the day the service
+# requires one these calls keep working. Token from AGENT_MEMORY_BEARER_TOKEN (systemd
+# EnvironmentFile) or the 0600 file ~/.config/amem/bearer.env. Empty array = no header sent.
+if [ -z "${AGENT_MEMORY_BEARER_TOKEN:-}" ] && [ -r "${AMEM_BEARER_ENV:-$HOME/.config/amem/bearer.env}" ]; then
+  . "${AMEM_BEARER_ENV:-$HOME/.config/amem/bearer.env}"
+fi
+AMEM_AUTH=()
+[ -n "${AGENT_MEMORY_BEARER_TOKEN:-}" ] && AMEM_AUTH=(-H "Authorization: Bearer $AGENT_MEMORY_BEARER_TOKEN")
+
 # canary.sh — does amem do what it claims, from a consumer's seat?
 #
 # WHY THIS EXISTS (2026-12-13): for 40 days the deployment answered `/health` with `entity_graph: true` while the graph
@@ -24,7 +34,7 @@ ok()   { say "$(printf 'ok   %-22s %s' "$1" "$2")"; }
 
 # Truncate first: a failed request must never be reported with the body of the previous one (measured: a graph-context
 # timeout showed the SEARCH body, which reads as "the route answered" when it did not).
-code_of() { : > "$2"; curl -s -o "$2" -m 12 -w '%{http_code}' "$1" 2>/dev/null || echo 000; }
+code_of() { : > "$2"; curl "${AMEM_AUTH[@]}" -s -o "$2" -m 12 -w '%{http_code}' "$1" 2>/dev/null || echo 000; }
 
 # 1. the service answers at all
 TMP="$(mktemp)"; trap 'rm -f "$TMP"' EXIT

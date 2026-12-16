@@ -61,7 +61,11 @@ Environment=FASTEMBED_CACHE_DIR=%h/.local/share/amem/data/models
 # "~1.5 GB resident", "9-12 min consolidation") were stale by an order of
 # magnitude — spec-05 removed the snapshot and cut edges 86x. The RSS/startup
 # figures above are the measured ones.
-Environment=AGENT_MEMORY_CONCEPT_GRAPH=false
+# 2026-12-16: ON again (NEED-014 2a/2b, OPUS-REVIEW rereview): the graph had no reader before;
+# `GET /v1/memory/:topic/related` is one, the rebuild runs in the background after the listener,
+# and `rebuild_from_items` went 106 s -> 14-15 s. The `retrieve_related` gold-set eval failed
+# (7/24 vs 15/24) so the graph is NOT wired into search.
+Environment=AGENT_MEMORY_CONCEPT_GRAPH=true
 
 # The ENTITY graph (a distinct lane from the concept graph above — typed
 # entities/relations extracted per item, spec-12/13, not lexical
@@ -91,6 +95,17 @@ Environment=AGENT_MEMORY_ENTITY_GRAPH=true
 # must still start (Layers 1-2 are LLM-free). systemd logs a warning and
 # continues rather than failing the unit.
 EnvironmentFile=-%h/.config/amem/llm-key.env
+
+# The API bearer token (Opus full review 2026-12-16, F01): the service on 0.0.0.0 had NO
+# authentication — any host on the network could archive, consolidate, purge and drive MCP. The
+# token lives in a mode-0600 file next to the LLM key. Leading `-` keeps the unit startable on a
+# host without one: on a non-loopback bind the binary now REFUSES to start without a token (or an
+# explicit --insecure-no-auth), so a missing file is visible at start-up, not silent.
+EnvironmentFile=-%h/.config/amem/bearer.env
+
+# Hosts accepted by the MCP transport's DNS-rebinding guard (`Host` header). Loopback is always
+# allowed in code; these are the extra names this host is reached by.
+Environment=AGENT_MEMORY_ALLOWED_HOSTS=10.10.10.217,lnx,localhost,127.0.0.1,::1
 
 # The concept graph is ~1.1 GB and is loaded at start; the container used a
 # 60s health start period for the ONNX model. Give startup the same headroom.

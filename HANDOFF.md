@@ -6,6 +6,14 @@
 > no-key); one real 2-item drain on a copy (ok 1, errors 1, graph 13 347 → 13 355 entities, 20.7 s).
 > A full drain over the pending knowledge items is an operator-scheduled run (paid LLM).
 
+> **2026-12-16 (Opus full-codebase review; F01 auth rollout).** Report `docs/ops/OPUS-REVIEW-codebase-2026-12-16.md`
+> (25 findings; M1: live service had NO bearer token on 0.0.0.0 — anyone on the LAN could archive/consolidate/purge;
+> M2: 05:00 consolidation failed, archived=0, so the ~1 323-item drop is unexplained). DEF-027: single bearer layer
+> over REST+MCP, constant-time compare, MCP allowed hosts back, start refusal without token on non-loopback,
+> consolidate option validation, LlmConfig Debug redacts api_key, callers (hooks/cron/canary/CLI) send the token
+> when present, auth matrix test. NEED-015: mirror the 9 REST routes without an MCP tool. Drain paused at 1 559
+> cache lines (resumable); do NOT run `entity-graph import` on live before a backup step (F09).
+
 > **2026-12-16 (operator decisions Q1–Q6).** See `docs/ops/OPERATOR-DECISIONS-2026-12-16.md`: DEF-004 ledger =
 > telemetry (coverage split, `GET /v1/graph/stats`); concept-graph golden set + eval (24 Qs): base 15, related 7,
 > gained 0 / lost 8 → NOT wired into search; consolidate audit logging; disk warn at 85 %; NEED-013 known

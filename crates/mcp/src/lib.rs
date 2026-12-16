@@ -62,10 +62,34 @@ pub fn build_router(
             StreamableHttpServerConfig::default()
                 .with_stateful_mode(false)
                 .with_json_response(true)
-                .disable_allowed_hosts(),
+                // F01 (Opus full review 2026-12-16): allowed-host validation was disabled, which
+                // turned off rmcp's DNS-rebinding defence. Loopback hosts are allowed by default;
+                // extra reachable names come from `AGENT_MEMORY_ALLOWED_HOSTS` (comma separated,
+                // e.g. "10.10.10.217,lnx") — configuration, not a hardcoded address.
+                .with_allowed_hosts(allowed_hosts()),
         );
 
     // Mount the MCP service at `/mcp` following the convention used in rmcp's
     // own integration tests (tests/test_streamable_http_connection_reuse.rs).
     axum::Router::new().nest_service("/mcp", service)
+}
+
+/// Hosts accepted in the `Host` header by the MCP transport (DNS-rebinding guard). Loopback is
+/// always allowed; `AGENT_MEMORY_ALLOWED_HOSTS` adds more (comma separated).
+fn allowed_hosts() -> Vec<String> {
+    let mut hosts: Vec<String> = vec![
+        "localhost".into(),
+        "127.0.0.1".into(),
+        "::1".into(),
+        "[::1]".into(),
+    ];
+    if let Ok(extra) = std::env::var("AGENT_MEMORY_ALLOWED_HOSTS") {
+        for h in extra.split(',') {
+            let h = h.trim();
+            if !h.is_empty() && !hosts.iter().any(|x| x == h) {
+                hosts.push(h.to_string());
+            }
+        }
+    }
+    hosts
 }

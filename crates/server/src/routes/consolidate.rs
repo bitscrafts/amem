@@ -206,10 +206,27 @@ pub async fn trigger_consolidate(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("-")
         .to_string();
+    let dto = opts.unwrap_or_default();
+    if let Err(msg) = dto.validate() {
+        return Err(ApiError::BadRequest(format!(
+            "invalid consolidate options: {msg}"
+        )));
+    }
+    // Audit (F16a, Opus full review 2026-12-16): never log the whole `ConsolidateOptions` — it
+    // carries `llm_config.api_key`; log the numeric switches and whether an LLM override came.
+    tracing::info!(
+        user_agent = %ua,
+        decay_floor = ?dto.decay_floor,
+        archive_grace_days = ?dto.archive_grace_days,
+        rescore_importance = dto.rescore_importance,
+        infer_types = dto.infer_types,
+        synthesise = dto.synthesise,
+        llm_config_in_request = dto.llm_config.is_some(),
+        "consolidate: request received (audit)"
+    );
     // Convert through the shared mapping (spec-01 Phase 2, R12) — the same
     // `into_core_options` the MCP `consolidate_memory` tool uses.
-    let core_opts = opts.unwrap_or_default().into_core_options();
-    tracing::info!(user_agent = %ua, opts = ?core_opts, "consolidate: request received (audit)");
+    let core_opts = dto.into_core_options();
     let report = state.memory.consolidate(core_opts).await?;
     tracing::info!(
         user_agent = %ua,

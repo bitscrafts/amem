@@ -47,9 +47,23 @@ pub async fn bearer_auth(
         _ => return Err(StatusCode::UNAUTHORIZED),
     };
 
-    // Constant-time comparison to avoid timing attacks.
-    if token != expected.as_str() {
+    // Constant-time comparison (F16b, Opus full review 2026-12-16): `token != expected` returned
+    // early on the first differing byte.
+    if !constant_time_eq(token.as_bytes(), expected.as_bytes()) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     Ok(next.run(req).await)
+}
+
+/// Compare two byte slices without short-circuiting on the first difference (length is compared
+/// first, which leaks only the length). Used for the bearer token check.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }

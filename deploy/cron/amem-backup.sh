@@ -99,6 +99,16 @@ KEEP_WEEKLY="${AMEM_BACKUP_KEEP_WEEKLY:-4}"
 BIN="${AMEM_BIN:-$HOME/.local/bin/amem}"
 URL="${AMEM_URL:-http://127.0.0.1:7420}"
 
+# Bearer token (Opus full review 2026-12-16, F01): sent when present so the day the service
+# requires one these calls keep working. Token from AGENT_MEMORY_BEARER_TOKEN (systemd
+# EnvironmentFile) or the 0600 file ~/.config/amem/bearer.env. Empty array = no header sent.
+if [ -z "${AGENT_MEMORY_BEARER_TOKEN:-}" ] && [ -r "${AMEM_BEARER_ENV:-$HOME/.config/amem/bearer.env}" ]; then
+  . "${AMEM_BEARER_ENV:-$HOME/.config/amem/bearer.env}"
+fi
+AMEM_AUTH=()
+[ -n "${AGENT_MEMORY_BEARER_TOKEN:-}" ] && AMEM_AUTH=(-H "Authorization: Bearer $AGENT_MEMORY_BEARER_TOKEN")
+
+
 # ---------------------------------------------------------------- helpers ----
 # Log destination. Defaults to the same state dir the consolidation job uses.
 # WHY THIS IS NOT OPTIONAL: the cron line is "... >/dev/null 2>&1", so before
@@ -181,9 +191,9 @@ take_snapshot() {
 
   # ---- manifest: checksums + enough context to know what we captured -------
   local items build_id
-  items="$(curl -s -m 10 "$URL/v1/health" 2>/dev/null \
+  items="$(curl "${AMEM_AUTH[@]}" -s -m 10 "$URL/v1/health" 2>/dev/null \
            | sed -n 's/.*"live_items":\([0-9]*\).*/\1/p')"
-  build_id="$(curl -s -m 10 "$URL/v1/health" 2>/dev/null \
+  build_id="$(curl "${AMEM_AUTH[@]}" -s -m 10 "$URL/v1/health" 2>/dev/null \
            | sed -n 's/.*"build_id":"\([^"]*\)".*/\1/p')"
 
   {
@@ -263,7 +273,7 @@ verify() {
 
   local code="" tries=0
   while [ "$tries" -lt 30 ]; do
-    code="$(curl -s -o /dev/null -m 2 -w '%{http_code}' \
+    code="$(curl "${AMEM_AUTH[@]}" -s -o /dev/null -m 2 -w '%{http_code}' \
             "http://127.0.0.1:$SPARE_PORT/v1/health" 2>/dev/null)"
     [ "$code" = "200" ] && break
     sleep 1; tries=$((tries + 1))
@@ -279,7 +289,7 @@ verify() {
   # killed it first, so the count came back empty and every verification failed
   # with "restored live_items= but manifest says N" (found by running it live).
   local got want
-  got="$(curl -s -m 10 "http://127.0.0.1:$SPARE_PORT/v1/health" \
+  got="$(curl "${AMEM_AUTH[@]}" -s -m 10 "http://127.0.0.1:$SPARE_PORT/v1/health" \
         | sed -n 's/.*"live_items":\([0-9]*\).*/\1/p')"
   kill "$VERIFY_PID" 2>/dev/null; VERIFY_PID=""
   want="$(grep -m1 '^live_items' "$dest/MANIFEST.sha256" | cut -d= -f2)"

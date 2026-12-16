@@ -320,6 +320,36 @@ impl ConsolidateMemoryInput {
     /// input type — which both surfaces then accept at once. There is
     /// deliberately no `..default` catch-all spread here: a catch-all
     /// would let a new core option land on neither surface silently.
+    /// Validate the request-level numeric options (Opus full review 2026-12-16, F01 step 5): a
+    /// remotely supplied `decay_floor` close to 1 archives almost the whole store in one call, and
+    /// a non-finite or negative `archive_grace_days` wipes ARCHIVE on the next eviction. Both
+    /// surfaces (REST route and the MCP tool) call this before converting to core options.
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(v) = self.decay_floor
+            && (!v.is_finite() || !(0.0..1.0).contains(&v))
+        {
+            return Err(format!("decay_floor must be finite and in [0, 1), got {v}"));
+        }
+        if let Some(v) = self.archive_grace_days
+            && (!v.is_finite() || v < 1.0)
+        {
+            return Err(format!(
+                "archive_grace_days must be finite and >= 1, got {v}"
+            ));
+        }
+        if let Some(v) = self.half_life_days
+            && (!v.is_finite() || v <= 0.0)
+        {
+            return Err(format!("half_life_days must be finite and > 0, got {v}"));
+        }
+        if let Some(cfg) = &self.llm_config
+            && !(cfg.base_url.starts_with("http://") || cfg.base_url.starts_with("https://"))
+        {
+            return Err("llm_config.base_url must start with http:// or https://".into());
+        }
+        Ok(())
+    }
+
     pub fn into_core_options(self) -> agent_memory_core::ConsolidateOptions {
         let d = agent_memory_core::ConsolidateOptions::default();
         #[cfg(feature = "llm")]
@@ -788,6 +818,10 @@ impl AgentMemoryTools {
             if !authorized {
                 return serde_json::json!({"error": "unauthorized"}).to_string();
             }
+        }
+
+        if let Err(msg) = input.validate() {
+            return serde_json::json!({ "error": format!("bad request: {msg}") }).to_string();
         }
 
         // Convert through the shared mapping (spec-01 Phase 2, R12) — the

@@ -62,6 +62,25 @@ fn json_field<'a>(body: &'a str, key: &str) -> Option<&'a str> {
     }
 }
 
+fn bearer_token() -> Option<String> {
+    if let Ok(t) = std::env::var("AGENT_MEMORY_BEARER_TOKEN")
+        && !t.trim().is_empty()
+    {
+        return Some(t.trim().to_string());
+    }
+    let path = std::env::var("AGENT_MEMORY_TOKEN_FILE")
+        .ok()
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| std::path::PathBuf::from(h).join(".hermes/amem-bearer"))
+        })?;
+    let t = std::fs::read_to_string(path).ok()?;
+    let t = t.trim().to_string();
+    if t.is_empty() { None } else { Some(t) }
+}
+
 /// One GET over a fresh connection; returns (status_code, body).
 fn get(base: &str, path: &str) -> Result<(u16, String), String> {
     let hostport = base
@@ -78,8 +97,16 @@ fn get(base: &str, path: &str) -> Result<(u16, String), String> {
     stream
         .set_read_timeout(Some(Duration::from_secs(20)))
         .map_err(|e| format!("cannot set read timeout: {e}"))?;
+    // F01 (Opus full review 2026-12-16): the canary sends the bearer token when one is available —
+    // `AGENT_MEMORY_BEARER_TOKEN`, else the token file `AGENT_MEMORY_TOKEN_FILE` (default
+    // `~/.hermes/amem-bearer`, mode 0600). Harmless while the service has no token; required the
+    // day it does.
+    let auth = match bearer_token() {
+        Some(t) => format!("Authorization: Bearer {t}\r\n"),
+        None => String::new(),
+    };
     let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: {hostport}\r\nConnection: close\r\nAccept: application/json\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {hostport}\r\nConnection: close\r\nAccept: application/json\r\n{auth}\r\n"
     );
     stream
         .write_all(req.as_bytes())

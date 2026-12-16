@@ -325,6 +325,12 @@ pub struct ServerConfig {
     #[arg(long, env = "AGENT_MEMORY_BEARER_TOKEN")]
     pub bearer_token: Option<String>,
 
+    /// Explicit opt-out from the start-up refusal (Opus full review 2026-12-16, F01): serving on a
+    /// non-loopback address with NO bearer token is refused unless this flag is passed. A service on
+    /// `0.0.0.0` with no token lets any host on the network archive, consolidate and purge.
+    #[arg(long, env = "AGENT_MEMORY_INSECURE_NO_AUTH", default_value_t = false)]
+    pub insecure_no_auth: bool,
+
     /// Base directory for `agent-memory-core`'s persisted state (redb
     /// database, tantivy index, concept graph snapshot) — forwarded into
     /// `agent_memory_core::config::MemoryConfig::data_dir` when

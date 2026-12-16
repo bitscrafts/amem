@@ -215,6 +215,23 @@ async fn main() -> anyhow::Result<()> {
     let router = routes::build_router(state);
 
     let addr = format!("{}:{}", config.bind_addr, config.bind_port);
+    // F01 (Opus full review 2026-12-16): refuse to serve an unauthenticated API on a non-loopback
+    // address. Checked BEFORE the listener is bound; `--insecure-no-auth` is the explicit opt-out.
+    let loopback = config
+        .bind_addr
+        .parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or_else(|_| config.bind_addr == "localhost");
+    if !loopback && config.bearer_token.is_none() && !config.insecure_no_auth {
+        anyhow::bail!(
+            "refusing to serve on {addr} without a bearer token: any host on the network could \
+             archive, consolidate and purge the store. Set AGENT_MEMORY_BEARER_TOKEN (or \
+             --bearer-token), or pass --insecure-no-auth to accept an open API explicitly."
+        );
+    }
+    if !loopback && config.bearer_token.is_none() && config.insecure_no_auth {
+        tracing::warn!(bind = %addr, "serving WITHOUT authentication on a non-loopback address (--insecure-no-auth)");
+    }
     logging::log_identity(&addr, &store_stats);
 
     tracing::info!(
