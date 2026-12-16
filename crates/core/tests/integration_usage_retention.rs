@@ -472,8 +472,14 @@ async fn consolidation_archives_the_same_keys_when_usage_is_empty() {
             .unwrap();
     }
 
+    // The decay-archive cap (F03f, default 0.02 = 1 item on a 6-item store) has its own test
+    // (`integration_consolidate::test_decay_archive_is_capped_per_run`); this test is about the
+    // archived SET being independent of usage, so it sweeps uncapped explicitly.
     let report = memory
-        .consolidate(ConsolidateOptions::default())
+        .consolidate(ConsolidateOptions {
+            max_decay_archive_fraction: 0.0,
+            ..Default::default()
+        })
         .await
         .unwrap();
 

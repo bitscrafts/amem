@@ -30,6 +30,7 @@ fn mcp_and_rest_option_sets_match() {
     let input = ConsolidateMemoryInput {
         half_life_days: Some(1.5),
         decay_floor: Some(0.1),
+        max_decay_archive_fraction: Some(0.03),
         archive_grace_days: Some(2.5),
         merge_similarity_threshold: Some(0.9),
         recalibrate_quantizer: Some(true),
@@ -64,6 +65,7 @@ fn mcp_and_rest_option_sets_match() {
     let expected = [
         "half_life_days",
         "decay_floor",
+        "max_decay_archive_fraction",
         "archive_grace_days",
         "merge_similarity_threshold",
         "recalibrate_quantizer",
@@ -101,6 +103,7 @@ fn mcp_and_rest_option_sets_match() {
     let opts: ConsolidateOptions = input.into_core_options();
     assert_eq!(opts.half_life_days, 1.5);
     assert_eq!(opts.decay_floor, 0.1);
+    assert_eq!(opts.max_decay_archive_fraction, 0.03);
     assert_eq!(opts.archive_grace_days, 2.5);
     assert_eq!(opts.merge_similarity_threshold, 0.9);
     assert!(opts.recalibrate_quantizer);

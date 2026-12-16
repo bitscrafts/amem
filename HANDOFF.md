@@ -6,6 +6,13 @@
 > no-key); one real 2-item drain on a copy (ok 1, errors 1, graph 13 347 → 13 355 entities, 20.7 s).
 > A full drain over the pending knowledge items is an operator-scheduled run (paid LLM).
 
+> **2026-12-16 (F03 consolidation keeps what it consumes).** `ARCHIVE_VERSIONS` keeps every archive
+> body a second archive would replace, `apply_merge` archives the canonical pre-merge body first,
+> merge/apply failures are logged and counted instead of `.ok()`, a batch tracks consumed keys,
+> and decay archival is capped by `max_decay_archive_fraction` (default 0.02). Tests added/strengthened
+> in integration_persistence (C77), integration_consolidate (cap), consolidate_parity (DTO).
+> Open: F03e CAS on snapshot rewrites.
+
 > **2026-12-16 (Opus full-codebase review; F01 auth rollout).** Report `docs/ops/OPUS-REVIEW-codebase-2026-12-16.md`
 > (25 findings; M1: live service had NO bearer token on 0.0.0.0 — anyone on the LAN could archive/consolidate/purge;
 > M2: 05:00 consolidation failed, archived=0, so the ~1 323-item drop is unexplained). DEF-027: single bearer layer

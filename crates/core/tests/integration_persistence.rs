@@ -508,8 +508,8 @@ fn test_archive_overwrite_is_counted_and_replaces_prior_body() {
         "second archive of the same key must be counted as exactly one overwrite (C77)"
     );
 
-    // Prove exactly what was lost: ARCHIVE now holds body_2, and body_1 is
-    // nowhere to be found (there is no accessor that could recover it).
+    // F03c (Opus full codebase review 2026-12-16): ARCHIVE holds the second body as before, and
+    // the FIRST body is no longer lost — it is kept in ARCHIVE_VERSIONS.
     let (archived_item, _archived_at) = store
         .get_archived(key)
         .expect("get_archived")
@@ -518,8 +518,16 @@ fn test_archive_overwrite_is_counted_and_replaces_prior_body() {
         archived_item.content, item_v2.content,
         "ARCHIVE must hold the SECOND body (body_2) after the overwrite"
     );
-    assert_ne!(
-        archived_item.content, item_v1.content,
-        "the FIRST archived body (body_1) is gone — this is the data loss C77 describes"
+    let versions = store.archive_versions(key).expect("archive_versions");
+    assert_eq!(versions.len(), 1, "the prior body is kept as one version");
+    assert_eq!(
+        versions[0].content, item_v1.content,
+        "the FIRST archived body (body_1) is preserved in ARCHIVE_VERSIONS"
+    );
+    store.hard_delete_item(key).expect("hard_delete_item");
+    assert_eq!(
+        store.archive_version_count(key).expect("count"),
+        0,
+        "a permanent delete removes the versions too"
     );
 }

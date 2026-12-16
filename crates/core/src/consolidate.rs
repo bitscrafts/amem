@@ -150,6 +150,13 @@ pub struct ConsolidateOptions {
     /// this whole struct) can ever trigger a hard delete, regardless of how
     /// short `archive_grace_days` is.
     pub evict_archived: bool,
+
+    /// Cap on how much of the live set the DECAY step may archive in one run, as a fraction
+    /// (Opus full codebase review 2026-12-16, F03f): a `decay_floor` slightly off — or a clock
+    /// jump — could otherwise archive the whole store in one pass with no upper bound. The budget
+    /// is `max(1, floor(live * fraction))`; when it is reached the step stops and logs a warning
+    /// naming the cap. `0.0` disables the cap (only for an explicit full sweep).
+    pub max_decay_archive_fraction: f64,
 }
 
 impl Default for ConsolidateOptions {
@@ -170,6 +177,7 @@ impl Default for ConsolidateOptions {
             #[cfg(feature = "llm")]
             disable_llm: false,
             evict_archived: false,
+            max_decay_archive_fraction: 0.02,
         }
     }
 }
@@ -604,7 +612,7 @@ async fn apply_merge(
     a: &MemoryItem,
     b: &MemoryItem,
     merged: &MergedContent,
-) -> crate::error::Result<String> {
+) -> crate::error::Result<(String, bool)> {
     // Determine which key is canonical and which to absorb.
     let (canonical, absorbed) = if merged.canonical_key == a.key {
         (a, b)
@@ -631,6 +639,11 @@ async fn apply_merge(
     }
     metadata.timestamp = Utc::now();
 
+    // F03a (Opus full codebase review 2026-12-16): the canonical item's pre-merge body is preserved
+    // in ARCHIVE_VERSIONS before the overwrite — previously it was replaced with the LLM text and
+    // kept nowhere else.
+    tokio::task::block_in_place(|| store.archive_version(canonical))?;
+
     // Construct and persist the merged item (overwrites canonical key in place).
     let merged_item = MemoryItem {
         key: canonical.key.clone(),
@@ -639,10 +652,23 @@ async fn apply_merge(
     };
     tokio::task::block_in_place(|| store.store_item(&merged_item))?;
 
-    // Archive the absorbed key.
-    tokio::task::block_in_place(|| store.archive_item(&absorbed.key))?;
+    // Archive the absorbed key. F03b: a failure here is LOGGED and reported, never swallowed: the
+    // canonical item has already been overwritten, so the caller must still re-index it.
+    let absorbed_archived = match tokio::task::block_in_place(|| store.archive_item(&absorbed.key))
+    {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::error!(
+                absorbed = %absorbed.key,
+                canonical = %merged_item.key,
+                error = %error,
+                "merge applied but archiving the absorbed key FAILED — the absorbed item is still live"
+            );
+            false
+        }
+    };
 
-    Ok(merged_item.key)
+    Ok((merged_item.key, absorbed_archived))
 }
 
 /// Tag both items in a `tag_conflict` plan with the `#conflict` tag by
@@ -727,6 +753,10 @@ async fn apply_plans(
     items_by_key: &HashMap<String, MemoryItem>,
 ) -> ApplyPlansResult {
     let mut result = ApplyPlansResult::default();
+    // F03d (Opus full codebase review 2026-12-16): a key consumed by an earlier plan (merged away
+    // or archived) must not be consumed again by a later plan in the same batch.
+    let mut consumed: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut skipped_consumed = 0usize;
 
     for plan in plans {
         // Normalise the model's answer before matching. Exact-token equality
@@ -745,6 +775,12 @@ async fn apply_plans(
         // (`auto_resolvable: false`) for a destructive action.
         if !plan.auto_resolvable || !AUTO_APPLICABLE_ACTIONS.contains(&action) {
             result.not_auto_applicable += 1;
+            continue;
+        }
+
+        // A plan touching a key an earlier plan already consumed is skipped (counted, not silent).
+        if consumed.contains(&plan.key_a) || consumed.contains(&plan.key_b) {
+            skipped_consumed += 1;
             continue;
         }
 
@@ -778,7 +814,11 @@ async fn apply_plans(
                 match tokio::task::block_in_place(|| {
                     store.archive_item(&plan.key_b).map_err(|e| e.to_string())
                 }) {
-                    Ok(()) => result.archived += 1,
+                    Ok(()) => {
+                        result.archived += 1;
+                        consumed.insert(plan.key_b.clone());
+                        consumed.insert(plan.key_a.clone());
+                    }
                     Err(e) => {
                         result.write_failures += 1;
                         tracing::warn!(
@@ -819,27 +859,44 @@ async fn apply_plans(
                 }
 
                 let maybe_merged = enh.synthesise_merge(a, b, &plan.explanation).await;
-                // Use an async block returning the rewritten canonical key to
-                // avoid nested if-let.
-                let applied = async {
-                    let merged = maybe_merged?;
-                    apply_merge(store, a, b, &merged).await.ok()
-                }
-                .await;
-                if let Some(canonical_key) = applied {
-                    result.merged += 1;
-                    // The absorbed item was archived inside apply_merge.
-                    result.archived += 1;
-                    // Register C68: apply_merge has no embedder, so the
-                    // rewritten key is not yet re-indexed — collect it so
-                    // AgentMemory::consolidate can re-index it via
-                    // store_insight after this function returns.
-                    result.merged_keys.push(canonical_key);
-                } else {
-                    // Synthesis failed or returned no parseable `merged_content`
-                    // (the model omits `merged_content` under a tight token
-                    // budget — register C32). Counted, never silent.
-                    result.merge_synthesis_failed += 1;
+                match maybe_merged {
+                    None => {
+                        // Synthesis failed or returned no parseable `merged_content`
+                        // (the model omits `merged_content` under a tight token
+                        // budget — register C32). Counted, never silent.
+                        result.merge_synthesis_failed += 1;
+                    }
+                    Some(merged) => {
+                        // F03b: apply_merge's error is handled, not swallowed with `.ok()` — a
+                        // half-applied merge used to be counted as a synthesis failure while the
+                        // canonical body had ALREADY been overwritten and was never re-indexed.
+                        match apply_merge(store, a, b, &merged).await {
+                            Ok((canonical_key, absorbed_archived)) => {
+                                result.merged += 1;
+                                if absorbed_archived {
+                                    result.archived += 1;
+                                } else {
+                                    result.write_failures += 1;
+                                }
+                                consumed.insert(plan.key_a.clone());
+                                consumed.insert(plan.key_b.clone());
+                                // Register C68: apply_merge has no embedder, so the
+                                // rewritten key is not yet re-indexed — collect it so
+                                // AgentMemory::consolidate can re-index it via
+                                // store_insight after this function returns.
+                                result.merged_keys.push(canonical_key);
+                            }
+                            Err(error) => {
+                                tracing::error!(
+                                    key_a = %plan.key_a,
+                                    key_b = %plan.key_b,
+                                    error = %error,
+                                    "merge plan FAILED while applying — counted, not swallowed"
+                                );
+                                result.write_failures += 1;
+                            }
+                        }
+                    }
                 }
             }
             // `KNOWN_ACTIONS` and this match are kept in step by the
@@ -849,6 +906,12 @@ async fn apply_plans(
         }
     }
 
+    if skipped_consumed > 0 {
+        tracing::info!(
+            skipped_consumed,
+            "consolidate: plans skipped — their keys were already consumed by an earlier plan"
+        );
+    }
     result
 }
 
@@ -1877,6 +1940,16 @@ pub async fn consolidate(
             .collect();
         let now = Utc::now();
 
+        // F03f: bound how much of the live set decay may archive in one run.
+        let decay_budget = if opts.max_decay_archive_fraction > 0.0 {
+            ((resolved.len() as f64) * opts.max_decay_archive_fraction)
+                .floor()
+                .max(1.0) as usize
+        } else {
+            usize::MAX
+        };
+        let mut decay_archived = 0usize;
+
         // Use the corpus snapshot from earlier (no re-scan needed).
         for item in resolved.values() {
             // spec-03 part 2 R4: the half-life is per-kind (type: ladder), not
@@ -1902,10 +1975,20 @@ pub async fn consolidate(
                 if let Some(g) = graph {
                     g.remove_item(&item.content, &item.metadata.tags);
                 }
+                if decay_archived >= decay_budget {
+                    tracing::warn!(
+                        budget = decay_budget,
+                        fraction = opts.max_decay_archive_fraction,
+                        archived = decay_archived,
+                        "consolidate: decay archive cap reached — remaining eligible items are left live"
+                    );
+                    break;
+                }
                 tokio::task::block_in_place(|| store.archive_item(&item.key))?;
                 // Remove from vector index (best-effort; ignore errors for missing entries).
                 let _ = vector.remove(&item.key);
                 report.memories_archived += 1;
+                decay_archived += 1;
             }
         }
     }

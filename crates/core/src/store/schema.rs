@@ -44,6 +44,13 @@ pub const PENDING_VECTORS: TableDefinition<&str, &[u8]> = TableDefinition::new("
 /// `ConsolidateOptions::archive_grace_days` to `hard_delete_item`.
 pub const ARCHIVE: TableDefinition<&str, &[u8]> = TableDefinition::new("archive");
 
+/// Multi-version archive (Opus full codebase review 2026-12-16, F03c): every archived body that
+/// would previously overwrite the single `ARCHIVE[key]` slot is kept here under
+/// `"{key}@{archived_at_nanos}"`. `ARCHIVE` still holds the latest archive for `key`, so existing
+/// readers work unchanged; a merge's pre-merge canonical body and a re-archive of the same key
+/// both land here instead of being lost.
+pub const ARCHIVE_VERSIONS: TableDefinition<&str, &[u8]> = TableDefinition::new("archive_versions");
+
 /// Topic-scope lookup (multimap): topic name → item key. Populated for
 /// every item whose `Metadata::scope` is `MemoryScope::Topic(_)` (using
 /// that topic) — and also, per `PLAN.md`, indexed under `metadata.topic`

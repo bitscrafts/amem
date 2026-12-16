@@ -198,6 +198,10 @@ pub struct ConsolidateMemoryInput {
     /// Decayed-importance floor below which an item is archived (default `0.05`).
     #[serde(default)]
     pub decay_floor: Option<f64>,
+    /// Cap on the fraction of the live set the decay step may archive in one run
+    /// (default `0.02`; `0.0` disables the cap — F03f, Opus full codebase review 2026-12-16).
+    #[serde(default)]
+    pub max_decay_archive_fraction: Option<f64>,
     /// Days an item remains in ARCHIVE before hard deletion (default `14.0`).
     #[serde(default)]
     pub archive_grace_days: Option<f64>,
@@ -352,6 +356,13 @@ impl ConsolidateMemoryInput {
         {
             return Err(format!("half_life_days must be finite and > 0, got {v}"));
         }
+        if let Some(v) = self.max_decay_archive_fraction
+            && (!v.is_finite() || !(0.0..=1.0).contains(&v))
+        {
+            return Err(format!(
+                "max_decay_archive_fraction must be finite and in [0, 1], got {v}"
+            ));
+        }
         if let Some(cfg) = &self.llm_config
             && !(cfg.base_url.starts_with("http://") || cfg.base_url.starts_with("https://"))
         {
@@ -367,6 +378,9 @@ impl ConsolidateMemoryInput {
         agent_memory_core::ConsolidateOptions {
             half_life_days: self.half_life_days.unwrap_or(d.half_life_days),
             decay_floor: self.decay_floor.unwrap_or(d.decay_floor),
+            max_decay_archive_fraction: self
+                .max_decay_archive_fraction
+                .unwrap_or(d.max_decay_archive_fraction),
             archive_grace_days: self.archive_grace_days.unwrap_or(d.archive_grace_days),
             merge_similarity_threshold: self
                 .merge_similarity_threshold

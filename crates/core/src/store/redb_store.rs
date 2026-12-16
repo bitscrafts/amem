@@ -25,8 +25,8 @@ use std::sync::{
 
 use crate::error::Result;
 use crate::store::schema::{
-    ARCHIVE, GLOBAL_KEYS, ITEMS, META, PENDING_VECTORS, SHARED_INDEX, TAG_INDEX, TOPIC_INDEX,
-    USAGE, VECTORS,
+    ARCHIVE, ARCHIVE_VERSIONS, GLOBAL_KEYS, ITEMS, META, PENDING_VECTORS, SHARED_INDEX, TAG_INDEX,
+    TOPIC_INDEX, USAGE, VECTORS,
 };
 use crate::types::{MemoryItem, MemoryScope, Metadata};
 
@@ -181,6 +181,7 @@ impl RedbStore {
         {
             let _items = wtxn.open_table(ITEMS)?;
             let _archive = wtxn.open_table(ARCHIVE)?;
+            let _archive_versions = wtxn.open_table(ARCHIVE_VERSIONS)?;
             let _vectors = wtxn.open_table(VECTORS)?;
             let _pending_vectors = wtxn.open_table(PENDING_VECTORS)?;
             let _meta = wtxn.open_table(META)?;
@@ -600,6 +601,73 @@ impl RedbStore {
         }
     }
 
+    /// Keep a VERSIONED archive copy of `item` (Opus full codebase review 2026-12-16, F03a/c) —
+    /// the item stays live in ITEMS; only its body is preserved in ARCHIVE_VERSIONS under
+    /// `"{key}@{archived_at_nanos}"`. Used before a merge overwrites the canonical body.
+    pub fn archive_version(&self, item: &MemoryItem) -> Result<()> {
+        match self.archive_version_once(item) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.heal(error)?;
+                self.archive_version_once(item)
+            }
+        }
+    }
+
+    fn archive_version_once(&self, item: &MemoryItem) -> Result<()> {
+        let wtxn = self.db_handle().begin_write()?;
+        {
+            let mut versions_table = wtxn.open_table(ARCHIVE_VERSIONS)?;
+            let envelope = ArchiveEnvelope {
+                item: item.clone(),
+                archived_at: Utc::now(),
+            };
+            let bytes = bincode::serialize(&envelope)?;
+            let version_key = format!(
+                "{}@{}",
+                item.key,
+                envelope.archived_at.timestamp_nanos_opt().unwrap_or(0)
+            );
+            versions_table.insert(version_key.as_str(), bytes.as_slice())?;
+        }
+        wtxn.commit()?;
+        Ok(())
+    }
+
+    /// The versioned archive bodies kept for `key` (oldest insertion order is by key suffix;
+    /// returned sorted by the stored `archived_at`), for tests and operations.
+    pub fn archive_versions(&self, key: &str) -> Result<Vec<MemoryItem>> {
+        let rtxn = self.db_handle().begin_read()?;
+        let table = rtxn.open_table(ARCHIVE_VERSIONS)?;
+        let prefix = format!("{key}@");
+        let mut rows: Vec<(String, MemoryItem)> = Vec::new();
+        for row in table.iter()? {
+            let (k, v) = row?;
+            let k = k.value().to_string();
+            if k.starts_with(&prefix) {
+                let envelope: ArchiveEnvelope = bincode::deserialize(v.value())?;
+                rows.push((k, envelope.item));
+            }
+        }
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(rows.into_iter().map(|(_, item)| item).collect())
+    }
+
+    /// Number of ARCHIVE_VERSIONS rows for `key` (census / tests).
+    pub fn archive_version_count(&self, key: &str) -> Result<usize> {
+        let rtxn = self.db_handle().begin_read()?;
+        let table = rtxn.open_table(ARCHIVE_VERSIONS)?;
+        let prefix = format!("{key}@");
+        let mut n = 0usize;
+        for row in table.iter()? {
+            let (k, _) = row?;
+            if k.value().starts_with(&prefix) {
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
     fn archive_item_once(&self, key: &str) -> Result<()> {
         let wtxn = self.db_handle().begin_write()?;
         {
@@ -636,18 +704,26 @@ impl RedbStore {
                 &mut tag_table,
             )?;
 
-            // Register C77: a plain `insert` below silently replaces any
-            // envelope already sitting in ARCHIVE for this key (the
-            // archive -> restore -> archive sequence). This read-before-write
-            // does not change that behaviour — the insert still happens
-            // unconditionally, exactly as before — it only makes the event
-            // observable: a log line naming the key, and a process-lifetime
-            // counter a caller can read back.
-            if archive_table.get(key)?.is_some() {
+            // Register C77 / F03c (Opus full codebase review 2026-12-16): a second archive of the
+            // same key used to REPLACE the first body (archive -> restore -> archive). The prior
+            // body is now MOVED to ARCHIVE_VERSIONS (`key@<archived_at_nanos>`) before the new one
+            // takes the ARCHIVE slot; nothing is lost. The C77 warn line and the process-lifetime
+            // counter stay — they are the evidence of how often the event happens.
+            if let Some(existing) = archive_table.get(key)? {
+                let existing_bytes = existing.value().to_vec();
+                drop(existing);
+                let prior: ArchiveEnvelope = bincode::deserialize(&existing_bytes)?;
+                let version_key = format!(
+                    "{key}@{}",
+                    prior.archived_at.timestamp_nanos_opt().unwrap_or(0)
+                );
+                let mut versions_table = wtxn.open_table(ARCHIVE_VERSIONS)?;
+                versions_table.insert(version_key.as_str(), existing_bytes.as_slice())?;
                 tracing::warn!(
                     key,
+                    version = %version_key,
                     "C77: archive_item is replacing an already-archived body for this key \
-                     (archive -> restore -> archive) — the prior archived body is being lost"
+                     (archive -> restore -> archive) — the prior body is kept in ARCHIVE_VERSIONS"
                 );
                 self.archive_overwrite_count.fetch_add(1, Ordering::Relaxed);
             }
@@ -687,6 +763,21 @@ impl RedbStore {
             let mut pending_table = wtxn.open_table(PENDING_VECTORS)?;
 
             archive_table.remove(key)?;
+            // F03c: a permanent delete removes the key's archive versions too (eviction is the
+            // only caller; an archive version is never deleted by anything else).
+            {
+                let mut versions_table = wtxn.open_table(ARCHIVE_VERSIONS)?;
+                let prefix = format!("{key}@");
+                let doomed: Vec<String> = versions_table
+                    .iter()?
+                    .filter_map(|row| row.ok())
+                    .map(|(k, _)| k.value().to_string())
+                    .filter(|k| k.starts_with(&prefix))
+                    .collect();
+                for k in doomed {
+                    versions_table.remove(k.as_str())?;
+                }
+            }
             // Defensive cleanup of vector tables if entries exist.
             vectors_table.remove(key)?;
             pending_table.remove(key)?;
