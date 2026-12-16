@@ -264,7 +264,7 @@ pub trait MemoryService: Send + Sync {
 
     /// spec-33 (F4): the stored code-index facts' hashes for `repo` — `path -> sha256`. The client uses
     /// this to send only the files whose hash changed.
-    #[cfg(feature = "entity-graph")]
+    #[cfg(feature = "code-index")]
     async fn code_files_index(
         &self,
         _repo: &str,
@@ -275,7 +275,7 @@ pub trait MemoryService: Send + Sync {
     }
 
     /// Remove every code row a repo owns (repair path, see `RedbStore::purge_code_repo`).
-    #[cfg(feature = "entity-graph")]
+    #[cfg(feature = "code-index")]
     async fn code_purge(&self, _repo: &str) -> Result<usize> {
         Err(crate::error::Error::Unsupported(
             "code_purge: this MemoryService has no code index".to_string(),
@@ -285,7 +285,7 @@ pub trait MemoryService: Send + Sync {
     /// spec-33 (F4): merge the client's facts into `repo`'s code index and rebuild the graph delta.
     ///
     /// Default reports [`crate::error::Error::Unsupported`] like the graph reads above.
-    #[cfg(feature = "entity-graph")]
+    #[cfg(feature = "code-index")]
     async fn code_index_apply(
         &self,
         _repo: &str,
@@ -1413,7 +1413,7 @@ impl AgentMemory {
     /// spec-33 (F4): `path -> sha256` for one repo's stored facts, plus the OLDEST extractor version among
     /// those facts (DEF-022): a client whose extractor differs from that re-parses every file, because a
     /// parser change does not change the bytes the sha256 is computed over.
-    #[cfg(feature = "entity-graph")]
+    #[cfg(feature = "code-index")]
     pub async fn code_files_index(
         &self,
         repo: &str,
@@ -1435,7 +1435,7 @@ impl AgentMemory {
     }
 
     /// Remove every code row one repo owns and reload the snapshot (repair path for lost ownership).
-    #[cfg(feature = "entity-graph")]
+    #[cfg(feature = "code-index")]
     pub async fn code_purge(&self, repo: &str) -> Result<usize> {
         let repo = repo.to_string();
         let n = tokio::task::block_in_place(|| self.store.purge_code_repo(&repo))?;
@@ -1444,7 +1444,7 @@ impl AgentMemory {
     }
 
     /// spec-33 (F4): apply a client's facts and swap the in-memory graph so the next read sees them.
-    #[cfg(feature = "entity-graph")]
+    #[cfg(feature = "code-index")]
     pub async fn code_index_apply(
         &self,
         repo: &str,
@@ -2664,7 +2664,7 @@ impl Drop for AgentMemory {
 /// there is a single implementation to update as stages are completed.
 #[async_trait::async_trait]
 impl MemoryService for AgentMemory {
-    #[cfg(feature = "entity-graph")]
+    #[cfg(feature = "code-index")]
     async fn code_files_index(
         &self,
         repo: &str,
@@ -2672,12 +2672,12 @@ impl MemoryService for AgentMemory {
         AgentMemory::code_files_index(self, repo).await
     }
 
-    #[cfg(feature = "entity-graph")]
+    #[cfg(feature = "code-index")]
     async fn code_purge(&self, repo: &str) -> Result<usize> {
         AgentMemory::code_purge(self, repo).await
     }
 
-    #[cfg(feature = "entity-graph")]
+    #[cfg(feature = "code-index")]
     async fn code_index_apply(
         &self,
         repo: &str,

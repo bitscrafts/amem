@@ -6,7 +6,7 @@
 //! reload half is the control — without it, a test that never reloads would pass against a stale
 //! snapshot forever.
 
-#![cfg(all(feature = "entity-graph", feature = "llm"))]
+#![cfg(all(feature = "entity-graph", feature = "llm", feature = "code-index"))]
 
 use std::path::{Path, PathBuf};
 

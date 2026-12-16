@@ -1,5 +1,19 @@
 # HANDOFF — amem
 
+> **2026-12-16 (OPS-021).** Code indexing is its own feature: `code-index` (server default, forwards to
+> `agent-memory-core/code-index` which needs `entity-graph`), gating `code_index`, `code_cli`, `Command::Index`,
+> the `/v1/code/*` routes; `xtask features` guards both the default line and the `/v1/code/` marker in the binary.
+> The server now compiles with `--no-default-features` too (`graph_cli` was unguarded).
+> Measured on the 42 727-item copy with `AGENT_MEMORY_CONCEPT_GRAPH=true`: the concept graph rebuild from live
+> items takes **103 s** at boot (582 844 nodes / 6 263 411 edges, RSS +~370 MB) — the cost that must be fixed
+> for the concept graph to be functional (see below).
+
+> **2026-12-16 (OPS-020/DEF-026 + deploy 006269b).** `amem entity-graph check` added (dangling relation
+> endpoints per kind); on a local orki-ng store it found 3 dangling `case_of` edges from an enum declared
+> inside a function body — the fix writes a `case_of` only when the enum entity exists. Deployed `0.1.0+006269b`
+> (after the disk was freed: 100 % → 81 %): no-op POST 116–151 ms (was 455–506), warm remote index 162–173 ms (was
+> 612). The disk incident is documented in `/projects/docs/05-operations/DISK-FULL-ANALYSIS-2026-12-16.md`.
+
 > **2026-12-16 (Opus re-review + its fixes + perf).** Re-review filed at
 > `docs/ops/OPUS-REVIEW-rereview-2026-12-16.md` (mostly real; 3 wrong/partial: F9-next path calls, corpus
 > loader — fixed at `d6e4e50` — and NEED-004 N4-1..N4-4, all fixed here: restore only on the boot rebuild,

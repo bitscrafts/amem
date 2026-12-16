@@ -34,12 +34,15 @@ clap = { workspace = true }
 # compiled the graph out of the deployed binary while the unit set AGENT_MEMORY_ENTITY_GRAPH=true and /health echoed
 # it back: 4 667 hook firings carried graph_chars=0 before anyone noticed. A capability that the product is
 # configured to use must not depend on remembering a flag at build time. `cargo xtask features` guards this line.
-default = ["entity-graph"]
+default = ["entity-graph", "code-index"]
 # spec-12: compiles the `amem entity-graph load|status` subcommand and the
 # `GET /v1/memory/:topic/graph-context` route. Forwards to
 # `agent-memory-core`'s own `entity-graph` feature (off by default there too),
 # so a default build compiles neither.
 entity-graph = ["agent-memory-core/entity-graph"]
+# spec-33: code indexing — the `amem index` subcommand, the `/v1/code/:repo/*` routes and the
+# `code_cli` client. Depends on entity-graph (the graph tables it writes).
+code-index = ["entity-graph", "agent-memory-core/code-index"]
 # `agent-memory-core`'s `llm` feature is already unconditionally enabled on
 # this crate's dependency (above) -- this flag exists only so
 # `--features entity-graph,llm` (the combination the entity-graph example
@@ -59,7 +62,7 @@ serde_json = { workspace = true }
 [[test]]
 name = "integration_entity_graph_surface"
 path = "tests/integration_entity_graph_surface.rs"
-required-features = ["entity-graph", "llm"]
+required-features = ["entity-graph", "llm", "code-index"]
 
 # spec-24: the graph-lane route only exists under `entity-graph`, same reason.
 [[test]]

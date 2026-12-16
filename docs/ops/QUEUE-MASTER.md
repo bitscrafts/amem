@@ -338,3 +338,17 @@ Report: `docs/ops/OPUS-REVIEW-rereview-2026-12-16.md` (session `b6495153-…`, r
 | **DEF-019/NEED-013 (measure first)** | Measure overlap@10 between two full rebuilds and vs brute force on the 40k copy; if ≥0.95 document and restore the set assertion in `integration_persistence` | **open** | the number | re-review §3 rank 5 |
 | **NEED-003 / DEF-004 / DEF-005** | Writer freshness ~2.7 %; DEF-004 (denominator) is the operator's decision | **open** | nightly coverage = Σ topics.items ÷ live_items; hook p95 must not move | re-review §3 rank 4 |
 | **Records hygiene** | Commit the F15 recall script + JSON, OPS-017 probe + raw timings | **open** | re-run reproduces the quoted figures | re-review §3 rank 9 |
+
+### 2026-12-16 (OPS-020, DEF-026, live numbers after 006269b)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **OPS-020** | `amem entity-graph check --data-dir <abs>`: counts relations whose source/target is not an ENTITY key, per kind, exit 1 when anything dangles (`RedbStore::dangling_relations`) | **closed** 2026-12-16 | `the_integrity_check_finds_a_relation_whose_endpoint_is_not_an_entity`; run on a local orki-ng store: found **3 dangling `case_of`** edges | `crates/core/src/store/redb_store.rs`, `crates/server/src/entity_graph_cli.rs` |
+| **DEF-026** | The dangling edges were `case_of` from variants of an enum declared INSIDE a function body (`graph.rs::enum Mark`): fn-local items get no entity, the variants produced a case site and the edge pointed at a missing node. `build_graph` now writes a `case_of` edge only when the enum entity exists | **closed** 2026-12-16 | `a_case_of_edge_is_only_written_when_its_enum_entity_exists`; after re-index the check must report `dangling 0` | `crates/core/src/code_index.rs` |
+| **OPS-019 (live)** | After deploy `0.1.0+006269b`: no-op `POST /v1/code/orki-ng/facts` **116–151 ms** (was 455–506); warm remote `amem index --base-url` **162–173 ms** wall (was 612); boot after the same deploy did a full rebuild (v2 dump header rejected) then dumped v3 in 166 ms (40 607 vectors) | verified 2026-12-16 03:03Z | the three numbers above | journal `03:03:23–29` |
+
+### 2026-12-16 (OPS-021 code-index as a feature)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **OPS-021** | Code indexing is its own cargo feature: `agent-memory-core/code-index = ["entity-graph"]` (gates `pub mod code_index` and the `code_*` store/memory methods) and `agent-memory-server/code-index = ["entity-graph", "agent-memory-core/code-index"]` (gates `code_cli`, `Command::Index`, the `/v1/code/:repo/*` routes), **in `default`** so a plain build carries it; `cargo xtask features` now also requires `code-index` in `default` and `/v1/code/` in the binary. `graph_cli` gated on `entity-graph` so `--no-default-features` compiles | **closed** 2026-12-16 | server check compiles in the three combinations (none / entity-graph / default); `xtask features` OK; gate | `crates/*/Cargo.toml`, `crates/*/src/lib.rs`, `crates/server/src/routes/mod.rs`, `xtask/src/features.rs` |

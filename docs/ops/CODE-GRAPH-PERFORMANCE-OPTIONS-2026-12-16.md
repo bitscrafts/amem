@@ -28,7 +28,7 @@ worth taking. Every number below was measured on this machine (32 cores, shared 
 | change | measurement | before | after |
 |---|---|---|---|
 | **A. parallel parse** of the changed files (`rayon::par_iter` in `code_index::index_repo` and `collect_updates`) | `parse_ms` of a cold local index of orki-ng (read+hash+syn) | 354 ms (of which read+hash 51, syn 303) | **66 ms** |
-| **B. skip the post-apply work when nothing changed** (`memory::code_index_apply` returned early on `skipped_write`; before: 2 snapshot reloads of ~13k entities + `mentions_for` + `replace_mentions` even on a no-op) | `POST /v1/code/orki-ng/facts` with empty updates (local copy, 316 files) | 455–506 ms on the live graph (apply reported 107 ms, the rest was the memory layer) | **166–191 ms** local (apply 132) — to be re-measured live after deploy |
+| **B. skip the post-apply work when nothing changed** (`memory::code_index_apply` returned early on `skipped_write`; before: 2 snapshot reloads of ~13k entities + `mentions_for` + `replace_mentions` even on a no-op) | `POST /v1/code/orki-ng/facts` with empty updates | 455–506 ms on the live graph | **116–151 ms live** (166–191 ms on the local copy); warm `amem index --base-url` wall 612 → **162–173 ms** |
 | (earlier today) **HNSW graph cache** | boot to semantic-ready, live store 40k vectors | 5.08 s rebuild | **0.89 s** restore+dump (live: restored at 02:12:57Z) |
 
 ## 3. What from the recipe is worth taking, ranked

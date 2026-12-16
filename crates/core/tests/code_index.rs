@@ -695,3 +695,60 @@ fn the_local_index_path_rebuilds_the_mentions_bridge() {
     let (_e, rels) = s.dump_entity_graph().expect("dump");
     assert!(!rels.iter().any(|r| r.kind == "mentions"));
 }
+
+#[test]
+fn the_integrity_check_finds_a_relation_whose_endpoint_is_not_an_entity() {
+    // OPS-020: nothing in the store checked that relation endpoints exist. A planted `mentions` edge to
+    // a ghost source must show up, and an indexed repo must report none.
+    let (repo, store) = sample_repo();
+    let s = RedbStore::open(&store).expect("open");
+    code_index::index_repo(&s, &repo, "demo").expect("index");
+    assert!(
+        s.dangling_relations().expect("check").is_empty(),
+        "a fresh index is consistent"
+    );
+    s.replace_mentions(&[agent_memory_core::entity_graph::RelationRecord {
+        source: "ghost-entity".to_string(),
+        target: "demo:crates/demo/src/lib.rs::calc::add".to_string(),
+        description: "mentions".to_string(),
+        kind: "mentions".to_string(),
+        strength: 1.0,
+        items: vec![],
+    }])
+    .expect("plant");
+    let d = s.dangling_relations().expect("check");
+    assert_eq!(d.len(), 1, "the planted edge dangles: {d:?}");
+    assert_eq!(d[0].0, "mentions");
+    assert_eq!(d[0].1, "ghost-entity");
+    s.replace_mentions(&[]).expect("clear");
+    assert!(s.dangling_relations().expect("check").is_empty());
+}
+
+#[test]
+fn a_case_of_edge_is_only_written_when_its_enum_entity_exists() {
+    // OPS-020 on orki-ng found 3 dangling `case_of` edges: an enum declared inside a function body has no
+    // entity (fn-local items are not symbols) but its variants produced a case site. The edge must not be
+    // written at all.
+    let repo = tmp("repo-local-enum");
+    let store = tmp("store-local-enum");
+    write(
+        &repo,
+        "crates/demo/src/lib.rs",
+        "pub fn f() -> i32 {\n    enum Inner { A, B }\n    let _ = Inner::A;\n    1\n}\n",
+    );
+    let s = RedbStore::open(&store).expect("open");
+    code_index::index_repo(&s, &repo, "demo").expect("index");
+    let (_e, rels) = s.dump_entity_graph().expect("dump");
+    assert!(
+        !rels.iter().any(|r| r.kind == "case_of"),
+        "no case_of edge may point at the missing enum entity: {:?}",
+        rels.iter()
+            .filter(|r| r.kind == "case_of")
+            .map(|r| (&r.source, &r.target))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        s.dangling_relations().expect("check").is_empty(),
+        "the index stays consistent"
+    );
+}

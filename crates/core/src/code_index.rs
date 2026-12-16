@@ -701,8 +701,15 @@ fn build_graph(repo: &str, facts: &BTreeMap<String, FileFacts>) -> BuiltGraph {
         } in &f.cases
         {
             // Same qualification trap: `enum_name` is the bare ident, the entity is `mp::Enum`.
+            // OPS-020 (measured on orki-ng's `graph.rs`): an enum declared INSIDE a function body has no
+            // entity in the graph (the extractor does not emit symbols for fn-local items) but its variants
+            // did produce a case site — the edge pointed at a node that never exists. Only write it when
+            // the enum entity is really there.
             let var_node = symbol_node(repo, rel, &format!("{mp}{enum_name}::{variant}"));
             let enum_node = symbol_node(repo, rel, &format!("{mp}{enum_name}"));
+            if !g.entity_keys.contains(&graph_key(&enum_node)) {
+                continue;
+            }
             push_edge(
                 &mut g,
                 &var_node,

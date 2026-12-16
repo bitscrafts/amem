@@ -3,6 +3,7 @@
 
 pub mod catalog;
 #[cfg(feature = "entity-graph")]
+#[cfg(feature = "code-index")]
 mod code;
 pub mod consolidate;
 #[cfg(feature = "entity-graph")]
@@ -186,7 +187,7 @@ fn maybe_register_graph_navigation_routes(router: Router<AppState>) -> Router<Ap
 }
 
 /// spec-33 (F4): the code-index ingestion surface. Same compile-time seam as the graph routes.
-#[cfg(feature = "entity-graph")]
+#[cfg(feature = "code-index")]
 fn maybe_register_code_routes(router: Router<AppState>) -> Router<AppState> {
     use axum::extract::DefaultBodyLimit;
     use axum::routing::{delete, get, post};
@@ -202,7 +203,7 @@ fn maybe_register_code_routes(router: Router<AppState>) -> Router<AppState> {
     )
 }
 
-#[cfg(not(feature = "entity-graph"))]
+#[cfg(not(feature = "code-index"))]
 fn maybe_register_code_routes(router: Router<AppState>) -> Router<AppState> {
     router
 }

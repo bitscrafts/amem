@@ -1523,21 +1523,27 @@ impl RedbStore {
             }
 
             // 4. Rebuild the `mentions` bridge against the CODE_SYMBOL entities that are still here.
-            let mut code_symbols: Vec<EntityRecord> = Vec::new();
-            for row in et.iter()? {
-                let (_, v) = row?;
-                if let Ok(e) = bincode::deserialize::<EntityRecord>(v.value())
-                    && e.entity_type == "CODE_SYMBOL"
-                {
-                    code_symbols.push(e);
+            //    Only when the code-index feature compiled `code_index` in (the bridge is made of code
+            //    relations; a build without the feature has no CODE_SYMBOL entities to point at).
+            #[cfg(feature = "code-index")]
+            {
+                // 4. Rebuild the `mentions` bridge against the CODE_SYMBOL entities that are still here.
+                let mut code_symbols: Vec<EntityRecord> = Vec::new();
+                for row in et.iter()? {
+                    let (_, v) = row?;
+                    if let Ok(e) = bincode::deserialize::<EntityRecord>(v.value())
+                        && e.entity_type == "CODE_SYMBOL"
+                    {
+                        code_symbols.push(e);
+                    }
                 }
-            }
-            let bridge = crate::code_index::mentions_for(entities, &code_symbols);
-            for r in &bridge {
-                let id = RelationRecord::edge_id(&r.source, &r.target, &r.description, &r.kind);
-                rt.insert(id.as_str(), bincode::serialize(r)?.as_slice())?;
-                re.insert(r.source.as_str(), id.as_str())?;
-                re.insert(r.target.as_str(), id.as_str())?;
+                let bridge = crate::code_index::mentions_for(entities, &code_symbols);
+                for r in &bridge {
+                    let id = RelationRecord::edge_id(&r.source, &r.target, &r.description, &r.kind);
+                    rt.insert(id.as_str(), bincode::serialize(r)?.as_slice())?;
+                    re.insert(r.source.as_str(), id.as_str())?;
+                    re.insert(r.target.as_str(), id.as_str())?;
+                }
             }
         }
         wtx.commit()?;
@@ -1649,9 +1655,35 @@ impl RedbStore {
     }
 
     /// Every indexed file's state for ONE repo, by repo-relative path.
+    /// OPS-020: every relation whose `source` or `target` is not an entity key in the store, as
+    /// `(kind, source, target)` — the stored graph's own integrity check (nothing else looked at this:
+    /// the only dangling counter lived in the corpus builder, not in the store).
+    pub fn dangling_relations(&self) -> Result<Vec<(String, String, String)>> {
+        use crate::entity_graph::RelationRecord;
+        use crate::store::schema;
+        let rtx = self.db_handle().begin_read()?;
+        let et = rtx.open_table(schema::ENTITY)?;
+        let rt = rtx.open_table(schema::RELATION)?;
+        let mut out = Vec::new();
+        for row in rt.iter()? {
+            let (_, v) = row?;
+            let Ok(rec) = bincode::deserialize::<RelationRecord>(v.value()) else {
+                out.push(("undecodable".to_string(), String::new(), String::new()));
+                continue;
+            };
+            let src_ok = et.get(rec.source.as_str())?.is_some();
+            let tgt_ok = et.get(rec.target.as_str())?.is_some();
+            if !src_ok || !tgt_ok {
+                out.push((rec.kind, rec.source, rec.target));
+            }
+        }
+        Ok(out)
+    }
+
     /// Rebuild the `mentions` bridge from the store as it is now: every corpus entity whose normalised name
     /// equals the last path segment of a CODE_SYMBOL gets a `mentions` edge. The server calls this after a
     /// code-index apply; the local `amem index --data-dir` path has no memory layer, so it calls it here.
+    #[cfg(feature = "code-index")]
     pub fn rebuild_mentions(&self) -> Result<usize> {
         let (entities, _relations) = self.dump_entity_graph()?;
         let code_symbols: Vec<crate::entity_graph::EntityRecord> = entities
@@ -1671,6 +1703,7 @@ impl RedbStore {
     /// Delete every code row this repo owns: its `CODE_*` entities, every relation touching one of them,
     /// and its `CODE_FILES` states. Used to repair a store whose ownership was lost (a state that could not
     /// be read put every row it owned out of reach of the delta write, 2026-12-16). Returns rows removed.
+    #[cfg(feature = "code-index")]
     pub fn purge_code_repo(&self, repo: &str) -> Result<usize> {
         use crate::entity_graph::{EntityRecord, RELATION_KIND_CALLS};
         use crate::store::schema;
@@ -1744,6 +1777,7 @@ impl RedbStore {
         Ok(removed)
     }
 
+    #[cfg(feature = "code-index")]
     pub fn code_files_for_repo(
         &self,
         repo: &str,
@@ -1781,6 +1815,7 @@ impl RedbStore {
     /// `delete_items` item keys, `delete_files` repo-relative paths whose `CODE_FILES` row must go. The corpus graph
     /// — `related` edges and their entities — is never in any of these lists.
     #[allow(clippy::too_many_arguments)]
+    #[cfg(feature = "code-index")]
     pub fn apply_code_graph_delta(
         &self,
         repo: &str,

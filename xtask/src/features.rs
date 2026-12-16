@@ -35,12 +35,21 @@ pub fn run_features(root: &Path) -> ExitCode {
                 .lines()
                 .find(|l| l.trim_start().starts_with("default ="));
             match default_line {
-                Some(line) if line.contains("entity-graph") => {
+                Some(line) if line.contains("entity-graph") && line.contains("code-index") => {
                     println!(
-                        "ok\tmanifest\t{} — default carries entity-graph ({})",
+                        "ok\tmanifest\t{} — default carries entity-graph and code-index ({})",
                         MANIFEST,
                         line.trim()
                     );
+                }
+                Some(line) if line.contains("entity-graph") => {
+                    blocked = true;
+                    println!(
+                        "RED\tmanifest\t{} — default is `{}`: a plain `cargo build` compiles CODE INDEXING OUT",
+                        MANIFEST,
+                        line.trim()
+                    );
+                    println!("hint\tfix\tmake it `default = [\"entity-graph\", \"code-index\"]`");
                 }
                 Some(line) => {
                     blocked = true;
@@ -78,7 +87,9 @@ pub fn run_features(root: &Path) -> ExitCode {
             for c in binary_candidates(root) {
                 println!("\t\t  {}", c.display());
             }
-            println!("hint\tfix\tbuild it first: cargo build -p agent-memory-server (the feature must be in `default`)");
+            println!(
+                "hint\tfix\tbuild it first: cargo build -p agent-memory-server (the feature must be in `default`)"
+            );
         }
         Some(path) => {
             match std::fs::read(path) {
@@ -86,6 +97,19 @@ pub fn run_features(root: &Path) -> ExitCode {
                     let has = bytes
                         .windows(FEATURE_MARKER.len())
                         .any(|w| w == FEATURE_MARKER);
+                    let has_code = bytes.windows(b"/v1/code/".len()).any(|w| w == b"/v1/code/");
+                    if has_code {
+                        println!(
+                            "ok\tbinary\t{} contains `/v1/code/` — code indexing is compiled in",
+                            path.display()
+                        );
+                    } else {
+                        blocked = true;
+                        println!(
+                            "RED\tbinary\t{} does NOT contain `/v1/code/` — built without the `code-index` feature",
+                            path.display()
+                        );
+                    }
                     if has {
                         println!(
                             "ok\tbinary\t{} contains `{}` — the graph route is compiled in ({} MiB)",

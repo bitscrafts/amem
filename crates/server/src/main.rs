@@ -72,7 +72,7 @@ async fn main() -> anyhow::Result<()> {
                 );
                 std::process::exit(code);
             }
-            #[cfg(feature = "entity-graph")]
+            #[cfg(feature = "code-index")]
             agent_memory_server::config::Command::Index {
                 path,
                 json,

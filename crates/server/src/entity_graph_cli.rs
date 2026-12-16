@@ -28,6 +28,51 @@ pub fn run(action: &EntityGraphAction) -> i32 {
             data_dir,
         } => run_load(cache, *report, data_dir),
         EntityGraphAction::Status { data_dir } => run_status(data_dir),
+        EntityGraphAction::Check { data_dir } => run_check(data_dir),
+    }
+}
+
+/// OPS-020 — report relations whose endpoints are not entities in the store, per kind.
+fn run_check(data_dir: &Path) -> i32 {
+    let store = match open_store(data_dir) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let counts = match store.entity_graph_counts() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("FATAL: cannot count the graph: {e}");
+            return 2;
+        }
+    };
+    let (entities, relations) = (counts.entities, counts.relations);
+    let dangling = match store.dangling_relations() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("FATAL: cannot read the relations: {e}");
+            return 2;
+        }
+    };
+    println!("task\tentity-graph-check");
+    println!("entities\t{entities}");
+    println!("relations\t{relations}");
+    println!("dangling\t{}", dangling.len());
+    let mut per_kind: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for (kind, _, _) in &dangling {
+        *per_kind.entry(kind.as_str()).or_default() += 1;
+    }
+    for (kind, n) in &per_kind {
+        println!("dangling_kind\t{kind}\t{n}");
+    }
+    for (kind, src, tgt) in dangling.iter().take(5) {
+        println!("sample\t{kind}\t{src}\t{tgt}");
+    }
+    if dangling.is_empty() {
+        println!("verdict\tOK");
+        0
+    } else {
+        println!("verdict\tDANGLING");
+        1
     }
 }
 

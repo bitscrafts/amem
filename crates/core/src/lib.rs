@@ -59,7 +59,7 @@
 //! See this crate's `../CLAUDE.md` for the full statement of this
 //! constraint.
 
-#[cfg(feature = "entity-graph")]
+#[cfg(feature = "code-index")]
 pub mod code_index;
 pub mod condense;
 pub mod config;

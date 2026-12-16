@@ -76,7 +76,7 @@ pub enum Command {
     /// spec-33: index a CODEBASE into this store — files, symbols and the typed relations between them
     /// (`contains`, `calls`, `imports`, `case_of`), so any session answers "what does this change touch?"
     /// from amem alone.
-    #[cfg(feature = "entity-graph")]
+    #[cfg(feature = "code-index")]
     Index {
         /// Root of the codebase to index (its `.rs` files; build output and scratch are skipped).
         path: PathBuf,
@@ -225,6 +225,14 @@ pub enum EntityGraphAction {
     /// hiding how much of the corpus is missing is the trap this command
     /// exists to avoid (R5).
     Status {
+        /// The store to read.
+        #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
+        data_dir: PathBuf,
+    },
+
+    /// OPS-020: the stored graph's integrity — every relation whose source or target is not an
+    /// ENTITY key, counted per kind. Exit code 1 when anything dangles.
+    Check {
         /// The store to read.
         #[arg(long, env = "AGENT_MEMORY_DATA_DIR")]
         data_dir: PathBuf,

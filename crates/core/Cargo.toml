@@ -53,6 +53,9 @@ default = []
 # Additive and off by default: the default build does not compile it, so existing
 # behaviour and binary contents are unchanged.
 entity-graph = ["dep:graphrag-core"]
+# spec-33: code indexing (a Rust codebase as CODE_* entities + relations). Depends on entity-graph because it
+# writes the same graph tables. Off by default in the library; the server selects it in its default set.
+code-index = ["entity-graph"]
 # Enable QdrantBackend (vector/qdrant_backend.rs) as a VectorBackendKind option.
 # Embedded HnswBackend remains available and is still the default at runtime;
 # this feature only controls whether the Qdrant code path is compiled in.
@@ -214,3 +217,8 @@ required-features = ["fastembed-onnx"]
 name = "synthesis_probe"
 path = "examples/synthesis_probe.rs"
 required-features = ["fastembed-onnx", "llm"]
+
+[[test]]
+name = "code_index"
+path = "tests/code_index.rs"
+required-features = ["code-index"]
