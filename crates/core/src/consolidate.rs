@@ -1480,7 +1480,9 @@ pub async fn consolidate(
                         // spec-05 R6 / C44: the loser leaves the store, so it
                         // must leave the graph too. Its content is still in
                         // `loser_item` here (archiving takes only a key).
-                        if let Some(g) = graph {
+                        if let Some(g) = graph
+                            && !crate::telemetry::is_telemetry_key(&loser_key)
+                        {
                             g.remove_item(&loser.content, &loser.metadata.tags);
                         }
                         // Soft-delete the loser.
@@ -1652,7 +1654,9 @@ pub async fn consolidate(
                         tokio::task::block_in_place(|| store.store_item(&merged_item))?;
                         // spec-05 R6 / C44: drop the loser from the graph before
                         // it is archived (content still available here).
-                        if let Some(g) = graph {
+                        if let Some(g) = graph
+                            && !crate::telemetry::is_telemetry_key(&loser_key)
+                        {
                             g.remove_item(&loser.content, &loser.metadata.tags);
                         }
                         tokio::task::block_in_place(|| store.archive_item(&loser_key))?;
@@ -1972,7 +1976,9 @@ pub async fn consolidate(
                 }
                 // spec-05 R6 / C44: an item archived by decay must leave the
                 // graph too — `item` is in scope here, so this is free.
-                if let Some(g) = graph {
+                if let Some(g) = graph
+                    && !crate::telemetry::is_telemetry_key(&item.key)
+                {
                     g.remove_item(&item.content, &item.metadata.tags);
                 }
                 if decay_archived >= decay_budget {

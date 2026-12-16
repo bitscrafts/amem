@@ -537,3 +537,25 @@ Report: `docs/ops/OPUS-REVIEW-rereview-2026-12-16.md` (session `b6495153-…`, r
 | **F25.11** | `gate` now also runs `dead-code` and `falsify` (after `features`); `ci` now also runs `features`. `canary` stays gate-only on purpose (it needs the live service; a service outage must not block commits). | closed | gate | `xtask/src/main.rs` |
 | **F25.3** | threaded race test `concurrent_writes_during_rebuilds_are_never_lost` (f05_f06_integrity.rs): a writer indexes 300 items while a rebuilder snapshots/rebuilds the concept graph 25 times; every item must be present after the final rebuild. Two test-side lessons paid: the record list must be pushed BEFORE indexing, and tokens with 3+ digits are dropped by the graph's shape filter (use letter suffixes). 3/3 green. | closed | gate | `crates/core/tests/f05_f06_integrity.rs` |
 | **F25 remaining** | item 2 (auth matrix) already satisfied by `crates/server/tests/auth_matrix.rs` (19 route families + /mcp without token). Open: item 4 (failure injection ENOSPC), item 5 (xtask tests calling the real function), item 6 (features judges the FIRST binary found; canary vs HEAD design), item 9 (real-embedder examples never run). | open | - | - |
+
+### 2026-12-16 (Opus improvements analysis — Part 4 of the review; NOT applied, awaiting operator)
+
+Report: `/projects/_tmp/amem-opus-fullreview-20261216/opus-improvements-plan-20261216T1800Z.md` (Part 4 from line 501;
+session 8001466e resumed, claude-opus-5-5, 8 turns, $12.76). Brief premise stale: HEAD is `6a33aa7`, not `22a1caf`.
+- Improvements I-01..I-17 (top 5: I-01 telemetry tier instead of on/off; I-02 in-service budgeted entity extraction;
+  I-03 single context call with character budget; I-07 honest health + /v1/status + I-08 consolidation dry run;
+  I-05 blast radius with I-04 code<->knowledge mentions in readers).
+- Experiments R0..R5 pre-registered (R0: gold set 24 -> >=40 questions first; R1 telemetry out of candidate pools; R2
+  topic filter before cut; R3 RRF k/weights sweep; R4 llama.cpp reranker; R5 clean hook query).
+- Retire/simplify S1..S6 (concept graph off telemetry; eval-only graph_lane modules; Qdrant stub; int8 side map;
+  client/eval/grade_gate gated; three write verbs -> one put mode).
+- First action proposed: R0 + M4 (per-stage timers in store_insight), ~half a day, no paid calls.
+
+### 2026-12-16 (Opus full review 13:25Z — proposal 7: M4, O2, O1)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **M4** | Per-stage timers in `store_insight` (`WriteTimings`: embed/redb/hnsw/fulltext/graph/total + telemetry flag; ring of 2048, `write_timings()`/`clear_write_timings()`), plus `examples/m4_write_timers.rs` (200 hook-shaped ledger writes, graph on/off, p50/p95). Result: **redb** is the stage (p50 4.5 ms, p95 6.7-7.3 ms > 5 ms); hnsw ~20 us, fulltext ~90 us, graph 0 for telemetry after O1. Table: `docs/ops/M4-WRITE-TIMERS-2026-12-16.md`. | closed | example prints the table; tests `write_stage_timings_are_recorded` | `memory.rs`, `examples/m4_write_timers.rs` |
+| **O2** | `flush_usage_deltas` takes the pending map OUT of the mutex (`mem::take`) and does the read+write I/O with the lock released; on any error `merge_usage_deltas_back` sums the taken deltas back (newest timestamp wins). Unit test `merge_back_sums_counts_and_keeps_the_newest_timestamp`. | closed | unit test + gate | `memory.rs` (`usage_flush_tests`) |
+| **O1** | Telemetry (`workspace/activity/...`) is kept out of the concept graph: filtered in `build_concept_graph`, `store_insight`, archive/remove, upsert (remove+index) and consolidation's three `remove_item` sites. No search-ranking effect (the concept graph is read only by `/related`). Test `telemetry_stays_out_of_the_concept_graph` (live write + rebuild). | closed | test + gate | `memory.rs`, `consolidate.rs`, `tests/o1_o2_m4.rs` |
+| **O7/O8 (pending gate)** | Telemetry out of the vector/BM25 candidate pools is a RANKING change — NOT applied; waits for M5 (gold set, hits >= 15/24, lost <= 1, gained >= lost) / R1. | open | M5/R1 | - |

@@ -373,6 +373,24 @@ struct UsageDelta {
     last: Option<i64>,
 }
 
+/// M4 (Opus full-codebase review 2026-12-16): per-stage timings of one `store_insight` write, in
+/// microseconds. `fulltext_us` and `graph_us` INCLUDE the wait for their internal write locks (the
+/// writer mutex / the graph's RwLock); a stage whose p95 crosses 5 ms is the cost M4 exists to name.
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+pub struct WriteTimings {
+    pub embed_us: u64,
+    pub redb_us: u64,
+    pub hnsw_us: u64,
+    pub fulltext_us: u64,
+    pub graph_us: u64,
+    pub total_us: u64,
+    /// True for a telemetry row (`workspace/activity/...`), so a table can split the two classes.
+    pub telemetry: bool,
+}
+
+/// Ring capacity for [`AgentMemory::write_timings`].
+pub const WRITE_TIMINGS_CAP: usize = 2048;
+
 /// Vectors read at construction, waiting for a background index rebuild (spec-29 item 1).
 ///
 /// Returned by [`AgentMemory::new_deferring_rebuild`] and handed straight to [`AgentMemory::rebuild_index`]. It exists
@@ -469,6 +487,8 @@ pub struct AgentMemory {
     /// task that batches tantivy commits, and unconditionally on `flush()` and
     /// `Drop`.
     usage_deltas: Arc<std::sync::Mutex<HashMap<String, UsageDelta>>>,
+    /// M4: ring of the last [`WRITE_TIMINGS_CAP`] write stage timings (see [`WriteTimings`]).
+    write_timings: Arc<std::sync::Mutex<std::collections::VecDeque<WriteTimings>>>,
     /// Configuration this instance was constructed from (retained for
     /// reference — e.g. `consolidate()`'s quantizer-recalibration path
     /// needs to know whether `HnswBackend` or `QdrantBackend` is active,
@@ -495,9 +515,11 @@ fn build_concept_graph(
     graph.begin_rebuild();
     let all_keys = store.list_all_keys()?;
     let items = store.get_items_batch(&all_keys)?;
+    // O1: telemetry rows stay out of the concept graph (see store_insight).
     let live: Vec<(String, Vec<String>)> = items
         .into_iter()
         .flatten()
+        .filter(|item| !crate::telemetry::is_telemetry_key(&item.key))
         .map(|item| (item.content, item.metadata.tags))
         .collect();
     Ok(graph.rebuild_from_items(live.iter().map(|(c, t)| (c.as_str(), t.as_slice()))))
@@ -820,6 +842,7 @@ impl AgentMemory {
                 commit_notify,
                 commit_task,
                 usage_deltas,
+                write_timings: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
                 #[cfg(feature = "llm")]
                 llm_config,
             },
@@ -866,7 +889,16 @@ impl AgentMemory {
         }
         // 1. Embed the content for vector indexing (async; FastEmbed
         //    bridges its own blocking ONNX call internally).
+        let t_start = std::time::Instant::now();
         let embedding = self.embedder.embed(content).await?;
+        let embed_us = t_start.elapsed().as_micros() as u64;
+        let t_redb = std::time::Instant::now();
+        let mut redb_us = 0u64;
+        let mut hnsw_us = 0u64;
+        let mut fulltext_us = 0u64;
+        let mut graph_us = 0u64;
+        let telemetry = crate::telemetry::is_telemetry_key(key);
+        let _ = &t_redb;
 
         // 2. Build the MemoryItem to persist.
         let item = MemoryItem {
@@ -886,22 +918,33 @@ impl AgentMemory {
             //     this path (Phase 3: previously two transactions = two
             //     fsyncs per store).
             self.store.store_item_with_vector(&item, &embedding)?;
+            redb_us = t_redb.elapsed().as_micros() as u64;
 
             // 3b. Update the in-memory vector index (best-effort; redb is
             //     the source of truth).
+            let t_hnsw = std::time::Instant::now();
             self.vector.insert(key, &embedding)?;
+            hnsw_us = t_hnsw.elapsed().as_micros() as u64;
 
             // 3c. Buffer the document in the tantivy writer (cheap,
             //     in-memory). Committed later by the background task /
             //     flush() / Drop — never here.
+            let t_ft = std::time::Instant::now();
             self.fulltext
                 .index_item(key, content, &item.metadata.tags)?;
+            fulltext_us = t_ft.elapsed().as_micros() as u64;
 
             // 3d. Update the in-memory concept graph. Snapshotting to
             //     disk is deferred to the background commit task.
             //     Skipped entirely when the graph is disabled (spec-05).
-            if self.graph_enabled {
+            //     O1 (Opus full-codebase review 2026-12-16): telemetry rows are NOT indexed into
+            //     the concept graph — they are ~90% of items, their vocabulary dominated the graph
+            //     (584k nodes / 6.29M edges) and every ledger write took its write lock. The
+            //     concept graph is not a search reader, so this changes no ranking.
+            if self.graph_enabled && !telemetry {
+                let t_g = std::time::Instant::now();
                 let _ = self.graph.index_item(content, &item.metadata.tags);
+                graph_us = t_g.elapsed().as_micros() as u64;
             }
             Ok(())
         })?;
@@ -910,6 +953,22 @@ impl AgentMemory {
         self.pending_docs.fetch_add(1, Ordering::SeqCst);
         self.commit_notify.notify_one();
 
+        // M4: record the per-stage timings of this write (ring of the last WRITE_TIMINGS_CAP).
+        let timings = WriteTimings {
+            embed_us,
+            redb_us,
+            hnsw_us,
+            fulltext_us,
+            graph_us,
+            total_us: t_start.elapsed().as_micros() as u64,
+            telemetry,
+        };
+        if let Ok(mut ring) = self.write_timings.lock() {
+            if ring.len() >= WRITE_TIMINGS_CAP {
+                ring.pop_front();
+            }
+            ring.push_back(timings);
+        }
         Ok(())
     }
 
@@ -981,6 +1040,31 @@ impl AgentMemory {
         let key = key.to_string();
         let store = self.store.clone();
         tokio::task::block_in_place(move || store.read_usage(&key))
+    }
+
+    /// M4: snapshot of the last recorded write stage timings, oldest first.
+    pub fn write_timings(&self) -> Vec<WriteTimings> {
+        self.write_timings
+            .lock()
+            .map(|r| r.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// M4: drop the recorded timings (a measurement starts from a clean slate).
+    pub fn clear_write_timings(&self) {
+        if let Ok(mut r) = self.write_timings.lock() {
+            r.clear();
+        }
+    }
+
+    /// Concept graph node names for tests and diagnostics (`None` when the graph is disabled).
+    #[doc(hidden)]
+    pub fn concept_graph_nodes(&self) -> Option<Vec<String>> {
+        if self.graph_enabled {
+            Some(self.graph.debug_shape().0)
+        } else {
+            None
+        }
     }
 
     /// Deterministic fulltext layout (DEF-033): merge every committed segment into one. Used by
@@ -1303,7 +1387,9 @@ impl AgentMemory {
             None
         };
         tokio::task::block_in_place(|| self.store.archive_item(key))?;
-        if let Some(item) = &removed {
+        if let Some(item) = &removed
+            && !crate::telemetry::is_telemetry_key(key)
+        {
             self.graph.remove_item(&item.content, &item.metadata.tags);
         }
         if let Err(e) = self.vector.remove(key) {
@@ -2151,7 +2237,7 @@ impl AgentMemory {
                 // involving a tag.
                 let old_content = existing.content.clone();
                 let old_tags = existing.metadata.tags.clone();
-                if self.graph_enabled {
+                if self.graph_enabled && !crate::telemetry::is_telemetry_key(&item.key) {
                     self.graph.remove_item(&old_content, &old_tags);
                     let _ = self
                         .graph
@@ -2667,23 +2753,57 @@ impl AgentMemory {
 /// batch in one transaction. The map is drained only after a successful write,
 /// so a failed flush keeps the deltas for the next window rather than dropping
 /// them silently.
+fn merge_usage_deltas_back(
+    deltas: &std::sync::Mutex<HashMap<String, UsageDelta>>,
+    taken: HashMap<String, UsageDelta>,
+) {
+    let mut guard = match deltas.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    for (key, delta) in taken {
+        let e = guard.entry(key).or_default();
+        e.surfaced = e.surfaced.saturating_add(delta.surfaced);
+        e.read = e.read.saturating_add(delta.read);
+        e.last = match (e.last, delta.last) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+    }
+}
+
 fn flush_usage_deltas(
     store: &RedbStore,
     deltas: &std::sync::Mutex<HashMap<String, UsageDelta>>,
 ) -> Result<()> {
-    let mut guard = match deltas.lock() {
-        Ok(g) => g,
-        // A poisoned lock must not kill the commit task; recover the data.
-        Err(poisoned) => poisoned.into_inner(),
+    // O2 (Opus full-codebase review 2026-12-16): take the pending deltas OUT of the mutex and do the
+    // I/O (read_usage + write_usage_batch, which includes a redb transaction and an fsync) with the
+    // lock RELEASED, so note_surfaced/note_read on the search path never wait behind a flush. On
+    // any error the taken deltas are merged back so no usage is lost.
+    let taken: HashMap<String, UsageDelta> = {
+        let mut guard = match deltas.lock() {
+            Ok(g) => g,
+            // A poisoned lock must not kill the commit task; recover the data.
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if guard.is_empty() {
+            return Ok(());
+        }
+        std::mem::take(&mut *guard)
     };
-    if guard.is_empty() {
-        return Ok(());
-    }
 
     let now = Utc::now().timestamp();
-    let mut batch: Vec<(String, crate::types::UsageRecord)> = Vec::with_capacity(guard.len());
-    for (key, delta) in guard.iter() {
-        let mut rec = store.read_usage(key)?.unwrap_or_default();
+    let mut batch: Vec<(String, crate::types::UsageRecord)> = Vec::with_capacity(taken.len());
+    let mut result: Result<()> = Ok(());
+    for (key, delta) in taken.iter() {
+        let rec_opt = match store.read_usage(key) {
+            Ok(r) => r,
+            Err(e) => {
+                result = Err(e);
+                break;
+            }
+        };
+        let mut rec = rec_opt.unwrap_or_default();
         // Apply through `note` so the per-day cap and the day rollover are the
         // SAME logic the pure unit tests exercise — flush must not have its own
         // policy.
@@ -2695,10 +2815,13 @@ fn flush_usage_deltas(
         }
         batch.push((key.clone(), rec));
     }
-
-    store.write_usage_batch(&batch)?;
-    guard.clear();
-    Ok(())
+    if result.is_ok() {
+        result = store.write_usage_batch(&batch);
+    }
+    if result.is_err() {
+        merge_usage_deltas_back(deltas, taken);
+    }
+    result
 }
 
 fn spawn_commit_task(
@@ -2971,5 +3094,57 @@ impl MemoryService for AgentMemory {
         lane: crate::graph_retrieval::LaneConfig,
     ) -> Result<GraphLaneOutcome> {
         AgentMemory::graph_lane_retrieve_with(self, query, k, lane).await
+    }
+}
+
+#[cfg(test)]
+mod usage_flush_tests {
+    use super::{UsageDelta, merge_usage_deltas_back};
+
+    /// O2 (Opus full-codebase review 2026-12-16): a failed flush must merge the taken deltas back
+    /// into the pending map (summing counts, keeping the newest timestamp) so no usage is lost and a
+    /// concurrent note that arrived while the flush was in flight is preserved.
+    #[test]
+    fn merge_back_sums_counts_and_keeps_the_newest_timestamp() {
+        let deltas = std::sync::Mutex::new(std::collections::HashMap::new());
+        {
+            let mut g = deltas.lock().unwrap();
+            g.insert(
+                "k1".to_string(),
+                UsageDelta {
+                    surfaced: 1,
+                    read: 0,
+                    last: Some(200),
+                },
+            );
+        }
+        let mut taken = std::collections::HashMap::new();
+        taken.insert(
+            "k1".to_string(),
+            UsageDelta {
+                surfaced: 2,
+                read: 3,
+                last: Some(100),
+            },
+        );
+        taken.insert(
+            "k2".to_string(),
+            UsageDelta {
+                surfaced: 4,
+                read: 0,
+                last: Some(50),
+            },
+        );
+        merge_usage_deltas_back(&deltas, taken);
+        let g = deltas.lock().unwrap();
+        let k1 = &g["k1"];
+        assert_eq!(
+            (k1.surfaced, k1.read),
+            (3, 3),
+            "counts sum with what arrived during the flush"
+        );
+        assert_eq!(k1.last, Some(200), "the newest timestamp wins");
+        let k2 = &g["k2"];
+        assert_eq!((k2.surfaced, k2.read, k2.last), (4, 0, Some(50)));
     }
 }

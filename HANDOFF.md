@@ -6,6 +6,10 @@
 > no-key); one real 2-item drain on a copy (ok 1, errors 1, graph 13 347 → 13 355 entities, 20.7 s).
 > A full drain over the pending knowledge items is an operator-scheduled run (paid LLM).
 
+> **2026-12-16 (proposal 7: M4, O2, O1).** Write-stage timers + m4 example (redb is the ledger stage:
+> p50 4.5 ms, p95 6.7-7.3 ms); usage flush moved outside the deltas mutex with merge-back on error;
+> telemetry excluded from the concept graph (writes, rebuild, archive/upsert/consolidation).
+
 > **2026-12-16 (telemetry switch, DEF-033 closed, gate repair).** OPS-021 telemetry switch
 > (AGENT_MEMORY_TELEMETRY=0 skips storing telemetry rows; health reports it). DEF-033 root cause: BM25
 > f32 per-segment sums; FulltextIndex::merge_to_one_segment + compact_fulltext in the test (tolerance
