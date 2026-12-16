@@ -1649,6 +1649,25 @@ impl RedbStore {
     }
 
     /// Every indexed file's state for ONE repo, by repo-relative path.
+    /// Rebuild the `mentions` bridge from the store as it is now: every corpus entity whose normalised name
+    /// equals the last path segment of a CODE_SYMBOL gets a `mentions` edge. The server calls this after a
+    /// code-index apply; the local `amem index --data-dir` path has no memory layer, so it calls it here.
+    pub fn rebuild_mentions(&self) -> Result<usize> {
+        let (entities, _relations) = self.dump_entity_graph()?;
+        let code_symbols: Vec<crate::entity_graph::EntityRecord> = entities
+            .iter()
+            .filter(|e| e.entity_type == "CODE_SYMBOL")
+            .cloned()
+            .collect();
+        let corpus: Vec<crate::entity_graph::EntityRecord> = entities
+            .iter()
+            .filter(|e| !e.entity_type.starts_with("CODE_"))
+            .cloned()
+            .collect();
+        let edges = crate::code_index::mentions_for(&corpus, &code_symbols);
+        self.replace_mentions(&edges)
+    }
+
     /// Delete every code row this repo owns: its `CODE_*` entities, every relation touching one of them,
     /// and its `CODE_FILES` states. Used to repair a store whose ownership was lost (a state that could not
     /// be read put every row it owned out of reach of the delta write, 2026-12-16). Returns rows removed.

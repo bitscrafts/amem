@@ -431,15 +431,16 @@ fn mentions_for_links_a_corpus_entity_to_the_symbol_whose_tail_it_names() {
 }
 
 #[test]
-fn a_method_call_does_not_resolve_to_a_free_function_and_resolves_same_file() {
-    // F9-next: `v.join()` is a METHOD call; it must not resolve to the free `fn join` in another module.
-    // A method defined in the same file still resolves (the one case where the receiver's type is known).
+fn a_method_call_does_not_resolve_to_a_free_function_and_path_calls_do() {
+    // A method call `v.join()` must not resolve to the free `fn join` of another module, while a PATH call
+    // `util::join()` and an associated call `S::new()` both resolve. The `v.join()` probe sits in its own
+    // function so the negative assertion cannot be satisfied by the legitimate free call.
     let repo = tmp("repo-methods");
     let store = tmp("store-methods");
     write(
         &repo,
         "crates/demo/src/lib.rs",
-        "pub mod util;\n\npub struct S;\n\nimpl S {\n    pub fn new() -> S { S }\n    pub fn ping(&self) {}\n    pub fn run(&self) { self.ping(); }\n}\n\npub fn go() {\n    let s = S::new();\n    s.run();\n    let _ = util::join();\n    let v: Vec<i32> = vec![];\n    let _ = v.join();\n}\n",
+        "pub mod util;\n\npub struct S;\n\nimpl S {\n    pub fn new() -> S { S }\n    pub fn ping(&self) {}\n    pub fn run(&self) { self.ping(); }\n}\n\npub fn go() {\n    let s = S::new();\n    s.run();\n    let _ = util::join();\n}\n\npub fn method_join() {\n    let v: Vec<i32> = vec![];\n    let _ = v.join();\n}\n",
     );
     write(
         &repo,
@@ -462,14 +463,21 @@ fn a_method_call_does_not_resolve_to_a_free_function_and_resolves_same_file() {
             .any(|(s, t)| s == &format!("{file}::go") && t == join_node),
         "the free call `util::join()` must resolve; calls: {calls:?}"
     );
-    let false_positive = calls
-        .iter()
-        .filter(|(s, t)| t == join_node && s.contains("::run"))
-        .count();
-    assert_eq!(
-        false_positive, 0,
+    // the negative: the method call `v.join()` must NOT reach the free fn join
+    assert!(
+        !calls
+            .iter()
+            .any(|(s, t)| s.ends_with("::method_join") && t == join_node),
         "a method call `v.join()` must not resolve to the free fn join; calls: {calls:?}"
     );
+    // a PATH call to an associated function must resolve to the method in its impl
+    assert!(
+        calls
+            .iter()
+            .any(|(s, t)| s.ends_with("::go") && t.ends_with("::S::new")),
+        "`S::new()` must resolve to impl S's `new` (not dropped, not a free fn); calls: {calls:?}"
+    );
+    // a same-file method call `self.ping()` resolves
     assert!(
         calls
             .iter()
@@ -656,4 +664,34 @@ fn a_corpus_graph_load_keeps_the_code_graph_and_rebuilds_the_mentions_bridge() {
         !final_r.iter().any(|r| r.kind == "mentions"),
         "no mentions left for a removed entity"
     );
+}
+
+#[test]
+fn the_local_index_path_rebuilds_the_mentions_bridge() {
+    // Re-review item 6: `amem index --data-dir` has no memory layer, so it rebuilds the bridge itself.
+    let (repo, store) = sample_repo();
+    let s = RedbStore::open(&store).expect("open");
+    let corpus = vec![agent_memory_core::entity_graph::EntityRecord {
+        name: "helper".to_string(),
+        entity_type: "TOOL".to_string(),
+        ..Default::default()
+    }];
+    s.replace_entity_graph(&corpus, &[]).expect("corpus");
+    code_index::index_repo(&s, &repo, "demo").expect("index");
+    let n = s.rebuild_mentions().expect("rebuild");
+    assert!(n >= 1, "at least the helper symbol matched, got {n}");
+    let (_e, rels) = s.dump_entity_graph().expect("dump");
+    assert!(
+        rels.iter()
+            .any(|r| r.kind == "mentions" && r.target.ends_with("::helper")),
+        "mentions edge helper -> symbol: {:?}",
+        rels.iter()
+            .filter(|r| r.kind == "mentions")
+            .map(|r| (&r.source, &r.target))
+            .collect::<Vec<_>>()
+    );
+    // and with the corpus gone the stale edge goes too
+    s.replace_entity_graph(&[], &[]).expect("empty corpus");
+    let (_e, rels) = s.dump_entity_graph().expect("dump");
+    assert!(!rels.iter().any(|r| r.kind == "mentions"));
 }

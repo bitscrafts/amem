@@ -1,5 +1,15 @@
 # HANDOFF — amem
 
+> **2026-12-16 (Opus re-review + its fixes + perf).** Re-review filed at
+> `docs/ops/OPUS-REVIEW-rereview-2026-12-16.md` (mostly real; 3 wrong/partial: F9-next path calls, corpus
+> loader — fixed at `d6e4e50` — and NEED-004 N4-1..N4-4, all fixed here: restore only on the boot rebuild,
+> per-key vector hash so a changed vector is re-inserted, no re-dump after a restore, keys-vs-graph point
+> count check, atomic-ish keys publish with logged errors, dump basename asserted). Also: path calls resolve
+> again (`S::new()`), mentions rebuilt on the local index path, `rayon` parallel parse (parse_ms 354 → 66 on
+> orki-ng), and `code_index_apply` skips the reload/mentions work when nothing changed (no-op POST
+> 455–506 → 166–191 ms local). Performance options from the operator's recipe:
+> `docs/ops/CODE-GRAPH-PERFORMANCE-OPTIONS-2026-12-16.md`.
+
 > **2026-12-16 (DEF-024).** A corpus graph load (`replace_entity_graph`) cleared ENTITY/RELATION outright, so
 > `amem entity-graph load` wiped the code graph and the mentions bridge, and stale ENTITY_BY_ITEM rows stayed
 > behind. It now removes the corpus side only (unlinking its multimap rows), keeps the code kinds and
@@ -12,7 +22,7 @@
 > re-measured at 5.1 ms.
 
 > **2026-12-16 (OPS-017).** Write path measured on a copy of the live store (release binary, the hook's
-> own request): ledger row 43.9 ms p50 / 55.2 ms p95, upsert 9.5 / 10.9 ms, search 0.3 ms; boot to semantic
+> own request): ledger row 43.9 ms p50 / 55.2 ms p95, upsert 9.5 / 10.9 ms, search 5.1 ms (the earlier 0.3 ms was a 405); boot to semantic
 > ready 7.8 s (2.9 s to listening + 4.8 s HNSW rebuild — NEED-004 data point).
 
 > **2026-12-16 (F9-next + DEF-022 + DEF-023 + OPS-018).** Call resolution by call shape (method calls vs free

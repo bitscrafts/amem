@@ -322,3 +322,19 @@ Post-deploy: `phase=ready`, 42 097 items, `canary` OK, `scope=bogus` → 400, wa
 | id | what | state | criterion | evidence |
 |---|---|---|---|---|
 | **DEF-024** | `replace_entity_graph` did `et.retain(_, false)` / `rt.retain(_, false)` on ENTITY and RELATION: every `amem entity-graph load` deleted the whole code graph (CODE_* entities, calls/contains/imports/case_of) and the `mentions` bridge, and it never cleared the ENTITY_BY_ITEM / RELATION_BY_ENTITY rows of what it removed (stale mappings accumulated). Now: only corpus rows are removed (rows of the removed entities are unlinked from both multimaps), code kinds are kept, and the `mentions` bridge is rebuilt in the same transaction against the CODE_SYMBOL entities that remain | **closed** 2026-12-16 | `a_corpus_graph_load_keeps_the_code_graph_and_rebuilds_the_mentions_bridge` (code entities + relations survive, bridge rebuilt, empty reload removes only the corpus side) | `crates/core/src/store/redb_store.rs:replace_entity_graph_once` |
+
+
+
+Report: `docs/ops/OPUS-REVIEW-rereview-2026-12-16.md` (session `b6495153-…`, resumed; 19 KB).
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **F9-next (3b)** | Path calls resolve again: a free/path call (`S::new()`, `Self::helper()`) may reach an associated fn, a method call still only a method; the vacuous negative test replaced by `a_method_call_does_not_resolve_to_a_free_function_and_path_calls_do` (method call in its own fn; `S::new()` asserted) | **closed** 2026-12-16 | the new test | `code_index.rs` candidate filter; re-review §1 3b |
+| **N4-1..N4-4** | NEED-004 corrections: restore only on the boot rebuild (`restore_once`); per-key 64-bit vector hash in `index.keys` (changed vector → re-insert); no re-dump after a restore (the dump stays the full-rebuild one); keys-vs-graph point-count check; keys published via tmp+rename with logged errors; dump basename asserted; codebook published after the inner swap | **closed** 2026-12-16 | 5 tests in `crates/core/tests/hnsw_cache.rs` (restore+reconcile, changed vector, runtime rebuild is full, keys mismatch refused, stale corpus) | re-review §2 |
+| **Mentions (item 6)** | `RedbStore::rebuild_mentions` + call from the local `amem index --data-dir` path; corpus loads rebuild it in-transaction (DEF-024) | **closed** 2026-12-16 | `the_local_index_path_rebuilds_the_mentions_bridge` | |
+| **OPS-019** | Perf from the operator's recipe: `rayon` parallel parse of the changed files (cold orki-ng `parse_ms` 354 → 66); skip post-apply reload/mentions on `skipped_write` (no-op POST 455–506 → 166–191 ms local). Doc: `CODE-GRAPH-PERFORMANCE-OPTIONS-2026-12-16.md` (ranked: symbol text search J, fast walk D+C, blake3 E, stack-graphs F) | **closed** 2026-12-16 | measurements in the doc | |
+| **OPS-020** | `amem graph check`: count relations whose source/target is not an ENTITY key (per kind); must report 0 on live | **open — next** | a status/CLI counter + a test that plants a dangling edge | re-review §3 rank 7 |
+| **DEF-025** | An older client (extractor < stored max) can downgrade facts by posting old-version payloads; refuse facts with `extractor` older than the stored state | **open** | POST `extractor=1` to a copy → 409 | re-review §1 10 |
+| **DEF-019/NEED-013 (measure first)** | Measure overlap@10 between two full rebuilds and vs brute force on the 40k copy; if ≥0.95 document and restore the set assertion in `integration_persistence` | **open** | the number | re-review §3 rank 5 |
+| **NEED-003 / DEF-004 / DEF-005** | Writer freshness ~2.7 %; DEF-004 (denominator) is the operator's decision | **open** | nightly coverage = Σ topics.items ÷ live_items; hook p95 must not move | re-review §3 rank 4 |
+| **Records hygiene** | Commit the F15 recall script + JSON, OPS-017 probe + raw timings | **open** | re-run reproduces the quoted figures | re-review §3 rank 9 |

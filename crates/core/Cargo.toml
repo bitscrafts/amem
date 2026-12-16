@@ -33,6 +33,7 @@ tantivy = { workspace = true }
 
 # Graph
 petgraph = { workspace = true }
+rayon = { workspace = true }
 
 # Local embeddings
 fastembed = { workspace = true, optional = true }

@@ -70,6 +70,19 @@ type JournalEntry = (String, Option<Vec<f32>>);
 /// The write journal: `None` when no rebuild is in flight, `Some(entries)` while one is.
 type WriteJournal = std::sync::Mutex<Option<Vec<JournalEntry>>>;
 
+/// 64-bit FNV-1a over a vector's f32 bits: the per-key fingerprint stored beside the id in the cache, so a
+/// CHANGED vector under the same key is re-inserted instead of answering with the dumped one (N4-2).
+fn vector_hash(v: &[f32]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for x in v {
+        for b in x.to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    h
+}
+
 struct Inner {
     /// The live HNSW graph (`None` until the first post-calibration flush).
     hnsw: Option<Hnsw<'static, f32, DistCosine>>,
@@ -141,6 +154,10 @@ pub struct HnswBackend {
     data_dir: PathBuf,
     /// Number of raw embeddings to buffer before fitting the initial codebook.
     calibration_sample_size: usize,
+    /// Whether the next `rebuild` may restore the on-disk dump (NEED-004). TRUE only for the BOOT rebuild:
+    /// a runtime rebuild (consolidation, recalibration) must really rebuild from the vectors it is handed —
+    /// restoring there would keep the dumped vectors and stop tombstone compaction from compacting (N4-1).
+    restore_once: std::sync::atomic::AtomicBool,
 }
 
 impl HnswBackend {
@@ -171,6 +188,7 @@ impl HnswBackend {
             journal: std::sync::Mutex::new(None),
             data_dir: PathBuf::new(),
             calibration_sample_size: 256,
+            restore_once: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
@@ -189,6 +207,7 @@ impl HnswBackend {
             journal: std::sync::Mutex::new(None),
             data_dir,
             calibration_sample_size,
+            restore_once: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
@@ -202,6 +221,7 @@ impl HnswBackend {
             journal: std::sync::Mutex::new(None),
             data_dir: PathBuf::new(),
             calibration_sample_size,
+            restore_once: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
@@ -232,36 +252,46 @@ impl HnswBackend {
             crate::error::Error::Vector(format!("hnsw cache: read {keys_path:?}: {e}"))
         })?;
         let mut lines = sidecar.lines();
-        // Header pins the construction parameters: a dump built with other parameters is not reused.
-        let header = lines.next().unwrap_or("");
-        // The dimension is part of the header: a dump built from another embedding model must never be
-        // loaded against vectors of a different length.
+        // Header pins the construction parameters AND the dimension: a dump built with other parameters or
+        // for vectors of another length is not reused.
         let dim = items.first().map(|(_, e)| e.len()).unwrap_or(0);
+        let header = lines.next().unwrap_or("");
         let want_header = format!(
-            "amem-hnsw-cache v2 dim={dim} max_nb_connection={MAX_NB_CONNECTION} max_layer={MAX_LAYER} ef_construction={EF_CONSTRUCTION}"
+            "amem-hnsw-cache v3 dim={dim} max_nb_connection={MAX_NB_CONNECTION} max_layer={MAX_LAYER} ef_construction={EF_CONSTRUCTION}"
         );
         if header != want_header {
             return Ok(None);
         }
-        let mut ids: Vec<(usize, String)> = Vec::new();
+        // Body: `id\tkey\thash` (hash = 64-bit FNV of the key's vector). The hash is what makes a CHANGED
+        // vector under the same key a re-insert instead of a stale hit (N4-2).
+        let mut ids: Vec<(usize, String, u64)> = Vec::new();
         for line in lines {
-            if let Some((id, key)) = line.split_once('\t')
-                && let Ok(id) = id.parse::<usize>()
-            {
-                ids.push((id, key.to_string()));
-            }
+            let mut it = line.splitn(3, '\t');
+            let (Some(id), Some(key), Some(hash)) = (it.next(), it.next(), it.next()) else {
+                continue;
+            };
+            let (Ok(id), Ok(hash)) = (id.parse::<usize>(), u64::from_str_radix(hash, 16)) else {
+                continue;
+            };
+            ids.push((id, key.to_string(), hash));
         }
         let by_key: HashMap<&str, &Vec<f32>> = items.iter().map(|(k, e)| (k.as_str(), e)).collect();
-        // Everything the dump does not know is a NEW item; a big gap means the cache is too old to be worth
-        // replaying one insert at a time — the caller does the full rebuild instead.
-        let known: HashSet<&str> = ids.iter().map(|(_, k)| k.as_str()).collect();
+        // A key is "known" only when the dump has its CURRENT vector.
+        let mut known: HashSet<&str> = HashSet::new();
+        for (_, key, hash) in &ids {
+            if let Some(emb) = by_key.get(key.as_str())
+                && vector_hash(emb) == *hash
+            {
+                known.insert(key.as_str());
+            }
+        }
         let unknown = items
             .iter()
             .filter(|(k, _)| !known.contains(k.as_str()))
             .count();
         let dumped_live = ids
             .iter()
-            .filter(|(_, k)| by_key.contains_key(k.as_str()))
+            .filter(|(_, k, _)| known.contains(k.as_str()))
             .count();
         if unknown > 1024 || dumped_live * 2 < items.len() {
             return Ok(None);
@@ -274,30 +304,40 @@ impl HnswBackend {
                 return Ok(None);
             }
         };
+        // Cheap integrity check against the "new graph, old keys" crash window (N4-4): the dump written by a
+        // full rebuild has exactly one point per id in the keys file.
+        if hnsw.get_nb_point() != ids.len() {
+            tracing::warn!(
+                points = hnsw.get_nb_point(),
+                keys = ids.len(),
+                "index cache: graph and keys disagree — full rebuild"
+            );
+            return Ok(None);
+        }
 
         let started = std::time::Instant::now();
         let embeddings: Vec<Vec<f32>> = items.iter().map(|(_, e)| e.clone()).collect();
         let codebook = QuantizationCodebook::fit(&embeddings);
-        *self.codebook.write().unwrap() = Some(codebook.clone());
 
         let mut inner = Inner::new();
         inner.quantization = Some(codebook.clone());
         let mut next_id = 0usize;
-        for (id, key) in &ids {
+        for (id, key, _) in &ids {
             if *id >= next_id {
                 next_id = id + 1;
             }
-            match by_key.get(key.as_str()) {
-                Some(emb) => {
-                    inner.key_to_id.insert(key.clone(), *id);
-                    inner.id_to_key.insert(*id, key.clone());
-                    inner
-                        .quantized_embeddings
-                        .insert(key.clone(), codebook.quantize(emb));
-                }
-                None => {
-                    inner.deleted.insert(*id);
-                }
+            // Only a key whose vector still hashes the same keeps its id; a changed vector is a tombstone
+            // plus a fresh insert below, and an absent key is a tombstone.
+            if known.contains(key.as_str())
+                && let Some(emb) = by_key.get(key.as_str())
+            {
+                inner.key_to_id.insert(key.clone(), *id);
+                inner.id_to_key.insert(*id, key.clone());
+                inner
+                    .quantized_embeddings
+                    .insert(key.clone(), codebook.quantize(emb));
+            } else {
+                inner.deleted.insert(*id);
             }
         }
         inner.next_id = next_id;
@@ -319,6 +359,7 @@ impl HnswBackend {
             hnsw.insert((emb.as_slice(), *id));
         }
         inner.hnsw = Some(hnsw);
+        *self.codebook.write().unwrap() = Some(codebook);
         tracing::info!(
             vectors = items.len(),
             reused_from_dump = dumped_live,
@@ -336,13 +377,16 @@ impl HnswBackend {
         hnsw: &Hnsw<'static, f32, DistCosine>,
         dir: &std::path::Path,
         id_to_key: &HashMap<usize, String>,
+        hashes: &HashMap<String, u64>,
         dim: usize,
     ) {
         if let Err(e) = std::fs::create_dir_all(dir) {
             tracing::warn!(error = %e, "index cache: cannot create the directory — not dumping");
             return;
         }
-        // hnsw_rs refuses to overwrite, so the previous dump of OUR OWN cache is removed first.
+        // hnsw_rs 0.3.4 overwrites `index.hnsw.*` when the reload would not mmap (hnswio.rs:152-156) but
+        // generates a random basename otherwise; remove our own previous dump first and check the name it
+        // returns so a different name can never leave the keys file pointing at an older graph (N4-6).
         for name in ["index.hnsw.graph", "index.hnsw.data"] {
             let p = dir.join(name);
             if p.exists() {
@@ -351,7 +395,14 @@ impl HnswBackend {
         }
         let started = std::time::Instant::now();
         match hnsw.file_dump(dir, "index") {
-            Ok(_) => {}
+            Ok(base) if base == "index" => {}
+            Ok(base) => {
+                tracing::warn!(
+                    base,
+                    "index cache: dump used another basename — not writing keys"
+                );
+                return;
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "index cache: dump failed");
                 return;
@@ -360,15 +411,21 @@ impl HnswBackend {
         let mut ids: Vec<(&usize, &String)> = id_to_key.iter().collect();
         ids.sort_by_key(|(id, _)| **id);
         let mut body = format!(
-            "amem-hnsw-cache v2 dim={dim} max_nb_connection={MAX_NB_CONNECTION} max_layer={MAX_LAYER} ef_construction={EF_CONSTRUCTION}\n"
+            "amem-hnsw-cache v3 dim={dim} max_nb_connection={MAX_NB_CONNECTION} max_layer={MAX_LAYER} ef_construction={EF_CONSTRUCTION}\n"
         );
         for (id, key) in ids {
-            body.push_str(&format!("{id}\t{key}\n"));
+            let hash = hashes.get(key).copied().unwrap_or(0);
+            body.push_str(&format!("{id}\t{key}\t{hash:016x}\n"));
         }
         let tmp = dir.join("index.keys.tmp");
         let dst = dir.join("index.keys");
-        if std::fs::write(&tmp, body).is_ok() {
-            let _ = std::fs::rename(&tmp, &dst);
+        if let Err(e) = std::fs::write(&tmp, body) {
+            tracing::warn!(error = %e, "index cache: cannot stage the keys file");
+            return;
+        }
+        if let Err(e) = std::fs::rename(&tmp, &dst) {
+            tracing::warn!(error = %e, "index cache: cannot publish the keys file");
+            return;
         }
         tracing::info!(
             elapsed_ms = started.elapsed().as_millis() as u64,
@@ -594,9 +651,17 @@ impl VectorBackend for HnswBackend {
         // indistinguishable from a hang). These lines make the work visible while it happens: the cost is
         // legitimate, the silence was not.
         let started = std::time::Instant::now();
-        // NEED-004: a graph dumped by a previous boot is restored and reconciled with the items written
-        // since, instead of inserting all 40k vectors again (4.8 s measured on the live store).
-        match self.try_restore(items) {
+        // NEED-004: ONLY the boot rebuild restores the dump (`restore_once`): a runtime rebuild
+        // (consolidation, recalibration) must rebuild from the vectors it is handed (N4-1).
+        let allow_restore = self
+            .restore_once
+            .swap(false, std::sync::atomic::Ordering::SeqCst);
+        let restore_attempt = if allow_restore {
+            self.try_restore(items)
+        } else {
+            Ok(None)
+        };
+        match restore_attempt {
             Ok(Some(inner)) => {
                 *self.inner.write().unwrap() = Some(inner);
                 let replay = self.journal.lock().unwrap().take().unwrap_or_default();
@@ -610,15 +675,6 @@ impl VectorBackend for HnswBackend {
                             Some(embedding) => self.insert(&key, &embedding)?,
                             None => self.remove(&key)?,
                         }
-                    }
-                }
-                if let Some(dir) = self.cache_dir() {
-                    let guard = self.inner.read().unwrap();
-                    if let Some(inner) = guard.as_ref()
-                        && let Some(hnsw) = inner.hnsw.as_ref()
-                    {
-                        let dim = items.first().map(|(_, e)| e.len()).unwrap_or(0);
-                        Self::save_cache(hnsw, &dir, &inner.id_to_key, dim);
                     }
                 }
                 tracing::info!(
@@ -716,7 +772,11 @@ impl VectorBackend for HnswBackend {
         }
         if let Some(dir) = self.cache_dir() {
             let dim = items.first().map(|(_, e)| e.len()).unwrap_or(0);
-            Self::save_cache(&hnsw, &dir, &new_inner.id_to_key, dim);
+            let hashes: HashMap<String, u64> = items
+                .iter()
+                .map(|(k, e)| (k.clone(), vector_hash(e)))
+                .collect();
+            Self::save_cache(&hnsw, &dir, &new_inner.id_to_key, &hashes, dim);
         }
         new_inner.hnsw = Some(hnsw);
 

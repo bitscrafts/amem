@@ -89,6 +89,11 @@ pub fn run(
     }
     match code_index::index_repo(&store, &root, &repo_name) {
         Ok(report) => {
+            // The local path has no memory layer: rebuild the mentions bridge here, or a local index would
+            // leave the bridge pointing at symbols it just removed (re-review item 6).
+            if let Err(e) = store.rebuild_mentions() {
+                eprintln!("WARNING: mentions bridge not rebuilt: {e}");
+            }
             print_report(&report, json);
             0
         }

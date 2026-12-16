@@ -72,3 +72,5 @@ write/read/consolidation flows, redb schema), [`../HANDOFF.md`](../HANDOFF.md)
   to the tables above.
 
 | [`04-development/2026-09-27-amem-whole-codebase-review-and-improvement-report.md`](04-development/2026-09-27-amem-whole-codebase-review-and-improvement-report.md) | Review report (2026-09-27): the whole-codebase review that produced specs 14–19, with its ten corrected premises |
+
+| [`docs/ops/OPUS-REVIEW-rereview-2026-12-16.md`](docs/ops/OPUS-REVIEW-rereview-2026-12-16.md) | Review report (OPUS-REVIEW-rereview-2026-12-16) |

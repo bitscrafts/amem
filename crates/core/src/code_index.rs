@@ -141,9 +141,10 @@ pub fn index_repo(store: &RedbStore, root: &Path, repo: &str) -> Result<IndexRep
     let previous = store.code_files_for_repo(repo)?;
     let mut facts: BTreeMap<String, FileFacts> = BTreeMap::new();
     let mut shas: BTreeMap<String, String> = BTreeMap::new();
-    let mut parsed = 0usize;
     let mut reused = 0usize;
-
+    // Read + hash every file (the I/O), then PARSER the changed ones in parallel (the CPU): measured on
+    // orki-ng, reading+hashing 316 files is 51 ms and the syn parse is 303 ms single-threaded.
+    let mut to_parse: Vec<(String, String, Vec<u8>)> = Vec::new();
     for rel in &rels {
         let full = root.join(rel);
         let bytes = std::fs::read(&full).map_err(|source| crate::error::Error::Io {
@@ -161,9 +162,21 @@ pub fn index_repo(store: &RedbStore, root: &Path, repo: &str) -> Result<IndexRep
             reused += 1;
             continue;
         }
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        facts.insert(rel.clone(), amem_codeidx::parse_rust(rel, &text));
-        parsed += 1;
+        to_parse.push((rel.clone(), sha, bytes));
+    }
+    let parsed = to_parse.len();
+    let parsed_facts: Vec<(String, FileFacts)> = {
+        use rayon::prelude::*;
+        to_parse
+            .par_iter()
+            .map(|(rel, _, bytes)| {
+                let text = String::from_utf8_lossy(bytes);
+                (rel.clone(), amem_codeidx::parse_rust(rel, &text))
+            })
+            .collect()
+    };
+    for (rel, f) in parsed_facts {
+        facts.insert(rel, f);
     }
     let parse_ms = parse_started.elapsed().as_millis();
     finish_index(
@@ -194,7 +207,8 @@ pub fn collect_updates(
         path: root.to_path_buf(),
         source: e,
     })?;
-    let mut updates = Vec::new();
+    // Read + hash every file (the I/O), then parse the changed ones in parallel (the CPU).
+    let mut to_parse: Vec<(String, String, Vec<u8>)> = Vec::new();
     for rel in &rels {
         let full = root.join(rel);
         let bytes = std::fs::read(&full).map_err(|source| crate::error::Error::Io {
@@ -205,13 +219,22 @@ pub fn collect_updates(
         if known.get(rel).map(String::as_str) == Some(sha.as_str()) {
             continue;
         }
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        updates.push(FileFactsUpdate {
-            path: rel.clone(),
-            sha256: sha,
-            facts: amem_codeidx::parse_rust(rel, &text),
-        });
+        to_parse.push((rel.clone(), sha, bytes));
     }
+    let updates: Vec<FileFactsUpdate> = {
+        use rayon::prelude::*;
+        to_parse
+            .par_iter()
+            .map(|(rel, sha, bytes)| {
+                let text = String::from_utf8_lossy(bytes);
+                FileFactsUpdate {
+                    path: rel.clone(),
+                    sha256: sha.clone(),
+                    facts: amem_codeidx::parse_rust(rel, &text),
+                }
+            })
+            .collect()
+    };
     let deleted: Vec<String> = known
         .keys()
         .filter(|k| !rels.contains(k))
@@ -699,9 +722,16 @@ fn build_graph(repo: &str, facts: &BTreeMap<String, FileFacts>) -> BuiltGraph {
             // A method call (`x.foo()`) resolves only against methods, a free call only against free
             // functions: `trash.join(..)` on a PathBuf used to resolve to the one repo `fn join` in another
             // crate (F9, measured 2026-12-16 on orki-ng's `gc::retire`).
+            // A METHOD call (`x.foo()`) can only reach a method. A PATH call (`foo()` or `S::new()`) can reach
+            // a free function OR an associated function — the extractor records no receiver, so a method in
+            // `impl S` is a valid callee for `S::new()` (N4-review 3b: filtering it out dropped every
+            // `Type::assoc()` call).
             let want_method = call.method;
             let all: Vec<&Candidate> = match callables.get(call.name.as_str()) {
-                Some(v) => v.iter().filter(|c| c.is_method == want_method).collect(),
+                Some(v) => v
+                    .iter()
+                    .filter(|c| if want_method { c.is_method } else { true })
+                    .collect(),
                 None => Vec::new(),
             };
             if all.is_empty() {

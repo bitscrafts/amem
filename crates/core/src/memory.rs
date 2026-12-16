@@ -1455,6 +1455,12 @@ impl AgentMemory {
         let report = tokio::task::block_in_place(|| {
             crate::code_index::apply_file_facts(&self.store, &repo, &updates, &deleted)
         })?;
+        // Nothing written (same tree, same extractor) means the snapshot and the mentions bridge are
+        // already right: a warm run that reloaded 13k entities twice and rebuilt the bridge cost ~350 ms
+        // of the 455 ms a no-op POST took (measured 2026-12-16).
+        if report.skipped_write {
+            return Ok(report);
+        }
         // The graph changed: reload so the readers (including navigation) answer from the new snapshot.
         let _ = self.reload_entity_graph();
         // NEED-010: rebuild the `mentions` bridge from the fresh snapshot (corpus entity <-> code symbol).
