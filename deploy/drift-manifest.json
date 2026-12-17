@@ -3,7 +3,7 @@
  "remote_dir": "~/.local/bin",
  "pairs": [
   {"local": "scripts/archive/amem-consolidate-cron.sh"},
-  {"local": "deploy/cron/amem-backup.sh"},
+  {"local": "scripts/archive/amem-backup.sh"},
   {"local": "deploy/cron/amem-daily-status.sh"},
   {"local": "scripts/archive/no-loss-gate.sh"},
   {"local": "scripts/archive/consolidate-health.sh"},
@@ -15,6 +15,7 @@
   {"local": "deploy/systemd/user/amem-consolidate.service", "remote_dir": "~/.local/share/systemd/user"},
   {"local": "deploy/systemd/user/amem-consolidate-health.service", "remote_dir": "~/.local/share/systemd/user"},
   {"local": "deploy/systemd/user/amem-no-loss-gate.service", "remote_dir": "~/.local/share/systemd/user"},
+  {"local": "deploy/systemd/user/amem-backup.service", "remote_dir": "~/.local/share/systemd/user"},
   {"local": "deploy/systemd/user/amem-no-loss-gate.timer", "remote_dir": "~/.local/share/systemd/user"},
   {"local": "deploy/systemd/user/amem-consolidate-health.timer", "remote_dir": "~/.local/share/systemd/user"}
  ],

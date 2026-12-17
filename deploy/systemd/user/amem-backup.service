@@ -1,0 +1,12 @@
+[Unit]
+# amem nightly backup — runs inside the binary (`amem job backup --verify`), replacing the
+# deployed script amem-backup.sh (archived).
+Description=amem nightly backup (amem job backup --verify)
+After=amem.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/amem job backup --verify
+TimeoutStartSec=3600
+Nice=10
+IOSchedulingClass=idle

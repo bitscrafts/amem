@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# HISTORICAL — replaced by the binary subcommand `amem job backup`; the timer runs amem-backup.service. Kept for provenance; do not run.
 # amem nightly backup — tiered, verified, generation-pruned.
 #
 # WHY THIS EXISTS

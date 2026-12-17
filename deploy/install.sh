@@ -130,7 +130,7 @@ echo "    $UNIT_DIR/$UNIT_NAME"
 # cannot answer it, the units are SKIPPED with a loud message rather than left
 # to fail quietly at 08:05.
 say "4b/5 install the scheduled job units (timers + services)"
-JOB_UNITS="amem-backup.timer amem-consolidate-cron.timer amem-consolidate.service amem-consolidate-health.service amem-no-loss-gate.service amem-consolidate-health.timer amem-metrics-append.timer amem-no-loss-gate.timer amem-job@.service amem-metrics-append.service"
+JOB_UNITS="amem-backup.timer amem-consolidate-cron.timer amem-consolidate.service amem-consolidate-health.service amem-no-loss-gate.service amem-backup.service amem-consolidate-health.timer amem-metrics-append.timer amem-no-loss-gate.timer amem-job@.service amem-metrics-append.service"
 # Scripts that a binary subcommand has SUPERSEDED. They are retired (renamed, not
 # deleted) rather than left in place: an executable orphan is how a stale
 # reference runs the wrong implementation later, and the host has no repo to
@@ -145,7 +145,7 @@ JOB_UNITS="amem-backup.timer amem-consolidate-cron.timer amem-consolidate.servic
 # deployed (measured — no crontab entry, no unit, absent from ~/.local/bin),
 # so there is nothing on the host to retire. Its replacement is
 # `amem metrics --backfill`, available on demand.
-SUPERSEDED="amem-metrics-append.sh amem-metrics-report.py amem-consolidate-cron.sh consolidate-health.sh no-loss-gate.sh amem-no-loss-probe"
+SUPERSEDED="amem-metrics-append.sh amem-metrics-report.py amem-consolidate-cron.sh consolidate-health.sh no-loss-gate.sh amem-no-loss-probe amem-backup.sh"
 if "$BIN_DIR/amem" metrics --append --log /dev/null >/dev/null 2>&1 || \
    "$BIN_DIR/amem" metrics --report --log /dev/null >/dev/null 2>&1; then
   for u in $JOB_UNITS; do

@@ -62,14 +62,13 @@ amem.service`, prints the health body. `deploy/systemd/README.md` explains why t
 
 ## 4. Scheduled jobs (systemd user timers, UTC)
 
-All amem jobs run through the `amem-job@.service` template (oneshot, `Nice=10`,
-`IOSchedulingClass=idle`, `TimeoutStartSec=1800`, `After=amem.service`) with the script named
-after the instance (`%i` = script basename under `~/.local/bin/`).
+Each scheduled job is a dedicated oneshot service calling a binary subcommand (`amem job …`);
+the `amem-job@.service` template stays for ad-hoc scripts.
 
 | timer | schedule (UTC) | runs | what it does |
 |---|---|---|---|
 | `amem-consolidate-cron.timer` | `*-*-* 05:00:00 UTC` | `amem-consolidate.service` → `amem job consolidate` | `POST /v1/memory/consolidate` with `rescore_importance`, `infer_types`, `archive_grace_days: 365`, `synthesise: true`; rotates the 47 MB JSON log (keep 4 gz), writes a one-line summary, keeps at most 10 failure bodies, exits non-zero loudly |
-| `amem-backup.timer` | `05:30:00 UTC` | `amem-backup.sh` | store backup (see `DISASTER-RECOVERY.md`) |
+| `amem-backup.timer` | `05:30:00 UTC` | `amem-backup.service` → `amem job backup --verify` | store backup (see `DISASTER-RECOVERY.md`) |
 | `amem-no-loss-gate.timer` | `05:45:00 UTC` | `amem-no-loss-gate.service` → `amem job no-loss-gate` | pre/post knowledge count gate (see `KNOWLEDGE-PRESERVATION.md`) |
 | `amem-consolidate-health.timer` | `07:00:00 UTC` | `amem-consolidate-health.service` → `amem job consolidate-health` | checks the consolidation result (zero-validated conflicts, errors) and alerts |
 | `amem-metrics-append.timer` | `08:05:00 UTC` | `amem metrics --append` | appends the metrics series sample (see `OBSERVABILITY.md`) |

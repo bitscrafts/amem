@@ -6,6 +6,7 @@
 //! codes and state files so the timers and downstream readers do not change
 //! meaning.
 
+pub mod backup;
 pub mod canary;
 pub mod consolidate;
 pub mod consolidate_health;
@@ -32,6 +33,29 @@ pub enum JobAction {
         /// `$AMEM_STATE_DIR` or `~/.local/state/amem`).
         #[arg(long, env = "AMEM_STATE_DIR")]
         state_dir: Option<std::path::PathBuf>,
+    },
+    /// Store snapshots (redb + fulltext + llm-config) with MANIFEST.sha256 checksums, daily (7)
+    /// and weekly (4, Sunday) retention, `--list`, `--verify` and `--verify-only <generation>`
+    /// (restore into a scratch dir, serve on a spare loopback port, compare live_items).
+    /// Replaces `deploy/cron/amem-backup.sh`.
+    Backup {
+        #[arg(long, env = "AMEM_DATA_DIR")]
+        data_dir: Option<std::path::PathBuf>,
+        #[arg(long, env = "AMEM_BACKUP_ROOT")]
+        backup_root: Option<std::path::PathBuf>,
+        /// List generations (name, size, items) and exit.
+        #[arg(long)]
+        list: bool,
+        /// Verify the new snapshot after taking it.
+        #[arg(long)]
+        verify: bool,
+        /// Verify one existing generation and exit.
+        #[arg(long)]
+        verify_only: Option<String>,
+        #[arg(long, env = "AMEM_URL", default_value = "http://127.0.0.1:7420")]
+        url: String,
+        #[arg(long, env = "AGENT_MEMORY_TOKEN")]
+        token: Option<String>,
     },
     /// Reachability gate over a COPY of the store: probe every item with a query from its own
     /// rarest terms; fails when unreachable_rate > threshold (env AMEM_GATE_THRESHOLD, 0.17).

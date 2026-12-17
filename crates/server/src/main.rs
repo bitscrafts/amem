@@ -159,6 +159,28 @@ async fn main() -> anyhow::Result<()> {
             }
             agent_memory_server::config::Command::Job { action } => {
                 let code = match action {
+                    agent_memory_server::job::JobAction::Backup {
+                        data_dir,
+                        backup_root,
+                        list,
+                        verify,
+                        verify_only,
+                        url,
+                        token,
+                    } => {
+                        agent_memory_server::job::backup::run(
+                            agent_memory_server::job::backup::Args {
+                                data_dir: data_dir.clone(),
+                                backup_root: backup_root.clone(),
+                                list: *list,
+                                verify: *verify,
+                                verify_only: verify_only.clone(),
+                                url: url.clone(),
+                                token: token.clone(),
+                            },
+                        )
+                        .await
+                    }
                     agent_memory_server::job::JobAction::NoLossGate {
                         data_dir,
                         state_dir,

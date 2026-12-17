@@ -165,6 +165,12 @@ conditions and a > 3x move against `consolidate-health-baseline.env`; exit 0 hea
 when `unreachable_rate > threshold` (env `AMEM_GATE_THRESHOLD` 0.17, `AMEM_GATE_K` 10, `AMEM_GATE_TERMS` 2,
 `AMEM_GATE_MIN_REDB_SIZE`); exit 0 pass · 1 regression · 2 setup error · 3 probe error.
 
+`amem job backup [--verify]` writes a generation (`amem-<ts>`, `amem-weekly-<ts>` on Sundays) with
+`agent-memory.redb`, `fulltext/`, `llm-config.json` (0600) and `MANIFEST.sha256` (sha256 of every file +
+live_items/build_id from health), keeps 7 daily + 4 weekly generations, `--list` shows them and
+`--verify` / `--verify-only <gen>` restores into a scratch dir, serves on a spare port and compares
+live_items; exit 0/1/2/3.
+
 ### Surfaces
 
 REST (port 7420): `GET /v1/health`, `POST /v1/memory/:topic/insights`,

@@ -677,3 +677,9 @@ session 8001466e resumed, claude-opus-5-5, 8 turns, $12.76). Brief premise stale
 | id | title | state | verify | doc |
 |---|---|---|---|---|
 | **OPS-024 (no-loss-gate)** | `amem job no-loss-gate` added (stale-store size guard, scratch copy of redb+fulltext+llm-config, real retrieval probe via FastEmbedEmbedder, threshold 0.17, exit 0/1/2/3, log+summary). Unit `amem-no-loss-gate.service` + timer Unit switch; scripts archived; amem-no-loss-probe retired. Remaining job: backup. | in progress | job tests + live run | README |
+
+### 2026-12-17 (jobs in the binary: backup — all scheduled jobs now in the binary)
+
+| id | title | state | verify | doc |
+|---|---|---|---|---|
+| **OPS-024 (backup)** | `amem job backup [--verify|--list|--verify-only GEN]` added; unit `amem-backup.service` + timer Unit switch (--verify); scripts archived. All scheduled jobs are binary subcommands. | done | job tests + gate | README |

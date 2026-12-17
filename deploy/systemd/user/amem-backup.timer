@@ -14,7 +14,7 @@ OnCalendar=*-*-* 05:30:00 UTC
 # slack would blur the UTC window this whole change is about).
 Persistent=true
 AccuracySec=1m
-Unit=amem-job@amem-backup.sh.service
+Unit=amem-backup.service
 
 [Install]
 WantedBy=timers.target
