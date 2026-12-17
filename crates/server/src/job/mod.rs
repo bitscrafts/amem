@@ -9,6 +9,7 @@
 pub mod canary;
 pub mod consolidate;
 pub mod consolidate_health;
+pub mod no_loss_gate;
 
 use clap::Subcommand;
 
@@ -29,6 +30,16 @@ pub enum JobAction {
         token: Option<String>,
         /// State directory for logs/summaries/error bodies (default
         /// `$AMEM_STATE_DIR` or `~/.local/state/amem`).
+        #[arg(long, env = "AMEM_STATE_DIR")]
+        state_dir: Option<std::path::PathBuf>,
+    },
+    /// Reachability gate over a COPY of the store: probe every item with a query from its own
+    /// rarest terms; fails when unreachable_rate > threshold (env AMEM_GATE_THRESHOLD, 0.17).
+    /// Exit 0 pass · 1 regression · 2 setup error · 3 probe error. Replaces
+    /// `deploy/no-loss-gate.sh` + the `amem-no-loss-probe` example binary.
+    NoLossGate {
+        #[arg(long, env = "AMEM_DATA_DIR")]
+        data_dir: Option<std::path::PathBuf>,
         #[arg(long, env = "AMEM_STATE_DIR")]
         state_dir: Option<std::path::PathBuf>,
     },

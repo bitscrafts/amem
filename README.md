@@ -160,6 +160,11 @@ entities, graph-lane, graph topics; exit 1 with RED rows on any failure; env `AM
 conditions and a > 3x move against `consolidate-health-baseline.env`; exit 0 healthy/baseline, 1 ALERT,
 2 could not evaluate. `deploy/consolidate-health.sh` is archived.
 
+`amem job no-loss-gate` is the reachability gate over a COPY of the store (agent-memory.redb + fulltext/
++ llm-config.json): stale-store guard (minimum redb size), probe every item through real retrieval, fail
+when `unreachable_rate > threshold` (env `AMEM_GATE_THRESHOLD` 0.17, `AMEM_GATE_K` 10, `AMEM_GATE_TERMS` 2,
+`AMEM_GATE_MIN_REDB_SIZE`); exit 0 pass · 1 regression · 2 setup error · 3 probe error.
+
 ### Surfaces
 
 REST (port 7420): `GET /v1/health`, `POST /v1/memory/:topic/insights`,

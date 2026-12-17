@@ -1,0 +1,12 @@
+[Unit]
+# amem no-loss gate — runs inside the binary (`amem job no-loss-gate`), replacing the deployed
+# script no-loss-gate.sh and the amem-no-loss-probe example binary (both archived/retired).
+Description=amem no-loss reachability gate (amem job no-loss-gate)
+After=amem.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/amem job no-loss-gate
+TimeoutStartSec=3600
+Nice=10
+IOSchedulingClass=idle

@@ -159,6 +159,18 @@ async fn main() -> anyhow::Result<()> {
             }
             agent_memory_server::config::Command::Job { action } => {
                 let code = match action {
+                    agent_memory_server::job::JobAction::NoLossGate {
+                        data_dir,
+                        state_dir,
+                    } => {
+                        agent_memory_server::job::no_loss_gate::run(
+                            agent_memory_server::job::no_loss_gate::Args {
+                                data_dir: data_dir.clone(),
+                                state_dir: state_dir.clone(),
+                            },
+                        )
+                        .await
+                    }
                     agent_memory_server::job::JobAction::ConsolidateHealth {
                         state_dir,
                         baseline,

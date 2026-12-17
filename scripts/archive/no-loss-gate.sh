@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# HISTORICAL — replaced by the binary subcommand `amem job no-loss-gate`; the timer runs amem-no-loss-gate.service. Kept for provenance; do not run.
 # amem CI no-loss gate — turns docs/ops/KNOWLEDGE-PRESERVATION.md's promise
 # ("knowledge is not lost, ever") from something OBSERVED by hand into
 # something ENFORCED nightly.
