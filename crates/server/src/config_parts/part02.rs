@@ -39,6 +39,11 @@
         serving it under `build`; `amem --version` prints the same build identity."
 )]
 pub struct ServerConfig {
+    /// Configuration file (`amem.json`). Also `AMEM_CONFIG`; default `~/.config/amem/amem.json`
+    /// when it exists. Precedence: flag > env > file > default.
+    #[arg(long, global = true, env = "AMEM_CONFIG")]
+    pub config: Option<PathBuf>,
+
     /// Address the HTTP listener binds to. Reachable from both the Mac
     /// and host per `PLAN.md`'s deployment topology.
     #[arg(long, env = "AGENT_MEMORY_BIND_ADDR", default_value = "0.0.0.0")]

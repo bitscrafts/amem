@@ -16,6 +16,7 @@ pub mod auth;
 #[cfg(feature = "code-index")]
 pub mod code_cli;
 pub mod config;
+pub mod config_file;
 #[cfg(feature = "entity-graph")]
 pub mod entity_graph_cli;
 pub mod error;

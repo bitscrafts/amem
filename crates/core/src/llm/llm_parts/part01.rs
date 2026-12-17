@@ -110,6 +110,19 @@ fn default_num_predict() -> u32 {
     512
 }
 
+/// Config-file API key override (`amem.json` `llm.api_key`); the environment variable keeps
+/// precedence, and when neither is set the `llm-config.json` key stays.
+static API_KEY_OVERRIDE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Set the config-file API key (call once at startup, before any `LlmConfig` is loaded).
+pub fn set_api_key_override(key: Option<String>) {
+    if let Some(k) = key
+        && !k.trim().is_empty()
+    {
+        let _ = API_KEY_OVERRIDE.set(k.trim().to_string());
+    }
+}
+
 impl LlmConfig {
     /// Environment variable consulted for the API key, so a deployment can keep
     /// the secret out of `llm-config.json` entirely (and therefore out of any
@@ -154,7 +167,11 @@ impl LlmConfig {
             let v = v.trim();
             if !v.is_empty() {
                 self.api_key = Some(v.to_string());
+                return;
             }
+        }
+        if let Some(k) = API_KEY_OVERRIDE.get() {
+            self.api_key = Some(k.clone());
         }
     }
 

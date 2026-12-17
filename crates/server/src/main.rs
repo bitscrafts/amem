@@ -43,7 +43,16 @@ async fn main() -> anyhow::Result<()> {
 
     logging::init_tracing();
 
-    let config = ServerConfig::parse();
+    // amem.json (NEED-019): fill missing serve flags from the config file (precedence: flag > env
+    // > file > default) before clap parses. Subcommands are left untouched; `config` reads it itself.
+    let argv = match agent_memory_server::config_file::augment_argv(std::env::args_os().collect()) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("config\tBLOCKED\t{e}");
+            std::process::exit(2);
+        }
+    };
+    let config = ServerConfig::parse_from(argv);
 
     // A SUBCOMMAND IS NOT THE SERVER. Dispatch before anything touches a store,
     // so a `metrics` read cannot create one — the same "refusal precedes the
@@ -133,6 +142,17 @@ async fn main() -> anyhow::Result<()> {
                              amem metrics --backfill"
                         );
                         std::process::exit(2);
+                    }
+                };
+                std::process::exit(code);
+            }
+            agent_memory_server::config::Command::Config { action } => {
+                let code = match action {
+                    agent_memory_server::config::ConfigAction::Show { json, config } => {
+                        agent_memory_server::config_file::run_show(config.as_deref(), *json)
+                    }
+                    agent_memory_server::config::ConfigAction::Check { config } => {
+                        agent_memory_server::config_file::run_check(config.as_deref())
                     }
                 };
                 std::process::exit(code);

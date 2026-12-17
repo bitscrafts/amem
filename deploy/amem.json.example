@@ -1,0 +1,17 @@
+{
+  "bind": {"addr": "0.0.0.0", "port": 7420},
+  "data_dir": "/absolute/path/to/store",
+  "auth": {
+    "bearer_token": "replace-with-a-long-random-token",
+    "insecure_no_auth": false
+  },
+  "allowed_hosts": ["localhost", "127.0.0.1", "::1"],
+  "features": {
+    "entity_graph": true,
+    "concept_graph": true,
+    "telemetry": true
+  },
+  "llm": {
+    "api_key": "optional-llm-api-key"
+  }
+}

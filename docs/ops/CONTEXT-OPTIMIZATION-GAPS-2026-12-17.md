@@ -42,7 +42,7 @@ action that closes it and an acceptance criterion. Tracked in `docs/ops/QUEUE-MA
 
 **Progress 2026-12-17:** OPT-7 — `amem job consolidate` landed in the binary (replaces the
 archived `amem-consolidate-cron.sh`, unit `amem-consolidate.service`); health fields for a running
-consolidation still pending. OPT-1 baseline not started. OPT-3: `/v1/health` reports `graph_coverage` (knowledge/covered/ratio/telemetry); drain errors retry by construction; the real drain run (~2 543 items) pending an operator window.
+consolidation still pending. OPT-1 baseline not started. OPT-9 done: `amem.json` config + `config show|check` + `CONFIG.md`; OPT-5 guide written (`AGENT-INTEGRATION.md`: MCP HTTP, REST, stdio bridge, prompt-hook pattern). OPT-3: `/v1/health` reports `graph_coverage` (knowledge/covered/ratio/telemetry); drain errors retry by construction; the real drain run (~2 543 items) pending an operator window.
 
 ## Phases
 

@@ -74,8 +74,17 @@ pub fn build_router(
     axum::Router::new().nest_service("/mcp", service)
 }
 
+/// Config-file override for the allowed hosts (`amem.json` `allowed_hosts`); the environment
+/// variable `AGENT_MEMORY_ALLOWED_HOSTS` keeps precedence when set.
+static HOSTS_OVERRIDE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Set the allowed-host override (call once at startup, before the router is built).
+pub fn set_allowed_hosts_override(hosts: Vec<String>) {
+    let _ = HOSTS_OVERRIDE.set(hosts);
+}
+
 /// Hosts accepted in the `Host` header by the MCP transport (DNS-rebinding guard). Loopback is
-/// always allowed; `AGENT_MEMORY_ALLOWED_HOSTS` adds more (comma separated).
+/// always allowed; `AGENT_MEMORY_ALLOWED_HOSTS` (or the config-file override) adds more.
 fn allowed_hosts() -> Vec<String> {
     let mut hosts: Vec<String> = vec![
         "localhost".into(),
@@ -83,12 +92,13 @@ fn allowed_hosts() -> Vec<String> {
         "::1".into(),
         "[::1]".into(),
     ];
-    if let Ok(extra) = std::env::var("AGENT_MEMORY_ALLOWED_HOSTS") {
-        for h in extra.split(',') {
-            let h = h.trim();
-            if !h.is_empty() && !hosts.iter().any(|x| x == h) {
-                hosts.push(h.to_string());
-            }
+    let extra: Vec<String> = match std::env::var("AGENT_MEMORY_ALLOWED_HOSTS") {
+        Ok(v) => v.split(',').map(|h| h.trim().to_string()).collect(),
+        Err(_) => HOSTS_OVERRIDE.get().cloned().unwrap_or_default(),
+    };
+    for h in extra {
+        if !h.is_empty() && !hosts.iter().any(|x| x == &h) {
+            hosts.push(h);
         }
     }
     hosts

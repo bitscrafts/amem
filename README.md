@@ -101,7 +101,27 @@ AGENT_MEMORY_DATA_DIR=/absolute/path/to/store ./target/release/amem
 store is opened). `amem --version` prints the build identity; `GET /v1/health` reports
 `store.data_dir`, build id, item counts and index state.
 
-### Configuration (environment variables)
+### Configuration (`amem.json` + environment variables)
+
+Settings come from a JSON file — precedence **CLI flag → environment variable → `amem.json` →
+default**. The file is `--config <path>`, `AMEM_CONFIG`, or `~/.config/amem/amem.json` when it
+exists; unknown keys and a relative `data_dir` are refused. `amem config check` validates it and
+`amem config show [--json]` prints the effective value and origin of every key (secrets redacted).
+Full reference: [`docs/ops/CONFIG.md`](docs/ops/CONFIG.md); other agents: [`docs/ops/AGENT-INTEGRATION.md`](docs/ops/AGENT-INTEGRATION.md).
+
+```json
+{
+  "bind": {"addr": "0.0.0.0", "port": 7420},
+  "data_dir": "/absolute/path/to/store",
+  "auth": {"bearer_token": "***", "insecure_no_auth": false},
+  "allowed_hosts": ["localhost", "127.0.0.1", "::1"],
+  "features": {"entity_graph": true, "concept_graph": true, "telemetry": true},
+  "llm": {"api_key": "***"}
+}
+```
+
+Environment variables keep working (they win over the file):
+
 
 | Variable | Default | Meaning |
 |---|---|---|

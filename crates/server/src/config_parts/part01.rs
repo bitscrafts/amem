@@ -130,10 +130,34 @@ pub enum Command {
         state_dir: Option<PathBuf>,
     },
 
+    /// Configuration file utilities: show the effective settings with their origins (secrets
+    /// redacted) or validate `amem.json` without starting the server.
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+
     /// Scheduled operational jobs (the nightly timers run these; no shell script on the host).
     Job {
         #[command(subcommand)]
         action: crate::job::JobAction,
+    },
+}
+
+/// Subcommands under `amem config`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum ConfigAction {
+    /// Print effective settings with the origin of each value; secrets are redacted.
+    Show {
+        #[arg(long)]
+        json: bool,
+        #[arg(long, env = "AMEM_CONFIG")]
+        config: Option<PathBuf>,
+    },
+    /// Validate the config file (unknown keys, types, absolute data_dir); exits 2 on failure.
+    Check {
+        #[arg(long, env = "AMEM_CONFIG")]
+        config: Option<PathBuf>,
     },
 }
 

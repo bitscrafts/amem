@@ -16,13 +16,31 @@ pub fn is_telemetry_key(key: &str) -> bool {
 /// rows with 200 but NOT store them (no embed, no index, no graph). Default: enabled.
 pub const TELEMETRY_ENV: &str = "AGENT_MEMORY_TELEMETRY";
 
-/// True unless `AGENT_MEMORY_TELEMETRY` is set to `0`, `false`, `off` or `no`.
+/// File-config override (`amem.json` `features.telemetry`): -1 unset, 0 off, 1 on.
+static OVERRIDE: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1);
+
+/// Set the configuration-file switch (the server calls this at startup when the environment
+/// variable is absent; the environment variable keeps precedence).
+pub fn set_enabled_override(v: Option<bool>) {
+    use std::sync::atomic::Ordering;
+    OVERRIDE.store(
+        match v {
+            Some(true) => 1,
+            Some(false) => 0,
+            None => -1,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+/// True unless `AGENT_MEMORY_TELEMETRY` is set to `0`, `false`, `off` or `no` (or the config-file
+/// override is off and the environment variable is absent).
 pub fn telemetry_enabled() -> bool {
-    match std::env::var(TELEMETRY_ENV) {
-        Ok(v) => !matches!(
+    if let Ok(v) = std::env::var(TELEMETRY_ENV) {
+        return !matches!(
             v.trim().to_ascii_lowercase().as_str(),
             "0" | "false" | "off" | "no"
-        ),
-        Err(_) => true,
+        );
     }
+    OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) != 0
 }

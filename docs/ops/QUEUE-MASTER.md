@@ -653,3 +653,8 @@ session 8001466e resumed, claude-opus-5-5, 8 turns, $12.76). Brief premise stale
 | **NEED-003 (WP-3 steps 2+4)** | `/v1/health` now reports `graph_coverage`: `knowledge_items`, `covered_knowledge_items`, `ratio`, `telemetry_items` (or `available:false`); `GraphStats` gains `covered_knowledge_items`. Drain robustness confirmed in the minimal runner: a failed/truncated item writes an error CacheRecord and the loop continues; `ok_keys` counts only successful records, so failed items stay pending and are retried — no silent loss. Test `health_reports_extraction_coverage_when_graph_serves`. | in progress (step 3: real drain run pending) | coverage in health; drain completes zero lost | roadmap WP-3 |
 | **NEED-003 (WP-3 step 3)** | Run the drain to completion (copy, then live within the idle window): ~2 543 knowledge items uncovered (4 043 knowledge − 1 500 covered); LLM cost, operator window. | open | coverage from health rises; zero error records left unexplained | roadmap WP-3 |
 
+### 2026-12-17 (NEED-019: amem.json + generic agent guide)
+
+| id | title | state | verify | doc |
+|---|---|---|---|---|
+| **NEED-019** | `amem.json` config file (all env vars; flag > env > file > default; unknown keys/relative data_dir refused; secrets inline or env; redacted), `amem config show|check`, global overrides for allowed_hosts/telemetry/llm key (env still wins), `deploy/amem.json.example`; docs `CONFIG.md` + `AGENT-INTEGRATION.md` (any MCP HTTP client/REST caller; hooks remain Hermes scripts) | done | 7 config_file tests + gate | CONFIG.md / AGENT-INTEGRATION.md |
