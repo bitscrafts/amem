@@ -19,6 +19,7 @@ a recurring operation belongs in `deploy/` (systemd units, cron scripts, Hermes 
 
 | script | why archived |
 |---|---|
+| [`archive/amem-consolidate-cron.sh`](archive/amem-consolidate-cron.sh) | replaced by the binary subcommand `amem job consolidate`; the timer runs `amem-consolidate.service` |
 | [`archive/deploy-amem-heal.sh`](archive/deploy-amem-heal.sh) | superseded by `deploy-amem.sh`, which performs the full deploy + verification |
 | [`archive/f15-callers-recall.py`](archive/f15-callers-recall.py) | one-shot F15 callers-recall measurement (2026-12-15); result in `docs/ops/F15-CODE-GRAPH-RECONCILIATION-2026-12-15.md` |
 | [`archive/ops017-write-probe.py`](archive/ops017-write-probe.py) | one-shot OPS-017 write-path measurement (2026-12-16); result in `docs/ops/OPS-017-WRITE-PATH-2026-12-16.md` |

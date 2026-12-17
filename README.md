@@ -119,6 +119,19 @@ Feature flags (core): `entity-graph`, `code-index`, `qdrant` (skeleton remote ve
 `fastembed-onnx` (real ONNX embeddings), `client` (REST client), `llm`. The server's default
 features are `entity-graph` and `code-index`.
 
+### Scheduled jobs (binary subcommands)
+
+`amem job consolidate` runs the nightly consolidation the way the timer expects: it checks
+`/v1/health`, POSTs `{"rescore_importance":true,"infer_types":true,"archive_grace_days":365,
+"synthesise":true}` (override with `AMEM_CONSOLIDATE_OPTS`), rotates the 47 MB JSONL log (keep
+4 gzip generations), appends one summary line to `consolidation-summary.log`, preserves at
+most 10 error bodies (0600) and exits 0 ok / 1 unreachable / 2 POST or non-JSON failure. It
+reads `AMEM_URL` (default `http://127.0.0.1:7420`), `AMEM_STATE_DIR`, `AMEM_CONSOLIDATE_KEEP`,
+`AMEM_CONSOLIDATE_ERROR_KEEP` and the bearer token (`AGENT_MEMORY_TOKEN`,
+`AGENT_MEMORY_BEARER_TOKEN`, or `~/.config/amem/bearer.env`). `amem metrics --append` is the
+other scheduled subcommand; `amem entity-graph`, `amem graph`, `amem index` are the
+operator CLIs. See `docs/ops/INSTALL-AND-SYSTEMD.md` for the timers.
+
 ### Surfaces
 
 REST (port 7420): `GET /v1/health`, `POST /v1/memory/:topic/insights`,

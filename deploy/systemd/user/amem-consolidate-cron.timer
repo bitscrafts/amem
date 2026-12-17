@@ -14,7 +14,9 @@ OnCalendar=*-*-* 05:00:00 UTC
 # slack would blur the UTC window this whole change is about).
 Persistent=true
 AccuracySec=1m
-Unit=amem-job@amem-consolidate-cron.sh.service
+# The job is a binary subcommand (`amem job consolidate`, amem-consolidate.service); the
+# former shell script is archived under scripts/archive/.
+Unit=amem-consolidate.service
 
 [Install]
 WantedBy=timers.target

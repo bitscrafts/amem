@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# HISTORICAL — replaced by the binary subcommand `amem job consolidate` (crates/server/src/job/consolidate.rs); the timer now runs amem-consolidate.service. Kept for provenance; do not run.
 # amem nightly consolidation — bounded logs, opt-in re-scoring.
 #
 # WHY THIS EXISTS

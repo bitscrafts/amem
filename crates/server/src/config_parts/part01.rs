@@ -129,6 +129,12 @@ pub enum Command {
         #[arg(long, env = "AMEM_STATE_DIR")]
         state_dir: Option<PathBuf>,
     },
+
+    /// Scheduled operational jobs (the nightly timers run these; no shell script on the host).
+    Job {
+        #[command(subcommand)]
+        action: crate::job::JobAction,
+    },
 }
 
 /// Actions under `amem entity-graph <action>` (spec-12 R3/R5).

@@ -137,6 +137,25 @@ async fn main() -> anyhow::Result<()> {
                 };
                 std::process::exit(code);
             }
+            agent_memory_server::config::Command::Job { action } => {
+                let code = match action {
+                    agent_memory_server::job::JobAction::Consolidate {
+                        url,
+                        token,
+                        state_dir,
+                    } => {
+                        agent_memory_server::job::consolidate::run(
+                            agent_memory_server::job::consolidate::Args {
+                                url: url.clone(),
+                                token: token.clone(),
+                                state_dir: state_dir.clone(),
+                            },
+                        )
+                        .await
+                    }
+                };
+                std::process::exit(code);
+            }
         }
     }
 

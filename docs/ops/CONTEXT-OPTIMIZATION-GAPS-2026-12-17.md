@@ -40,6 +40,10 @@ action that closes it and an acceptance criterion. Tracked in `docs/ops/QUEUE-MA
 | **OPT-9** | Multi-agent configuration | env-only config; no `amem.json` | each agent needs hand-written env; docs repeated | `amem.json` + `amem config show/check` (env vars stay supported) + per-agent integration guide | config doc + show/check tests; guide verified against a real client |
 | **OPT-10** | Cross-session memory reuse not measured | task record write at session end, no read-back metric | unknown whether saved task records are reused | instrument: count searches hitting task records/insights; include in metrics | one metric series and a monthly summary |
 
+**Progress 2026-12-17:** OPT-7 — `amem job consolidate` landed in the binary (replaces the
+archived `amem-consolidate-cron.sh`, unit `amem-consolidate.service`); health fields for a running
+consolidation still pending. OPT-1 baseline not started.
+
 ## Phases
 
 1. **P1 — trust the pipeline (now):** OPT-7 (`amem job consolidate`, DEF-038) and DEF-032e CAS;

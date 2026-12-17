@@ -1,0 +1,14 @@
+[Unit]
+# amem nightly consolidation — the job runs inside the binary (`amem job consolidate`),
+# replacing the deployed shell script `amem-consolidate-cron.sh` (now archived).
+# The service is the single writer of the store; the job only POSTs to it over loopback.
+Description=amem nightly consolidation (amem job consolidate)
+After=amem.service
+Wants=amem.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/amem job consolidate
+TimeoutStartSec=1800
+Nice=10
+IOSchedulingClass=idle

@@ -15,7 +15,7 @@
 # checkability is the reason for this change, not a preference for systemd.
 #
 # INSTANCE: %i is the script basename under ~/.local/bin/, e.g.
-#   systemctl --user start amem-job@amem-consolidate-cron.sh.service
+#   systemctl --user start amem-job@amem-backup.sh.service
 Description=amem scheduled job — %i
 After=amem.service
 

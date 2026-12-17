@@ -1,0 +1,33 @@
+//! `amem job …` — scheduled operational jobs that used to be shell scripts.
+//!
+//! The production host has no repo checkout (same rule as the `metrics` and
+//! `entity-graph` subcommands): a nightly timer runs a deployable artefact, so
+//! the job logic lives in this binary. Each job keeps the shell script's exit
+//! codes and state files so the timers and downstream readers do not change
+//! meaning.
+
+pub mod consolidate;
+
+use clap::Subcommand;
+
+/// Subcommands under `amem job`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum JobAction {
+    /// Nightly consolidation: POST /v1/memory/consolidate to the running service,
+    /// rotate the JSONL log (keep N gzip generations), append a one-line summary,
+    /// preserve at most N error bodies. Replaces `amem-consolidate-cron.sh`.
+    Consolidate {
+        /// Base URL of the running service (loopback by default; the job never
+        /// opens the store itself — the service is the single writer).
+        #[arg(long, env = "AMEM_URL", default_value = "http://127.0.0.1:7420")]
+        url: String,
+        /// Bearer token for the service (falls back to AGENT_MEMORY_BEARER_TOKEN
+        /// and to the token in the bearer env file).
+        #[arg(long, env = "AGENT_MEMORY_TOKEN")]
+        token: Option<String>,
+        /// State directory for logs/summaries/error bodies (default
+        /// `$AMEM_STATE_DIR` or `~/.local/state/amem`).
+        #[arg(long, env = "AMEM_STATE_DIR")]
+        state_dir: Option<std::path::PathBuf>,
+    },
+}

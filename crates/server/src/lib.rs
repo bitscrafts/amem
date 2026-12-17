@@ -22,6 +22,7 @@ pub mod error;
 #[cfg(feature = "entity-graph")]
 pub mod graph_cli;
 pub mod identity;
+pub mod job;
 pub mod logging;
 pub mod metrics;
 pub mod metrics_append;

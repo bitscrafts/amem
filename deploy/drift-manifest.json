@@ -2,7 +2,7 @@
  "host": "user@host",
  "remote_dir": "~/.local/bin",
  "pairs": [
-  {"local": "deploy/cron/amem-consolidate-cron.sh"},
+  {"local": "scripts/archive/amem-consolidate-cron.sh"},
   {"local": "deploy/cron/amem-backup.sh"},
   {"local": "deploy/cron/amem-daily-status.sh"},
   {"local": "deploy/no-loss-gate.sh"},
@@ -12,6 +12,7 @@
   {"local": "deploy/systemd/user/amem-metrics-append.service", "remote_dir": "~/.local/share/systemd/user", "deploy_gated_on": "the deployed binary must support subcommands; see note"},
   {"local": "deploy/systemd/user/amem-backup.timer", "remote_dir": "~/.local/share/systemd/user"},
   {"local": "deploy/systemd/user/amem-consolidate-cron.timer", "remote_dir": "~/.local/share/systemd/user"},
+  {"local": "deploy/systemd/user/amem-consolidate.service", "remote_dir": "~/.local/share/systemd/user"},
   {"local": "deploy/systemd/user/amem-no-loss-gate.timer", "remote_dir": "~/.local/share/systemd/user"},
   {"local": "deploy/systemd/user/amem-consolidate-health.timer", "remote_dir": "~/.local/share/systemd/user"}
  ],

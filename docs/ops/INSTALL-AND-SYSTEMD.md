@@ -16,7 +16,7 @@ practical companion to [`USING-AMEM.md`](USING-AMEM.md) (day-to-day use) and
 | model cache | `~/.local/share/amem/data/models` | `FASTEMBED_CACHE_DIR` |
 | state/logs | `~/.local/state/amem/` | consolidate/backup/metrics/no-loss logs (never inside the data dir) |
 | secrets | `~/.config/amem/bearer.env`, `~/.config/amem/llm-key.env` | mode 0600; loaded as `EnvironmentFile` |
-| scripts | `~/.local/bin/amem-consolidate-cron.sh`, `amem-backup.sh`, `no-loss-gate.sh`, `consolidate-health.sh`, `amem-metrics-append` (via binary) | installed copies of `deploy/`/`scripts/` |
+| scripts | `~/.local/bin/amem-backup.sh`, `no-loss-gate.sh`, `consolidate-health.sh` (scheduled scripts; consolidation and metrics are binary subcommands) | installed copies of `deploy/`; the retired consolidation script is archived in `scripts/archive/` |
 
 Unit files are versioned in `deploy/systemd/` (`amem.service`, `user/amem-job@.service`,
 `user/*.timer`, `user/amem-metrics-append.service`); the live copies are the authority.
@@ -68,7 +68,7 @@ after the instance (`%i` = script basename under `~/.local/bin/`).
 
 | timer | schedule (UTC) | runs | what it does |
 |---|---|---|---|
-| `amem-consolidate-cron.timer` | `*-*-* 05:00:00 UTC` | `amem-consolidate-cron.sh` | `POST /v1/memory/consolidate` with `rescore_importance`, `infer_types`, `archive_grace_days: 365`, `synthesise: true`; rotates the 47 MB JSON log (keep 4 gz), writes a one-line summary, keeps at most 10 failure bodies, exits non-zero loudly |
+| `amem-consolidate-cron.timer` | `*-*-* 05:00:00 UTC` | `amem-consolidate.service` → `amem job consolidate` | `POST /v1/memory/consolidate` with `rescore_importance`, `infer_types`, `archive_grace_days: 365`, `synthesise: true`; rotates the 47 MB JSON log (keep 4 gz), writes a one-line summary, keeps at most 10 failure bodies, exits non-zero loudly |
 | `amem-backup.timer` | `05:30:00 UTC` | `amem-backup.sh` | store backup (see `DISASTER-RECOVERY.md`) |
 | `amem-no-loss-gate.timer` | `05:45:00 UTC` | `no-loss-gate.sh` | pre/post knowledge count gate (see `KNOWLEDGE-PRESERVATION.md`) |
 | `amem-consolidate-health.timer` | `07:00:00 UTC` | `consolidate-health.sh` | checks the consolidation result (zero-validated conflicts, errors) and alerts |
@@ -89,7 +89,8 @@ systemctl --user status amem
 systemctl --user restart amem            # never while a rebuild/consolidation you care about is running
 journalctl --user -u amem -f             # service log (info filter: amem=info)
 systemctl --user list-timers --all | grep amem
-systemctl --user start 'amem-job@amem-consolidate-cron.sh.service'   # run one job now
+systemctl --user start amem-consolidate.service       # run the consolidation job now
+systemctl --user start 'amem-job@amem-backup.sh.service'  # script-based jobs use the template
 systemctl --user daemon-reload           # after editing any unit file
 ```
 
