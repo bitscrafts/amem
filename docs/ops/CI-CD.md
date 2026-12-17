@@ -23,6 +23,11 @@ graph lane answers on the live store, which is true only on the deployed host.
 
 - Runs on `ubuntu-latest`, stable Rust toolchain with `rustfmt` + `clippy`, cargo build cache
   (`Swatinem/rust-cache`).
+- The runner frees preinstalled SDKs (`/usr/share/dotnet`, `/usr/local/lib/android`, `/opt/ghc`,
+  `/usr/local/share/boost`, CodeQL) before building: the `ubuntu-latest` image has ~14 GB free
+  and the all-features build (clippy + default tests + all-features tests + 9 feature combos +
+  the binary) ran the runner out of disk (`No space left on device`, measured on the first
+  public run). If a future step grows the build, raise the free space or split the jobs.
 - The workflow first builds the server binary (`cargo build -p agent-memory-server`) because the
   `features` task inspects the built binary's route strings; on a fresh checkout no binary exists
   yet and `features` correctly refuses (it never skips).

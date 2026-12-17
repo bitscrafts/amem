@@ -28,6 +28,12 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Free runner disk space (the all-features build needs more than the ~14 GB default)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h /
+
       - name: Build cache
         uses: Swatinem/rust-cache@v2
         with:
