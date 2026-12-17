@@ -12,7 +12,7 @@ owner configures secrets.
 | pre-commit | local dev machine | `cargo xtask gate` then `bash ~/.config/git/hooks/gate-pass.sh` + `git commit` | yes (`canary` checks the live build == HEAD) |
 | repo-side gate | local / CI | `cargo xtask ci` — usage-check, lint, fmt, lint-files, deps-check, doc-drift-check, features, dead-code, test | **no** |
 | falsification | local / CI | `cargo xtask falsify` — plants one defect per gate, requires the refusal to name the file, restores byte for byte | no |
-| CI (GitHub Actions) | `.github/workflows/ci.yml` on push/PR | `cargo xtask ci` then `cargo xtask falsify` then `git diff --exit-code` | no |
+| CI (GitHub Actions) | `.github/workflows/ci.yml` on push/PR | `cargo build -p agent-memory-server` then `cargo xtask ci` then `cargo xtask falsify` then `git diff --exit-code` | no |
 | CD (GitHub Actions, manual) | `.github/workflows/deploy.yml` (`workflow_dispatch`, `confirm=DEPLOY`) | `cargo xtask ci` then `scripts/deploy-amem.sh` | deploys to the host |
 | deploy (manual) | dev machine | `scripts/deploy-amem.sh` | host reachable over ssh |
 
@@ -23,6 +23,9 @@ graph lane answers on the live store, which is true only on the deployed host.
 
 - Runs on `ubuntu-latest`, stable Rust toolchain with `rustfmt` + `clippy`, cargo build cache
   (`Swatinem/rust-cache`).
+- The workflow first builds the server binary (`cargo build -p agent-memory-server`) because the
+  `features` task inspects the built binary's route strings; on a fresh checkout no binary exists
+  yet and `features` correctly refuses (it never skips).
 - `cargo xtask ci` covers: the task-table `usage-check`, `clippy` (zero warnings, counted from
   JSON diagnostics), `fmt --check`, the 450-line ratchet (`lint-files`; baseline must be empty),
   the crate dependency DAG (`deps-check`: core ← mcp ← server), `doc-drift-check` (HANDOFF paths

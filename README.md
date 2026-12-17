@@ -1,5 +1,8 @@
 # agent-memory (`amem`)
 
+[![ci](https://github.com/bitscrafts/amem/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bitscrafts/amem/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 A compact, pure-Rust persistent memory service for agentic LLM systems: one binary, one port, one
 store. It keeps durable notes (`items`), retrieves them with hybrid search (BM25 + vector + RRF,
 with optional graph lanes), consolidates duplicates and conflicts, and exposes the same surface

@@ -33,6 +33,9 @@ jobs:
         with:
           workspaces: ". -> target"
 
+      - name: Build the server binary (the features check reads its route strings)
+        run: cargo build -p agent-memory-server
+
       - name: Repository gate (usage-check, lint, fmt, lint-files, deps-check, doc-drift, features, dead-code, test)
         run: cargo xtask ci
 

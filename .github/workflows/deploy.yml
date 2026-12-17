@@ -32,6 +32,9 @@ jobs:
       - name: Build cache
         uses: Swatinem/rust-cache@v2
 
+      - name: Build the server binary (the features check reads its route strings)
+        run: cargo build -p agent-memory-server
+
       - name: Repository gate (never deploy a tree that did not pass)
         run: cargo xtask ci
 
