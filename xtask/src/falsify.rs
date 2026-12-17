@@ -68,6 +68,13 @@ const CASES: &[Case] = &[
         snippet: "\nSee `docs/does-not-exist-falsify-probe.md`.\n",
         argv: &["xtask", "doc-drift-check"],
     },
+    // A relative markdown link that resolves nowhere is also what doc-drift-check refuses.
+    Case {
+        gate: "doc-drift-check",
+        file: "HANDOFF.md",
+        snippet: "\nSee [the missing link](docs/does-not-exist-link-probe.md).\n",
+        argv: &["xtask", "doc-drift-check"],
+    },
 ];
 
 /// Puts the file back on drop, on every path.

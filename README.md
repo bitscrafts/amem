@@ -1,136 +1,162 @@
-# agent-memory
+# agent-memory (`amem`)
 
-Compact, pure-Rust persistent memory service for agentic LLM implementations.
-Self-contained: embedded vector search, BM25 full-text, and concept-graph retrieval —
-no external services required for local development.
+A compact, pure-Rust persistent memory service for agentic LLM systems: one binary, one port, one
+store. It keeps durable notes (`items`), retrieves them with hybrid search (BM25 + vector + RRF,
+with optional graph lanes), consolidates duplicates and conflicts, and exposes the same surface
+over REST (`/v1/*`) and MCP (`/mcp`).
 
-> **One process, one port, one store (spec-01 Phase 2, 2026-09-20).** The REST
-> surface (`/v1/*`) and the MCP tool surface (`/mcp`) are served by a **single**
-> binary on **7420**, over one shared store. The former separate MCP service on
-> **7421** is retired — it ran against its own, empty store, so MCP clients saw
-> none of the real knowledge. See `docs/ops/SINGLE-PROCESS-TOPOLOGY.md` and,
-> for the full history of the discarded design,
-> `docs/ops/RETIRED-two-process-topology.md`.
+No external services are required for local use: storage (redb), full-text search (tantivy),
+vector search (embedded HNSW with int8 quantization), and the entity/code graphs all live in one
+process and one data directory.
 
-## Crates
+## Capabilities
 
-| Crate | Description | Port |
-|-------|-------------|------|
-| [`agent-memory-core`](crates/core/) | Library: storage, retrieval, consolidation | — |
-| [`agent-memory-server`](crates/server/) | The one binary (`amem`): REST + MCP | **7420** |
-| [`agent-memory-mcp`](crates/mcp/) | MCP tool surface — **library only**, mounted by the server | (none) |
+- **Single binary, single store** — REST and MCP are mounted by the same process (`amem`) on one
+  port (default 7420); the retired two-process/two-port design is documented as history in
+  [`docs/ops/RETIRED-two-process-topology.md`](docs/ops/RETIRED-two-process-topology.md).
+- **Durable store** — redb tables (`items`, `vectors`, `pending_vectors`, `archive`,
+  `archive_versions`, `topic_index`, `global_keys`, `shared_index`, `tag_index`, `meta`, `usage`,
+  plus graph tables `entity`, `relation`, `entity_by_item`, `relation_by_entity`, `code_files`).
+  Writes are transactional; shutdown drains and flushes the derived indexes.
+- **Hybrid retrieval** — tantivy BM25 + HNSW cosine fused with Reciprocal Rank Fusion, temporal
+  decay, `retrieve_by_tag` / `catalog`, and optional graph lanes (`graph-context`, `graph-lane`
+  with 1–3 hops; 6–10 ms and 11–18 ms measured live).
+- **Derived-index integrity** — rebuilds open a write journal before snapshotting and replay
+  writes that arrive during the rebuild; the HNSW graph is dumped to `hnsw-cache/` and restored
+  on boot (≈1.3 s for 40 531 vectors measured); the full-text index repopulates from items when a
+  version/doc-count mismatch is found.
+- **Consolidation** — duplicate merge (lexical + cosine), conflict detection with optional LLM
+  validation, decay/archive with a 2 %-per-run cap, multi-version archive, type-inference
+  backfill, importance rescoring, synthesis, and an opt-in eviction (condense-before-delete).
+- **Entity graph and code graph** — compiled in by default in the server (`entity-graph`,
+  `code-index`): entity/relation extraction from knowledge items and a repository code index
+  (`CODE_*` entities, `mentions` edges, remote indexing with tree-digest short-circuit).
+- **Opt-in concept graph** — lexical concept co-occurrence graph, off by default
+  (`AGENT_MEMORY_CONCEPT_GRAPH`).
+- **Telemetry switch** — `workspace/activity/*` rows are telemetry: excluded from the concept
+  graph and from extraction; `AGENT_MEMORY_TELEMETRY=0|false|off|no` stops storing them (accepted
+  with 200, not embedded/indexed).
+- **MCP surface** — 19 tools mirror the REST surface (items, search, tags, catalog, graph
+  navigation, code facts, consolidation, health).
+- **Measured write path** — p50 44 ms / p95 55 ms end-to-end with a real embedder; inside it the
+  redb fsync is p50 4.4 ms / p95 6.7–7.8 ms and the other stages are microseconds
+  ([`docs/ops/WRITE-STAGE-TIMERS-2026-12-16.md`](docs/ops/WRITE-STAGE-TIMERS-2026-12-16.md)).
 
-## Install and use
+## Repository layout
 
-- **Install / operate**: [`docs/ops/USING-AMEM.md`](docs/ops/USING-AMEM.md)
-  (plus `deploy/install.sh`).
-- **Caveats worth reading first**: [`docs/ops/single-process-deploy-caveats.md`](docs/ops/single-process-deploy-caveats.md).
+| Path | What it is |
+|---|---|
+| `crates/core` | `agent-memory-core` — library: storage, vector/fulltext indexes, retrieval, consolidation, graphs |
+| `crates/codeidx` | `amem-codeidx` — Rust code indexing for the code graph |
+| `crates/mcp` | `agent-memory-mcp` — the MCP tool surface (library, mounted by the server) |
+| `crates/server` | `agent-memory-server` — the `amem` binary: REST + MCP |
+| `xtask/` | standalone task runner (not a workspace member): gate, lint, dead-code, falsify, 450-line ratchet |
+| `docs/` | documentation; index at [`docs/INDEX.md`](docs/INDEX.md) |
+| `specs/` | numbered specs that drove the implementation |
+| `docs/ops/` | operations, registers, reviews, measurements |
 
-## Architecture
+## Building and testing
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for mermaid diagrams (topology, module graph,
-write/read/consolidation flows, redb ER schema, deployment).
-
-## Implementation Plan
-
-See [PLAN.md](PLAN.md) for staged implementation order and progress log.
-
-## Research Documentation
-
-See [docs/agent-memory/](../../docs/agent-memory/README.md) for motivation,
-references, experiments, and findings.
-
-## Building
-
-This is a **standalone Cargo workspace** (deliberately not a member of the root
-`on-research` workspace):
-
-```bash
-cd crates/agent-memory
-
-# Type-check all crates (fast, use during development)
-cargo check --workspace
-
-# Run tests
-cargo test --workspace
-
-# Lint
-cargo clippy --workspace -- -D warnings
-
-# Optional features
-cargo check --workspace --features crates/core/qdrant
-cargo check --workspace --features crates/core/fastembed-onnx
-cargo check --workspace --features crates/core/client
-```
-
-**Do not run `cargo build --release` during development** — use `cargo check` for
-fast feedback. Release builds are done **in the dev container**, then the binary
-is copied to lnx (which has no Rust toolchain).
-
-## Deployment (lnx)
-
-**Native, one process.** Build in the dev container, copy the binary, install
-with the script. The script runs **on the host**, so copy it there too (there is
-no amem source checkout on lnx — only the binary is shipped):
+This is a standalone Cargo workspace (edition 2024). `xtask` is deliberately outside the
+workspace (so `cargo metadata` still shows exactly one binary target, `amem`).
 
 ```bash
-cargo build --release -p agent-memory-server     # -> target/release/amem
-scp target/release/amem deploy/install.sh deploy/systemd/amem.service \
-    mvcorrea@10.10.10.217:/tmp/
-ssh mvcorrea@10.10.10.217 'cd /tmp && ./install.sh --binary /tmp/amem'
+cargo check --workspace --all-features --all-targets
+cargo test --workspace --all-features --no-fail-fast
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features
 ```
 
-`deploy/install.sh` stops and retires the old units, installs the binary and the
-unit, enables boot-start, starts it, and prints the health body. Use
-`--rollback` to restore the retired pair. Full sequence and verification:
-[`docs/ops/USING-AMEM.md`](docs/ops/USING-AMEM.md); caveats:
-[`docs/ops/single-process-deploy-caveats.md`](docs/ops/single-process-deploy-caveats.md).
+The gate is the repo's single authority for "is the tree good". Every task is in `xtask`
+(`cargo xtask <task>`):
 
-Only **one** port needs to be reachable: **7420** serves both `/v1/*` (REST) and
-`/mcp` (MCP).
+```bash
+cargo xtask gate            # usage-check, lint, fmt, lint-files, deps-check, doc-drift-check,
+                            # features, dead-code, falsify, test, canary
+cargo xtask ci              # the repo-side aggregate (no live service needed)
+cargo xtask falsify         # plants a defect per gate, requires a named refusal, restores byte for byte
+cargo xtask lint-files      # the 450-line per-file ratchet (baseline: docs/ops/LINE-LIMIT-BASELINE.tsv, empty)
+cargo xtask deps-check      # workspace dependency DAG (core <- mcp <- server)
+cargo xtask doc-drift-check # repo paths named in HANDOFF.md and relative markdown links must resolve
+```
 
-## Configuration
+The full description of each task, what failure it was written for, and the falsification rule is
+in [`docs/ops/XTASK-AND-GATE.md`](docs/ops/XTASK-AND-GATE.md). The `canary` task talks to a live
+service and is only part of `gate`, not `ci`.
 
-All configuration is via environment variables (or CLI flags via clap):
+A commit requires the exact tree to have passed `cargo xtask gate`; the pre-commit hook compares
+the staged tree hash with `_tmp/autonomy/gate-pass.txt`.
 
-| Variable | Default | Description |
-|----------|---------|-------------|
+## Running
+
+```bash
+cargo build --release -p agent-memory-server
+AGENT_MEMORY_DATA_DIR=/absolute/path/to/store ./target/release/amem
+```
+
+`AGENT_MEMORY_DATA_DIR` is required and must be absolute (a relative path is refused before any
+store is opened). `amem --version` prints the build identity; `GET /v1/health` reports
+`store.data_dir`, build id, item counts and index state.
+
+### Configuration (environment variables)
+
+| Variable | Default | Meaning |
+|---|---|---|
 | `AGENT_MEMORY_BIND_ADDR` | `0.0.0.0` | Bind address |
-| `AGENT_MEMORY_BIND_PORT` | `7420` | Port — serves REST **and** MCP |
-| `AGENT_MEMORY_DATA_DIR` | **required** | **The store** (redb, tantivy index, concept graph) — no default |
-| `AGENT_MEMORY_BEARER_TOKEN` | _(none)_ | Optional bearer token (all routes except health) |
-| `FASTEMBED_CACHE_DIR` | `.fastembed_cache` | AllMiniLML6V2 ONNX model weights (~23 MB) |
+| `AGENT_MEMORY_BIND_PORT` | `7420` | Port — REST and MCP |
+| `AGENT_MEMORY_DATA_DIR` | required, absolute | Store directory (redb, fulltext, concept graph, hnsw-cache) |
+| `AGENT_MEMORY_BEARER_TOKEN` | unset | Bearer token for every route except `/v1/health` |
+| `AGENT_MEMORY_INSECURE_NO_AUTH` | unset | Explicit no-auth switch for local development |
+| `AGENT_MEMORY_ENTITY_GRAPH` | on with default features | Enable/disable entity/code graph surfaces |
+| `AGENT_MEMORY_CONCEPT_GRAPH` | off | Opt-in lexical concept graph |
+| `AGENT_MEMORY_TELEMETRY` | on | `0|false|off|no` stops storing `workspace/activity/*` telemetry rows |
+| `AGENT_MEMORY_LLM_API_KEY` | unset | API key for optional LLM features (conflict validation, synthesis) |
 
-> **`AGENT_MEMORY_DATA_DIR` has NO default, and must be ABSOLUTE.** It used to
-> default to the relative `./data`, so a bare invocation created and served an
-> **empty store in the current directory** while reporting `{"status":"ok"}` —
-> observed live: a bare `amem` run from `~` made `~/data` with 0 items and
-> announced "ok". A warning was tried first and was not enough, so the argument
-> is now **required** and a relative path is **refused before any store is
-> opened**, leaving nothing behind. `amem --version` prints the build identity
-> and `GET /v1/health` reports `store.data_dir` and `build` — check both.
+Feature flags (core): `entity-graph`, `code-index`, `qdrant` (skeleton remote vector backend),
+`fastembed-onnx` (real ONNX embeddings), `client` (REST client), `llm`. The server's default
+features are `entity-graph` and `code-index`.
 
-> **Historical note, kept because it caused a real defect:** this table used to
-> list `AGENT_MEMORY_MCP_BIND_PORT=7421` and carried the advice *"each service
-> must have its own `AGENT_MEMORY_DATA_DIR`"*. That advice was the design that
-> produced the two-store defect — the MCP surface read an empty store while REST
-> held the real knowledge. Both are now impossible: there is one process and one
-> store. See
-> [`docs/ops/RETIRED-two-process-topology.md`](docs/ops/RETIRED-two-process-topology.md).
+### Surfaces
+
+REST (port 7420): `GET /v1/health`, `POST /v1/memory/:topic/insights`,
+`POST /v1/memory/:topic/upsert`, `GET /v1/memory/:topic/search`, `GET /v1/memory/:topic/items/*key`
+(+ `DELETE`), `GET /v1/memory/:topic/tag/:tag`, `GET /v1/memory/:topic/catalog`,
+`GET /v1/memory/:topic/related`, `GET /v1/memory/:topic/graph-lane`, `POST /v1/memory/consolidate`,
+`GET /v1/graph/{stats,topics,path,node/:name}`, `POST /v1/code/:repo/facts`,
+`GET /v1/code/:repo`, `GET /v1/code/:repo/files`; MCP at `/mcp` (streamable HTTP, stateless).
+
+Detailed install/operate instructions: [`docs/ops/USING-AMEM.md`](docs/ops/USING-AMEM.md) and
+[`docs/ops/SINGLE-PROCESS-TOPOLOGY.md`](docs/ops/SINGLE-PROCESS-TOPOLOGY.md).
+
+## Documentation map
+
+Start at [`docs/INDEX.md`](docs/INDEX.md) — the exhaustive catalogue of every document in `docs/`
+and `specs/`, with its status (current, register, review, historical).
+
+- Architecture: [`ARCHITECTURE.md`](ARCHITECTURE.md)
+- Current state / next steps: [`HANDOFF.md`](HANDOFF.md)
+- Production-readiness analysis: [`docs/ops/PRODUCTION-READINESS-2026-12-16.md`](docs/ops/PRODUCTION-READINESS-2026-12-16.md)
+- Gate and xtask: [`docs/ops/XTASK-AND-GATE.md`](docs/ops/XTASK-AND-GATE.md)
+- Install / systemd / timers: [`docs/ops/INSTALL-AND-SYSTEMD.md`](docs/ops/INSTALL-AND-SYSTEMD.md)
+- Hooks (search and insert): [`docs/ops/HOOKS.md`](docs/ops/HOOKS.md) · MCP: [`docs/ops/MCP.md`](docs/ops/MCP.md)
+- CI/CD: [`docs/ops/CI-CD.md`](docs/ops/CI-CD.md)
+- Open-work register: [`docs/ops/QUEUE-MASTER.md`](docs/ops/QUEUE-MASTER.md)
+- Implementation history: [`PLAN.md`](PLAN.md) (historical log)
+
+Crate READMEs: [`crates/core/README.md`](crates/core/README.md),
+[`crates/codeidx/README.md`](crates/codeidx/README.md),
+[`crates/mcp/README.md`](crates/mcp/README.md),
+[`crates/server/README.md`](crates/server/README.md), [`xtask/README.md`](xtask/README.md).
 
 ## Status
 
-**Fully implemented and deployed** (2026-07-04); optimization campaign complete
-(2026-07-11). 35 tests pass, 1 ignored (fastembed real-model test). Both services
-are live on lnx:
-- `agent-memory-rest` → `http://lnx:7420` (REST, healthy)
-- `agent-memory-mcp`  → `http://lnx:7421/mcp` (MCP Streamable HTTP, stateless, healthy)
+The service is deployed and serving a real workload (≈43 500 live items) with the gate green.
+It is **robust for single-node local use**; it is not yet "production ready" in the strict
+sense: the remaining blockers (lost-update window during consolidation, entity-extraction
+freshness, HNSW rebuild determinism, memory footprint of the concept graph) and their closure
+criteria are recorded in
+[`docs/ops/PRODUCTION-READINESS-2026-12-16.md`](docs/ops/PRODUCTION-READINESS-2026-12-16.md).
 
-Recent improvements (2026-07-11):
-- Persistence: embeddings durably stored in redb VECTORS table, HNSW rebuilt at startup
-- Write path: tantivy commits batched (background task, 500ms window or >=64 docs)
-- Search: BM25 + HNSW lanes run in parallel via tokio::join!
-- Quantization: int8 scalar quantization now active (was fitted but unused), 4x memory
-  reduction for side map
-- MCP: upgraded rmcp 2.1.0 → 2.2.0, stateless mode eliminates session timeouts
-- API: new `flush()` method for explicit read-after-write visibility (rare use case)
+## License
+
+MIT — see [`LICENSE`](LICENSE).

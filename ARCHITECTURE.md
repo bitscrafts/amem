@@ -1,5 +1,12 @@
 # Agent Memory Service — Architecture
 
+> **Current as of 2026-12-16 (`14bbb99`).** Diagrams in sections 1–7 predate the
+> code-index (`crates/codeidx`), the entity/code graph tables, the `xtask` gate and the
+> 450-line folder-module layout; for the current architecture summary see `README.md`,
+> for the gate `docs/ops/XTASK-AND-GATE.md`, for readiness
+> `docs/ops/PRODUCTION-READINESS-2026-12-16.md`, and for the full catalogue
+> `docs/INDEX.md`. Section 12 lists older docs; `docs/INDEX.md` is the exhaustive index.
+
 Companion to [`PLAN.md`](./PLAN.md) (staged implementation spec) and
 [`CLAUDE.md`](./CLAUDE.md) (agent instructions / hard constraints). This
 document is the detailed component and data-flow reference — read `PLAN.md`
@@ -577,7 +584,7 @@ Verified 2026-09-24 against the running service, not from the repository.
 
 ---
 
-## 12. Document index
+## 12. Document index (historical selection — exhaustive index: `docs/INDEX.md`)
 
 | document | read it for |
 |---|---|

@@ -1,0 +1,99 @@
+# MCP — the tool surface at `/mcp` (and the stdio bridge)
+
+`amem` serves MCP over **streamable HTTP at `/mcp`** on the same port as REST (7420), mounted in
+the `agent-memory-server` process over the same `Arc<dyn MemoryService>` and the same store. The
+`agent-memory-mcp` crate is the library that builds that router; it has no binary of its own (the
+retired two-process design is history: [`RETIRED-two-process-topology.md`](RETIRED-two-process-topology.md)).
+
+## 1. Connecting
+
+HTTP (recommended; one process, one port):
+
+```jsonc
+// MCP client config (shape: URL + optional headers)
+{
+  "url": "http://<host>:7420/mcp",
+  "headers": { "Authorization": "Bearer <token>" }
+}
+```
+
+`<token>` is the service bearer (`AGENT_MEMORY_BEARER_TOKEN` / `~/.config/amem/bearer.env`).
+Without it every MCP request is 401. Protocol: JSON-RPC 2.0 (MCP streamable HTTP, stateless —
+no session to time out).
+
+Raw probe of the surface:
+
+```bash
+TOKEN=$(...)
+curl -s -X POST http://127.0.0.1:7420/mcp -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}'
+curl -s -X POST http://127.0.0.1:7420/mcp -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+```
+
+## 2. The 19 tools
+
+Tools are grouped in `crates/mcp/src/tools.rs` into three feature-gated routers: `core_tools`
+(always), `graph_tools` (`entity-graph`), `code_tools` (`code-index` — implies `entity-graph`).
+The server's default features are `entity-graph` + `code-index`, so the deployed binary exposes
+all 19. With both features off the surface has only the core set.
+
+| group | tool | purpose |
+|---|---|---|
+| core | `store_insight` | store or overwrite a memory item (topic, key, content, tags, scope, importance) — embeds and indexes |
+| core | `search_memory` | hybrid search (BM25 + vector + RRF, temporal decay) in a topic |
+| core | `retrieve_by_tag` | items by tag |
+| core | `catalog_memory` | topic catalogue |
+| core | `upsert_insight` | upsert by key |
+| core | `consolidate_memory` | trigger a consolidation pass (options mirror REST) |
+| core | `graph_lane` | graph lane retrieval (query + hops/limits) |
+| core | `health_check` | service health summary |
+| graph | `related_memory` | related items for a query |
+| graph | `graph_context` | typed entities + relations context for a query (the hook's lane) |
+| graph | `graph_node` | entity node details and neighbours |
+| graph | `graph_path` | shortest relation path between two concepts |
+| graph | `graph_topics` | topics present in the knowledge graph |
+| graph | `graph_stats` | graph counters |
+| core/graph | `get_item` | read one item by key |
+| core/graph | `delete_item` | archive/delete an item |
+| code | `code_files` | indexed files for a repo (with state) |
+| code | `code_facts` | get/post file facts for a repo (remote indexing; tree-digest short-circuit) |
+| code | `code_purge` | remove one repo's code graph data |
+
+(REST equivalents exist for each: see the endpoints table in `README.md` and
+`crates/server/README.md`; the MCP mirror was closed in NEED-015.)
+
+## 3. Stdio bridge for Hermes (the pull-on-demand path)
+
+Beyond the push injection of the `pre_llm_call` hook (see [`HOOKS.md`](HOOKS.md)), Hermes can
+call amem as ordinary tools through a small stdio MCP server registered in its config
+(`mcp_servers:`):
+
+```yaml
+mcp_servers:
+  agent-memory:
+    command: /root/.hermes/hermes-agent/venv/bin/python
+    args: ["/root/.hermes/hooks/agent-memory-mcp.py"]
+```
+
+The bridge (`~/.hermes/hooks/agent-memory-mcp.py`, stdlib only, HTTP to the REST backend at
+`AGENT_MEMORY_URL`) exposes four tools to Hermes — `health`, `search`, `store`, `store-global` —
+and reads the bearer token the same way the shell hooks do. It is the in-task counterpart to the
+hook injection: the agent asks for a specific fact or writes its own insight mid-task.
+
+## 4. Behaviour notes
+
+- **Auth**: one bearer layer covers REST and `/mcp` (DEF-027/F01); `/v1/health` is the only
+  unauthenticated route.
+- **Errors**: MCP returns MCP-level errors; some legacy paths return HTTP 200 with an error
+  string in the payload — the structured-error proposal is tracked as I-16.
+- **Unknown tool**: clients that call a tool the build does not expose get a JSON-RPC
+  `-32602 tool not found` error (logged as a `rmcp::service` warning). Check the deployed
+  feature set (`GET /v1/health` → `entity_graph_serving`) before suspecting the server.
+- **Topic visibility**: MCP `retrieve_by_tag` and `graph_lane` flag mapping are not identical to
+  REST in every option (review tracking F23, partial) — prefer REST for the full option matrix
+  until that is closed.
+- **Telemetry switch** applies to MCP writes the same as REST: `AGENT_MEMORY_TELEMETRY=0` accepts
+  `workspace/activity/*` writes without storing them.

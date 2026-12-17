@@ -1,0 +1,43 @@
+name: ci
+
+# The repository's own gate is the CI authority: the same `cargo xtask` tasks a developer runs
+# locally run here. No live service is required (`ci` excludes `canary`; `gate` adds it for the
+# deployed host). See docs/ops/CI-CD.md.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain (stable, edition 2024)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Build cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Repository gate (usage-check, lint, fmt, lint-files, deps-check, doc-drift, features, dead-code, test)
+        run: cargo xtask ci
+
+      - name: Falsify the gate (every gate must refuse a planted defect naming the file)
+        run: cargo xtask falsify
+
+      - name: The tree must be clean after the gate (falsify restores byte for byte)
+        run: git diff --exit-code

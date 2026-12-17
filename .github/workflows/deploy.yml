@@ -1,0 +1,54 @@
+name: deploy (manual)
+
+# Manual, opt-in deployment to a configured host. Disabled until the repository's secrets and the
+# `production` environment are configured by the owner (see docs/ops/CI-CD.md). It never runs on
+# push or pull_request.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type DEPLOY to deploy the current commit with scripts/deploy-amem.sh"
+        required: true
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: github.event.inputs.confirm == 'DEPLOY'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Build cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Repository gate (never deploy a tree that did not pass)
+        run: cargo xtask ci
+
+      - name: SSH key
+        env:
+          AMEM_SSH_KEY: ${{ secrets.AMEM_SSH_KEY }}
+          AMEM_HOST: ${{ secrets.AMEM_HOST }}
+          AMEM_BEARER: ${{ secrets.AMEM_BEARER }}
+        run: |
+          test -n "$AMEM_SSH_KEY" && test -n "$AMEM_HOST" && test -n "$AMEM_BEARER"
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$AMEM_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H "${AMEM_HOST#*@}" >> ~/.ssh/known_hosts 2>/dev/null || true
+
+      - name: Deploy (build, verify, atomic install, restart user unit, health/graph checks)
+        env:
+          AMEM_HOST: ${{ secrets.AMEM_HOST }}
+          AMEM_BEARER: ${{ secrets.AMEM_BEARER }}
+        run: bash scripts/deploy-amem.sh

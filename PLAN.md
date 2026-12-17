@@ -1,5 +1,11 @@
 # Agent Memory Service — Implementation Plan
 
+> **HISTORICAL IMPLEMENTATION LOG (2026-07-04 onward).** This file records the staged
+> implementation order as it happened and is kept for provenance. Current state lives in
+> [`HANDOFF.md`](HANDOFF.md); the documentation catalogue is [`docs/INDEX.md`](docs/INDEX.md);
+> the gate is [`docs/ops/XTASK-AND-GATE.md`](docs/ops/XTASK-AND-GATE.md).
+
+
 > **Status**: Approved plan. The repository currently contains a **skeleton
 > only** — every type, trait, and function signature below exists in the
 > tree with doc comments and a `todo!()` body. This document is the

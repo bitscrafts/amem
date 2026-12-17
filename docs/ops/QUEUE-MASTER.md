@@ -607,3 +607,31 @@ session 8001466e resumed, claude-opus-5-5, 8 turns, $12.76). Brief premise stale
 | id | what | state | criterion | evidence |
 |---|---|---|---|---|
 | **450-line (done)** | `crates/core/src/consolidate.rs`: `consolidate` (774 lines) reduced to 433 by extracting `lexical_duplicate_merge` (Step 1), `detect_and_validate_conflicts` (Step 2, async, returns Result) and `finalize_consolidate` (Step 5/6 + archive overwrite delta) into `consolidate_parts/`; the file itself became a thin include! file with six packed parts. `crates/core/examples/entity_grade.rs`: 417 lines, includes `entity_grade/setup.rs` (items + `parse_cli`, `harness_sanity`, `population_table`) and `entity_grade/tail.rs`. `lint-files --update-baseline` reports over_limit=0, baseline empty. | closed | baseline empty, gate green | `docs/ops/LINE-LIMIT-BASELINE.tsv` |
+
+### 2026-12-16 (documentation overhaul + publication readiness)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **DOCS-001** | Exhaustive documentation pass before GitHub publication: README rewritten (current capabilities, config, surfaces, gate, docs map, status), AGENTS.md rewritten (450-line hard rule, test layout, 13-task gate, falsification, doc rules), CLAUDE.md reduced to a pointer, HANDOFF.md replaced by a short current handoff (old 1 159-line handoff archived at `docs/ops/HANDOFF-ARCHIVE-2026-12-16.md`), `docs/INDEX.md` regenerated as an exhaustive catalogue with status labels (ops 32, 04-development 8, 01-research, root, specs), new `docs/ops/PRODUCTION-READINESS-2026-12-16.md` (proven-robust evidence, ranked blockers with closure criteria, attack order, publication decisions), new `docs/ops/XTASK-AND-GATE.md`, crate READMEs rewritten plus new `crates/codeidx/README.md` and `xtask/README.md`, PLAN.md banner (historical), ARCHITECTURE.md banner + index pointer, MIT LICENSE added, 86 MB `.fastembed_cache` model blobs untracked from the index; `doc-drift-check` now also validates every relative markdown link in the repo (150 links checked). | done | doc-drift ok, 0 broken links, audit 0 blockers | `docs/INDEX.md`, `docs/ops/PRODUCTION-READINESS-2026-12-16.md`, `xtask/src/doc_drift.rs` |
+| **PUB-001** | GitHub publication decisions owned by the operator: history rewrite vs fresh history (214 commits authored by a tool name, 30 commit lines naming tools, 86 MB blob in history), private paths/tool names in dated docs (98/130 files), LICENSE holder confirmation. | open — operator decision | explicit decision recorded | audit 2026-12-16 (`public-repo-audit.sh`) |
+| **ARCH-001** | Proposal: extract the graph subsystem (entity/concept/code graph + graph lanes + graph tables) into its own crate `agent-memory-graph` depending on core, with core exposing graph hooks/seams; sequence after publication and the blocker fixes. | proposed | DAG core <- graph <- mcp/server; features preserved; tests moved | PRODUCTION-READINESS §4 |
+
+### 2026-12-16 (production-ready roadmap, DEF-038, refactor plan)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **DEF-038** | Nightly consolidation has been failing: `consolidate HTTP 000000` in `~/.local/state/amem/consolidation-summary.log`, 0-byte error bodies for 2026-12-03..16, no `consolidation.log` since 2026-10-31; `amem-consolidate-cron.timer` fires daily 05:00 UTC, health check passes, POST gets no HTTP response in ~5 s. See `docs/ops/PRODUCTION-READY-ROADMAP-2026-12-16.md` WP-2. | open | one nightly run succeeds with counters in the summary; failure visible in health/metrics | live state dir 2026-12-16 |
+| **ROADMAP** | `docs/ops/PRODUCTION-READY-ROADMAP-2026-12-16.md`: WP-0 docs/publication (done, operator decisions open), WP-1 DEF-032e CAS, WP-2 DEF-038 nightly consolidation, WP-3 NEED-003/DEF-004 drain, WP-4 retrieval determinism/flakes, WP-5 concept-graph budget, WP-6 ops hygiene, WP-7 crates refactor. | open | each WP closure verification | roadmap doc |
+| **ARCH-002** | `docs/04-development/2026-12-16-functional-modules-refactor-plan.md`: extract `agent-memory-llm` (≈1.9k lines) and `agent-memory-graph` (≈9.2k lines, ARCH-001), move the eval/grade_gate harness out of the runtime library, with seams (GraphHooks, table registration), R-0..R-8 steps, risk register. | proposed | gate green per step; DAG core ← {graph,llm} ← {mcp,server} | refactor plan doc |
+
+### 2026-12-16 (review tracking: triage rows for unverified plan items)
+
+| id | what | state | criterion | evidence |
+|---|---|---|---|---|
+| **DEF-039** | (F15) `upsert_insight` read → `embed().await` → write race: two concurrent upserts of one key can lose a merge | open | a test with two concurrent upserts proves the merge is preserved (or the write is refused/retried) | tracking doc F15 |
+| **DEF-040** | (F18) prompt templates filled with sequential `.replace()`: `{content_b}` inside item A's text receives item B's content | open | single-pass substitution on the template; test with a placeholder-looking body | tracking doc F18 |
+| **DEF-041** | (F22) concept graph `remove_item` is not the inverse of `index_item` (retired hubs skipped on insert, removed on remove) | open | property test: index then remove restores the node/edge multiset | tracking doc F22 |
+| **DEF-042** | (F13) lock poisoning after a panic can wedge the service (graph inner / fulltext writer / HNSW locks) | open | poison-safe lock helper or documented recovery; test with a poisoned lock | tracking doc F13 |
+| **OPS-023** | Triage the unverified measurements M3, M9, M10 and O4/O9: run or drop with a recorded reason | open | each id has a result or a drop note in `REVIEW-TRACKING-2026-12-16.md` | tracking doc |
+| **NEED-016** | (S2) Improvements plan I-01..I-17 and experiments R0–R5: backlog behind the production-ready roadmap; pick next when WP-1..WP-6 close | proposed | each chosen item gets its own row | `docs/ops/REVIEW-TRACKING-2026-12-16.md` |
+
