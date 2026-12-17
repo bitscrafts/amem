@@ -3,6 +3,11 @@ impl AgentMemory {
     /// Semantic search with optional type filter. Over-fetches k*4 results
     /// from retrieve_semantic, then post-filters by type tag if specified,
     /// truncating to k.
+    /// Search with an optional type filter. The topic `_all` (DEF-047, Opus context-quality
+    /// review 2026-12-17) disables the topic visibility filter: every live item is a candidate,
+    /// so topic-scoped knowledge (e.g. `hermes/*`, `amem/*`) is reachable from a caller that
+    /// does not know which topic holds it. Any other value keeps the exact-topic/global/shared
+    /// visibility rule.
     pub async fn search_with_type(
         &self,
         query: &str,
@@ -10,16 +15,17 @@ impl AgentMemory {
         k: usize,
         type_filter: Option<String>,
     ) -> Result<Vec<(MemoryItem, f64)>> {
+        let topic_filter = if topic == "_all" { None } else { Some(topic) };
         match type_filter {
             None => {
                 // No filter: return semantic results as-is
-                self.retrieve_semantic(Some(topic), query, k).await
+                self.retrieve_semantic(topic_filter, query, k).await
             }
             Some(type_val) => {
                 // Over-fetch to account for filtering
                 let over_fetch = k.saturating_mul(4);
                 let results = self
-                    .retrieve_semantic(Some(topic), query, over_fetch)
+                    .retrieve_semantic(topic_filter, query, over_fetch)
                     .await?;
 
                 // Post-filter by type tag

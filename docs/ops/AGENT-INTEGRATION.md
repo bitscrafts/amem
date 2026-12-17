@@ -116,3 +116,10 @@ surfacings, both moving the item's decay clock. A harness or benchmark that meas
 should send `X-Amem-No-Track: 1` (header on REST or MCP requests): the server scopes the request
 with `agent_memory_core::tracking::scope_no_track`, the counters are not written, the item is
 still returned.
+
+## Cross-topic search: the `_all` topic
+
+`GET /v1/memory/_all/search?q=...&k=...` disables the topic visibility filter: every live item
+is a candidate, so topic-scoped knowledge (`hermes/*`, `amem/*`) is reachable without knowing
+which topic holds it. Any other topic name keeps the exact-topic/global/shared visibility rule.
+The Hermes pre hook searches `_all` (DEF-047).

@@ -357,7 +357,7 @@ for _attempt in 1 2 3; do
   ATTEMPTED=1
 
   RAW_OUT="$(curl "${AMEM_AUTH[@]}" -s -m "$PROBE_TIMEOUT_S" -w '\n%{http_code}' \
-    "$MEMORY_URL/v1/memory/workspace/search" \
+    "$MEMORY_URL/v1/memory/_all/search" \
     --get --data-urlencode "q=$Q_SAFE" --data-urlencode "k=10" 2>/dev/null)"
   HTTP_CODE="${RAW_OUT##*$'\n'}"
   BODY="${RAW_OUT%$'\n'*}"
