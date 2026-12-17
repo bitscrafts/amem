@@ -58,7 +58,7 @@ amem.service`, prints the health body. `deploy/systemd/README.md` explains why t
 | `TimeoutStartSec=90`, `Restart=always`, `RestartSec=5`, `KillMode=mixed` | | boot has a budget; crash restarts; SIGTERM drains the fulltext/usage flush (tested) |
 
 `GET /v1/health` reports `build.build_id` (version + commit + dirty flag), `store.data_dir`,
-`store.live_items`, `vector_index.phase`, `entity_graph_serving`.
+`store.live_items`, `vector_index.phase`, `entity_graph_serving`, and `graph_coverage` (knowledge items, covered knowledge items, ratio, telemetry items — `available:false` when the graph is not serving).
 
 ## 4. Scheduled jobs (systemd user timers, UTC)
 

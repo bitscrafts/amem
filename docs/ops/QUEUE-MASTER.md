@@ -646,3 +646,10 @@ session 8001466e resumed, claude-opus-5-5, 8 turns, $12.76). Brief premise stale
 | **OPS-023** | Triage the unverified measurements M3, M9, M10 and O4/O9: run or drop with a recorded reason | open | each id has a result or a drop note in `REVIEW-TRACKING-2026-12-16.md` | tracking doc |
 | **NEED-016** | (S2) Improvements plan I-01..I-17 and experiments R0–R5: backlog behind the production-ready roadmap; pick next when WP-1..WP-6 close | proposed | each chosen item gets its own row | `docs/ops/REVIEW-TRACKING-2026-12-16.md` |
 
+### 2026-12-17 (WP-3 progress: coverage in health, drain robustness confirmed)
+
+| id | title | state | verify | doc |
+|---|---|---|---|---|
+| **NEED-003 (WP-3 steps 2+4)** | `/v1/health` now reports `graph_coverage`: `knowledge_items`, `covered_knowledge_items`, `ratio`, `telemetry_items` (or `available:false`); `GraphStats` gains `covered_knowledge_items`. Drain robustness confirmed in the minimal runner: a failed/truncated item writes an error CacheRecord and the loop continues; `ok_keys` counts only successful records, so failed items stay pending and are retried — no silent loss. Test `health_reports_extraction_coverage_when_graph_serves`. | in progress (step 3: real drain run pending) | coverage in health; drain completes zero lost | roadmap WP-3 |
+| **NEED-003 (WP-3 step 3)** | Run the drain to completion (copy, then live within the idle window): ~2 543 knowledge items uncovered (4 043 knowledge − 1 500 covered); LLM cost, operator window. | open | coverage from health rises; zero error records left unexplained | roadmap WP-3 |
+

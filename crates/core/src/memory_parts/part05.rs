@@ -63,6 +63,7 @@ impl AgentMemory {
             live_items: all_keys.len(),
             knowledge_items: knowledge,
             telemetry_items: telemetry,
+            covered_knowledge_items: covered_knowledge,
             knowledge_coverage,
         })
     }

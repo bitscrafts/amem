@@ -349,3 +349,51 @@ async fn health_reports_the_build_identity() {
         "the /v1/health build object and the --version JSON line must be identical"
     );
 }
+
+/// WP-3 / NEED-003: `/v1/health` reports extraction coverage (knowledge items with entities /
+/// knowledge items) when the graph is serving. An empty store has 0 knowledge items and ratio 0.0,
+/// never NaN; the telemetry split stays out of the denominator (DEF-004).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn health_reports_extraction_coverage_when_graph_serves() {
+    let dir = workspace_tmp("wp3-coverage");
+    let state = make_state_at(dir).await;
+    let router = build_router(state);
+
+    let (status, body) = get_health(&router).await;
+    assert_eq!(status, StatusCode::OK);
+    let flags = body.get("flags").expect("flags");
+    let serving = flags
+        .get("entity_graph_serving")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let cov = body
+        .get("graph_coverage")
+        .unwrap_or_else(|| panic!("health must carry graph_coverage; got: {body}"));
+    if !serving {
+        assert_eq!(
+            cov["available"], false,
+            "unavailable graph must say so: {cov}"
+        );
+        return;
+    }
+    assert_eq!(
+        cov["available"], true,
+        "serving graph must report coverage: {cov}"
+    );
+    let knowledge = cov["knowledge_items"].as_u64().expect("knowledge_items");
+    let covered = cov["covered_knowledge_items"]
+        .as_u64()
+        .expect("covered_knowledge_items");
+    let ratio = cov["ratio"].as_f64().expect("ratio");
+    assert!(
+        covered <= knowledge,
+        "covered {covered} > knowledge {knowledge}"
+    );
+    assert!(
+        ratio.is_finite() && (0.0..=1.0).contains(&ratio),
+        "ratio must be [0,1]: {ratio}"
+    );
+    if knowledge == 0 {
+        assert_eq!(ratio, 0.0, "empty store must report ratio 0.0, never NaN");
+    }
+}

@@ -113,6 +113,25 @@ pub async fn health(State(state): State<AppState>) -> Json<Value> {
         );
     }
 
+    // WP-3 / NEED-003: extraction coverage in health so a dormant graph drain is visible without
+    // reading /v1/graph/stats (knowledge items with entities / knowledge items; telemetry excluded
+    // by DEF-004). Only measured when the graph is actually serving; cheap (in-memory snapshot +
+    // one key listing).
+    let graph_coverage = if graph_enabled && graph_available {
+        match state.memory.graph_stats().await {
+            Ok(s) => json!({
+                "available": true,
+                "knowledge_items": s.knowledge_items,
+                "covered_knowledge_items": s.covered_knowledge_items,
+                "ratio": s.knowledge_coverage,
+                "telemetry_items": s.telemetry_items,
+            }),
+            Err(error) => json!({ "available": false, "error": error.to_string() }),
+        }
+    } else {
+        json!({ "available": false, "reason": "entity graph not serving" })
+    };
+
     Json(json!({
         "status": "ok",
         "service": "amem",
@@ -124,5 +143,6 @@ pub async fn health(State(state): State<AppState>) -> Json<Value> {
         // a complete one.
         "vector_index": { "phase": state.memory.index_phase().as_str() },
         "flags": flags,
+        "graph_coverage": graph_coverage,
     }))
 }

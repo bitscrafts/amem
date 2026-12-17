@@ -121,6 +121,8 @@ small fraction of knowledge items; the drain (`amem entity-graph drain --data-di
    window.
 4. Report coverage in `/v1/health` (knowledge items with entities / knowledge items).
 
+**Update 2026-12-17 — steps 2+4 done:** `/v1/health` carries `graph_coverage` (`knowledge_items`, `covered_knowledge_items`, `ratio`, `telemetry_items`; `available:false` when the graph is not serving); `GraphStats` gained `covered_knowledge_items`; test `health_reports_extraction_coverage_when_graph_serves`. Step 2 confirmed already true of the minimal runner: a truncated/unparseable item writes an error CacheRecord and the loop continues; `ok_keys` includes only successful records, so failed items stay pending and are retried. Step 3 (the real drain over ~2 543 uncovered knowledge items, LLM cost) remains, for an operator window.
+
 **Closure verification:** coverage report in health; drain completes with zero lost items;
 `docs/ops/QUEUE-MASTER.md` row closed with the measured number.
 

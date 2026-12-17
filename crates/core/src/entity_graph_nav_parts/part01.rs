@@ -25,6 +25,8 @@ pub struct GraphStats {
     pub live_items: usize,
     pub knowledge_items: usize,
     pub telemetry_items: usize,
+    /// Knowledge items (telemetry excluded, DEF-004) referenced by at least one entity.
+    pub covered_knowledge_items: usize,
     /// `covered knowledge items / knowledge items`; 0.0 when the store has no knowledge items.
     pub knowledge_coverage: f64,
 }
