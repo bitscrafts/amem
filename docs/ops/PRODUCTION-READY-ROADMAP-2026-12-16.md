@@ -94,6 +94,8 @@ non-zero counters line and the health timer green; a deliberate failed run visib
 
 **Estimate:** diagnosis first (unknown root cause), then usually <1 day.
 
+**Update 2026-12-17 — root cause found:** the Hermes cron `amem-write-watchdog.sh` probed `POST /v1/memory/workspace/insights` without a bearer token (HTTP 401), treated 401 as a dead write path and, once process age exceeded its 2 h boot budget, restarted the healthy service every ~2 h. The 05:00:21 restart landed 17 s into the nightly consolidation (SIGTERM → shutdown wait → 90 s → SIGKILL), so curl reported `000000` with a 0-byte body. Watchdog patched 2026-12-17 (bearer header from `$AGENT_MEMORY_TOKEN_FILE`; 401/403 = auth error, no restart; probe now 200 silent). Remaining steps 4–5 (observability, health state) and the `amem job consolidate` move into the binary are tracked as OPS-024 in `docs/ops/CONTEXT-OPTIMIZATION-GAPS-2026-12-17.md`.
+
 ---
 
 ## WP-3 — NEED-003 / DEF-004: extraction freshness (≈2.7 % coverage)

@@ -53,7 +53,7 @@ Commits require `cargo xtask gate` on the exact tree, then
 
 - Docs index: `docs/INDEX.md` · Architecture: `ARCHITECTURE.md`
 - Gate/xtask: `docs/ops/XTASK-AND-GATE.md`
-- Install/systemd/timers: `docs/ops/INSTALL-AND-SYSTEMD.md` · hooks: `docs/ops/HOOKS.md` · MCP: `docs/ops/MCP.md` · CI/CD: `docs/ops/CI-CD.md`
+- Install/systemd/timers: `docs/ops/INSTALL-AND-SYSTEMD.md` · hooks: `docs/ops/HOOKS.md` · MCP: `docs/ops/MCP.md` · CI/CD: `docs/ops/CI-CD.md` · context optimisation gaps: `docs/ops/CONTEXT-OPTIMIZATION-GAPS-2026-12-17.md`
 - Production readiness: `docs/ops/PRODUCTION-READINESS-2026-12-16.md` · roadmap:
   `docs/ops/PRODUCTION-READY-ROADMAP-2026-12-16.md` · crates analysis:
   `docs/04-development/2026-12-16-crates-architecture-analysis.md` · refactor plan:

@@ -29,6 +29,7 @@ One fact lives in one place — link, don't restate.
 | Doc | Title / summary | Status |
 |---|---|---|
 | [`ops/DOCUMENTATION-REVIEW-2026-12-17.md`](ops/DOCUMENTATION-REVIEW-2026-12-17.md) | **Documentation review (2026-12-17)** — full corpus review, scrub verification, banners, consistency table, open items for the owner | current |
+| [`ops/CONTEXT-OPTIMIZATION-GAPS-2026-12-17.md`](ops/CONTEXT-OPTIMIZATION-GAPS-2026-12-17.md) | **Context injection — optimisation gaps and plan** — measured state, OPT-1…OPT-10 gaps, phases, owner decisions | current |
 | [`ops/CI-CD.md`](ops/CI-CD.md) | **CI/CD — how the tree is verified and delivered** — gate-in-CI, falsify, deploy workflow (manual), secrets, release/versioning, deploy checklist | current |
 | [`ops/INSTALL-AND-SYSTEMD.md`](ops/INSTALL-AND-SYSTEMD.md) | **Install, systemd units, timers and state** — paths, deploy flow, unit/timer table, verification, rollback, troubleshooting | current |
 | [`ops/HOOKS.md`](ops/HOOKS.md) | **Hooks — search and insert into amem** — the Hermes hook set (gate/pre/ledger/write), contracts, telemetry, sync and troubleshooting | current |

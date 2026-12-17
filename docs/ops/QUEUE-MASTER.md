@@ -616,11 +616,22 @@ session 8001466e resumed, claude-opus-5-5, 8 turns, $12.76). Brief premise stale
 | **PUB-001** | GitHub publication decisions owned by the operator: history rewrite vs fresh history (214 commits authored by a tool name, 30 commit lines naming tools, 86 MB blob in history), private paths/tool names in dated docs (98/130 files), LICENSE holder confirmation. | open — operator decision | explicit decision recorded | audit 2026-12-16 (`public-repo-audit.sh`) |
 | **ARCH-001** | Proposal: extract the graph subsystem (entity/concept/code graph + graph lanes + graph tables) into its own crate `agent-memory-graph` depending on core, with core exposing graph hooks/seams; sequence after publication and the blocker fixes. | proposed | DAG core <- graph <- mcp/server; features preserved; tests moved | PRODUCTION-READINESS §4 |
 
+### 2026-12-17 (context optimisation gaps, DEF-038 root cause)
+
+| id | title | state | verify | doc |
+|---|---|---|---|---|
+| **DEF-038** | root cause found and watchdog fixed (see row above) | in progress | nightly run | roadmap WP-2 |
+| **NEED-017** | OPT-1/OPT-2: measure token savings of injection; adaptive per-turn budget | open | A/B report with bar set beforehand | `docs/ops/CONTEXT-OPTIMIZATION-GAPS-2026-12-17.md` |
+| **NEED-018** | OPT-3/OPT-4/OPT-6: drain extraction (coverage 35.8 %, freshness 2.7 %), graph lane +0.44 vs +0.50 bar, missing graph blocks (14 % firings) | open | coverage ≥ 80 %, lane ≥ bar, graph=yes ≥ 95 % | same |
+| **NEED-019** | OPT-5/OPT-9: `amem.json` config and generic multi-agent integration guide (MCP/REST; hooks stay scripts) | open | config show/check tests; one real non-Hermes client | same |
+| **NEED-020** | OPT-8/OPT-10: concept-graph footprint budget (1.1 GB RSS, 6.3 M edges) and memory-reuse metrics | open | RSS budget met; one reuse metric | same |
+| **OPS-024** | OPT-7: consolidation runs in the binary (`amem job …`), health reports consolidation state and stays < 1 s during a pass | open | nightly run + health probe during pass | same |
+
 ### 2026-12-16 (production-ready roadmap, DEF-038, refactor plan)
 
 | id | what | state | criterion | evidence |
 |---|---|---|---|---|
-| **DEF-038** | Nightly consolidation has been failing: `consolidate HTTP 000000` in `~/.local/state/amem/consolidation-summary.log`, 0-byte error bodies for 2026-12-03..16, no `consolidation.log` since 2026-10-31; `amem-consolidate-cron.timer` fires daily 05:00 UTC, health check passes, POST gets no HTTP response in ~5 s. See `docs/ops/PRODUCTION-READY-ROADMAP-2026-12-16.md` WP-2. | open | one nightly run succeeds with counters in the summary; failure visible in health/metrics | live state dir 2026-12-16 |
+| **DEF-038** | Nightly consolidation failing (`consolidate HTTP 000000`, 0-byte bodies; no consolidation.log since 2026-10-31). **Root cause found 2026-12-17:** the Hermes cron `amem-write-watchdog.sh` probed the write path without a bearer token → 401 treated as a dead write path → after the 2 h boot budget it restarted the healthy service every ~2 h; the 05:00:21 restart hit 17 s into the nightly pass (SIGTERM → 90 s shutdown → SIGKILL). Watchdog patched 2026-12-17 (sends bearer; 401/403 = auth error, no restart). Remaining: `amem job consolidate` in the binary, consolidation state in health, stop-sigterm behaviour; WP-2. | in progress | one full nightly run in consolidation-summary.log + health green | QUEUE-MASTER / roadmap WP-2 |
 | **ROADMAP** | `docs/ops/PRODUCTION-READY-ROADMAP-2026-12-16.md`: WP-0 docs/publication (done, operator decisions open), WP-1 DEF-032e CAS, WP-2 DEF-038 nightly consolidation, WP-3 NEED-003/DEF-004 drain, WP-4 retrieval determinism/flakes, WP-5 concept-graph budget, WP-6 ops hygiene, WP-7 crates refactor. | open | each WP closure verification | roadmap doc |
 | **ARCH-002** | `docs/04-development/2026-12-16-functional-modules-refactor-plan.md`: extract `agent-memory-llm` (≈1.9k lines) and `agent-memory-graph` (≈9.2k lines, ARCH-001), move the eval/grade_gate harness out of the runtime library, with seams (GraphHooks, table registration), R-0..R-8 steps, risk register. | proposed | gate green per step; DAG core ← {graph,llm} ← {mcp,server} | refactor plan doc |
 
