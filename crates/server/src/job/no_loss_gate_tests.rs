@@ -86,3 +86,18 @@ async fn missing_fulltext_dir_is_exit_2() {
     .await;
     assert_eq!(code, 2);
 }
+
+#[test]
+fn knowledge_excludes_only_activity_telemetry() {
+    assert!(is_knowledge("amem/ops/x"));
+    assert!(!is_knowledge("workspace/activity/ledger/1"));
+    let rows: Vec<(String, String, bool)> = vec![
+        ("amem/a".into(), "q".into(), false),
+        ("amem/b".into(), "q".into(), true),
+        ("workspace/activity/x".into(), "q".into(), true),
+        ("workspace/activity/y".into(), "q".into(), true),
+    ];
+    let (total, unr, rate) = knowledge_stats(&rows);
+    assert_eq!((total, unr), (2, 1));
+    assert!((rate - 0.5).abs() < 1e-12);
+}

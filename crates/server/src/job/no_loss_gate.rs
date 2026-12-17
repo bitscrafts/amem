@@ -93,6 +93,33 @@ impl Drop for Scratch {
     }
 }
 
+/// Telemetry rows (`workspace/activity/*`) are not knowledge: they are the agent's own
+/// tool-call ledger (Opus context-quality review 2026-12-17: the live gate population is ~91 %
+/// telemetry). The gate keeps its whole-corpus criterion and ALSO fails when the knowledge-only
+/// rate exceeds the threshold (stricter, never looser).
+pub fn is_knowledge(key: &str) -> bool {
+    !key.starts_with("workspace/activity/")
+}
+
+/// Knowledge-only (total, unreachable, rate) from the probe results; pure so it is testable.
+pub fn knowledge_stats(results: &[(String, String, bool)]) -> (usize, usize, f64) {
+    let (mut total, mut unreachable) = (0usize, 0usize);
+    for (key, _query, is_unreachable) in results {
+        if is_knowledge(key) {
+            total += 1;
+            if *is_unreachable {
+                unreachable += 1;
+            }
+        }
+    }
+    let rate = if total == 0 {
+        0.0
+    } else {
+        unreachable as f64 / total as f64
+    };
+    (total, unreachable, rate)
+}
+
 /// Regression decision kept pure for tests: true when rate strictly exceeds the threshold.
 pub fn is_regression(rate: f64, threshold: f64) -> bool {
     rate > threshold
@@ -229,6 +256,9 @@ pub async fn run(args: Args) -> i32 {
         rate,
         mean_hit_rank: _mean_rank,
         details,
+        k_total,
+        k_unreachable,
+        k_rate,
     } = match outcome {
         Ok(v) => v,
         Err(e) => {
@@ -241,12 +271,13 @@ pub async fn run(args: Args) -> i32 {
             return 3;
         }
     };
-    if is_regression(rate, threshold) {
+    let knowledge_regression = k_total > 0 && is_regression(k_rate, threshold);
+    if is_regression(rate, threshold) || knowledge_regression {
         log_both(
             &log,
             &summary,
             &format!(
-                "REGRESSION: unreachable_rate={rate:.6} > threshold={threshold} (total={total} hit={hit} sibling={sibling} unreachable={unreachable} skipped={skipped})"
+                "REGRESSION: unreachable_rate={rate:.6} knowledge_rate={k_rate:.6} > threshold={threshold} (total={total} hit={hit} sibling={sibling} unreachable={unreachable} skipped={skipped} knowledge_total={k_total} knowledge_unreachable={k_unreachable})"
             ),
             Some(&format!(
                 "REGRESSION rate={rate:.6} threshold={threshold} total={total} unreachable={unreachable}"
@@ -268,15 +299,17 @@ pub async fn run(args: Args) -> i32 {
             &log,
             &summary,
             &format!(
-                "ok: unreachable_rate={rate:.6} <= threshold={threshold} (total={total} hit={hit} sibling={sibling} unreachable={unreachable} skipped={skipped})"
+                "ok: unreachable_rate={rate:.6} knowledge_rate={k_rate:.6} <= threshold={threshold} (total={total} hit={hit} sibling={sibling} unreachable={unreachable} skipped={skipped} knowledge_total={k_total} knowledge_unreachable={k_unreachable})"
             ),
             Some(&format!(
                 "ok rate={rate:.6} threshold={threshold} total={total} unreachable={unreachable}"
             )),
         );
-        println!("no-loss gate PASSED: unreachable_rate={rate:.6} <= threshold={threshold}");
         println!(
-            "  total={total} hit={hit} sibling={sibling} unreachable={unreachable} skipped={skipped}"
+            "no-loss gate PASSED: unreachable_rate={rate:.6} knowledge_rate={k_rate:.6} <= threshold={threshold}"
+        );
+        println!(
+            "  total={total} hit={hit} sibling={sibling} unreachable={unreachable} skipped={skipped} knowledge_total={k_total} knowledge_unreachable={k_unreachable}"
         );
         0
     }
@@ -291,6 +324,9 @@ struct ProbeStats {
     rate: f64,
     mean_hit_rank: f64,
     details: Vec<String>,
+    k_total: usize,
+    k_unreachable: usize,
+    k_rate: f64,
 }
 
 async fn probe_copy(dir: &Path, k: usize, terms_per_query: usize) -> Result<ProbeStats, String> {
@@ -352,6 +388,18 @@ async fn probe_copy(dir: &Path, k: usize, terms_per_query: usize) -> Result<Prob
         .filter(|r| r.outcome == ProbeOutcome::Unreachable)
         .map(|r| format!("{} q={:?} -> {:?}", r.key, r.query, r.returned))
         .collect();
+    let triples: Vec<(String, String, bool)> = report
+        .results
+        .iter()
+        .map(|r| {
+            (
+                r.key.clone(),
+                r.query.clone(),
+                r.outcome == ProbeOutcome::Unreachable,
+            )
+        })
+        .collect();
+    let knowledge = knowledge_stats(&triples);
     Ok(ProbeStats {
         total: report.total(),
         hit: report.hit,
@@ -361,6 +409,9 @@ async fn probe_copy(dir: &Path, k: usize, terms_per_query: usize) -> Result<Prob
         rate: report.unreachable_rate(),
         mean_hit_rank: report.mean_hit_rank,
         details,
+        k_total: knowledge.0,
+        k_unreachable: knowledge.1,
+        k_rate: knowledge.2,
     })
 }
 
