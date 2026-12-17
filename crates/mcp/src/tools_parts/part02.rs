@@ -87,7 +87,7 @@ impl AgentMemoryTools {
     /// `Arc<dyn MemoryService>`, and passes it here — this struct never
     /// names `AgentMemory` directly.
     pub fn new(memory: Arc<dyn MemoryService>, bearer_token: Option<String>) -> Self {
-        let tool_router = Self::tool_router_core();
+        let tool_router = Self::tool_router_core() + Self::tool_router_extra();
         #[cfg(feature = "entity-graph")]
         let tool_router = tool_router + Self::tool_router_graph();
         #[cfg(feature = "code-index")]
@@ -97,5 +97,18 @@ impl AgentMemoryTools {
             bearer_token,
             tool_router,
         }
+    }
+
+    /// Registered tool names, sorted (test helper: `tools/list` must match the docs).
+    #[cfg(test)]
+    pub(crate) fn registered_tool_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .tool_router
+            .list_all()
+            .iter()
+            .map(|t| t.name.to_string())
+            .collect();
+        names.sort();
+        names
     }
 }

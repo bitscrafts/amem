@@ -149,7 +149,8 @@ pub fn build_router(state: AppState) -> Router {
         .layer(middleware::from_fn_with_state(
             state.clone(),
             crate::auth::bearer_auth,
-        ));
+        ))
+        .layer(middleware::from_fn(no_track_middleware));
     // Health is a separate router merged AFTER the layer — structurally never authenticated.
     Router::new()
         .route("/v1/health", get(health::health))
@@ -230,4 +231,23 @@ fn maybe_register_code_routes(router: Router<AppState>) -> Router<AppState> {
 #[cfg(not(feature = "code-index"))]
 fn maybe_register_code_routes(router: Router<AppState>) -> Router<AppState> {
     router
+}
+
+/// `X-Amem-No-Track: 1` (or `true`) scopes the request with usage tracking suppressed, so an
+/// evaluation run can measure retrieval without moving the decay clock it observes
+/// (Opus context-quality review 2026-12-17, D3; `agent_memory_core::tracking`).
+async fn no_track_middleware(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let off = req
+        .headers()
+        .get("x-amem-no-track")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    if off == Some(true) {
+        agent_memory_core::tracking::scope_no_track(next.run(req)).await
+    } else {
+        next.run(req).await
+    }
 }

@@ -397,4 +397,24 @@ mod tests {
             "importance should be max of 0.6 and 0.8"
         );
     }
+
+    /// DEF-046 (Opus context-quality review 2026-12-17): the three NEED-015 tools (`get_item`,
+    /// `delete_item`, `related_memory`) are registered in `tool_router_extra`; tools/list must
+    /// expose 19 tools on the default feature set and the server must carry `instructions`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tools_list_registers_19_including_need_015_three() {
+        let config = make_config("mcp-tools-count");
+        let memory = make_memory(config).await;
+        let tools = AgentMemoryTools::new(memory, None);
+        let names = tools.registered_tool_names();
+        #[cfg(all(feature = "entity-graph", feature = "code-index"))]
+        assert_eq!(names.len(), 19, "expected 19 registered tools with both features on, got {names:?}");
+        for expected in ["get_item", "delete_item", "related_memory"] {
+            assert!(names.contains(&expected.to_string()), "missing {expected} in {names:?}");
+        }
+        use rmcp::ServerHandler as _;
+        let info = tools.get_info();
+        let instructions = info.instructions.unwrap_or_default();
+        assert!(instructions.contains("search_memory"), "instructions must guide the agent: {instructions}");
+    }
 }

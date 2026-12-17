@@ -94,6 +94,7 @@ pub mod search;
 pub mod store;
 pub mod synthesis;
 pub mod telemetry;
+pub mod tracking;
 pub mod types;
 pub mod vector;
 

@@ -133,6 +133,9 @@ impl AgentMemory {
     /// counted — they were not shown to anyone. Pure in-memory bookkeeping: no
     /// store write, no await, so the query path pays no I/O for it.
     fn note_surfaced(&self, key: &str, now: i64) {
+        if crate::tracking::suppressed() {
+            return;
+        }
         let mut guard = match self.usage_deltas.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
@@ -144,6 +147,9 @@ impl AgentMemory {
 
     /// spec-04: note that an item was fetched directly by key.
     fn note_read(&self, key: &str, now: i64) {
+        if crate::tracking::suppressed() {
+            return;
+        }
         let mut guard = match self.usage_deltas.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),

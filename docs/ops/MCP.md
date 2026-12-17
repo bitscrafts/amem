@@ -18,7 +18,12 @@ HTTP (recommended; one process, one port):
 ```
 
 `<token>` is the service bearer (`AGENT_MEMORY_BEARER_TOKEN` / `~/.config/amem/bearer.env`).
-Without it every MCP request is 401. Protocol: JSON-RPC 2.0 (MCP streamable HTTP, stateless —
+Without it every MCP request is 401. `initialize` returns `instructions` summarising the surface
+(search first, knowledge vs telemetry, graph and code tools, the no-track header).
+
+Evaluation reads: send `X-Amem-No-Track: 1` on REST or MCP requests to suppress the usage
+counters (`note_surfaced` / `note_read`) that feed the decay clock. Without it a measurement
+perturbs the ranking it observes (Opus context-quality review 2026-12-17, D3). Protocol: JSON-RPC 2.0 (MCP streamable HTTP, stateless —
 no session to time out).
 
 Raw probe of the surface:

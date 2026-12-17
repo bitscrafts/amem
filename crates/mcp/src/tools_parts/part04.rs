@@ -1,3 +1,7 @@
+// NEED-015 tools: the three methods below carry `#[tool(...)]`, which rmcp only expands
+// inside a `#[tool_router]` impl block — without the attribute they compiled but were never
+// registered (16 live tools vs 19 documented; Opus context-quality review 2026-12-17).
+#[tool_router(router = tool_router_extra, vis = "pub")]
 impl AgentMemoryTools {
 
     // -----------------------------------------------------------------------
@@ -392,6 +396,15 @@ impl AgentMemoryTools {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for AgentMemoryTools {
     fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+        ServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
+            "amem is a long-lived agent memory store. Call search_memory or catalog_memory before \
+             starting a task; store_insight/upsert_insight to save a durable insight (knowledge \
+             only: workspace/activity/* rows are telemetry and are excluded from the graph, the \
+             no-loss gate populations and knowledge coverage). get_item fetches one item by key, \
+             delete_item archives it, graph_context/graph_lane/graph_node/graph_path/graph_topics \
+             read the entity graph, and code_files/code_facts/code_purge manage per-repo code \
+             graphs. Send X-Amem-No-Track: 1 on evaluation reads to avoid moving the usage \
+             counters that feed the decay clock.",
+        )
     }
 }

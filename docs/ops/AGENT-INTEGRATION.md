@@ -108,3 +108,11 @@ copy that contract or rely purely on MCP tools (pull).
 - The agent's hostname/IP is in `allowed_hosts` (MCP) and the client sends the bearer token.
 - `GET /v1/health` without a token returns 200; any other route without a token returns 401.
 - `tools/list` on `/mcp` shows the expected tool count for the deployed build.
+
+## Evaluation reads: `X-Amem-No-Track`
+
+A read is not free: `GET /v1/memory/<topic>/items/<key>` records a read and a search records
+surfacings, both moving the item's decay clock. A harness or benchmark that measures retrieval
+should send `X-Amem-No-Track: 1` (header on REST or MCP requests): the server scopes the request
+with `agent_memory_core::tracking::scope_no_track`, the counters are not written, the item is
+still returned.
