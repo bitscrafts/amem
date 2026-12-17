@@ -683,3 +683,26 @@ session 8001466e resumed, claude-opus-5-5, 8 turns, $12.76). Brief premise stale
 | id | title | state | verify | doc |
 |---|---|---|---|---|
 | **OPS-024 (backup)** | `amem job backup [--verify|--list|--verify-only GEN]` added; unit `amem-backup.service` + timer Unit switch (--verify); scripts archived. All scheduled jobs are binary subcommands. | done | job tests + gate | README |
+
+### 2026-12-17 (Opus review — injected context quality, performance, codebase insertion, paper candidates)
+
+| id | title | state | verify | doc |
+|---|---|---|---|---|
+| **OPS-025** | Opus deep analysis filed: `docs/ops/OPUS-REVIEW-context-quality-paper-2026-12-17.md` (session dd22c20a, 75 turns, $5.35; stored in amem keys `amem/review/context-quality-paper-2026-12-17/{manifest,part-001..004,next-actions}`). Blockers: vacuous queries 47.5%, telemetry 60.8% of injected slots; major: recency dominance, graph header cites +0.44 (true order-averaged +0.375, lane-h1 +0.075), hook latency 1.3-1.9 s, MCP 16 tools not 19, code graph empty in prod. Next: M0 instrumentation, task-anchored query, hook telemetry exclusion, graph header/default decision, register 3 MCP tools, topic-agnostic read, measurement hygiene; papers P1 (deployed push-memory study) and P2 (order-balanced judged gates). Analysis only — nothing authorised. | open | operator to read summary and pick decisions (graph default, M0) | OPUS-REVIEW-context-quality-paper-2026-12-17.md |
+
+### 2026-12-17 (queue from Opus context-quality review — autonomous work plan)
+
+| id | title | state | verify | doc |
+|---|---|---|---|---|
+| **OPS-026** | M0 instrumentation: per firing log `qclass`, `keys`, `tel_slots`, step timings; amem `X-Amem-No-Track` eval header (suppress read/surface counters); export Hermes per-request tokens by task; retain judge raw readings | in flight | new fields non-zero in access log; no-track read leaves usage counters unchanged | OPUS-REVIEW-context-quality-paper-2026-12-17.md §3.3 |
+| **DEF-043** | Vacuous queries: hook searches raw user message (47.5% low-content); use task-anchored query (stop overwriting `$GATE_DIR/<task>.query` with continuations), skip when block would repeat | in flight | low-content firings produce no new search query; access log qclass | §2.2 D1 |
+| **DEF-044** | Telemetry echo: 60.8% of injected slots are workspace/activity/*; hook fetches k=10, drops workspace/activity/*, keeps 3 | in flight | tel_slots=0; gold@3 >= 11/24 non-inferior | §2.2 D2 |
+| **DEF-045** | Graph header cites +0.44 (superseded: order-averaged +0.375 graph-context; lane-h1 +0.075); drop redundant second /graph-context call (lane returns relations); lane default off pending new arm (operator decision) | in flight | header text matches docs; one HTTP call fewer | §2.2 D5 |
+| **DEF-046** | MCP: 3 compiled-but-unregistered tools (get_item, delete_item, related_memory) → 16 live vs 19 documented; add `instructions` to initialize | in flight | tools/list = 19 and matches MCP.md (test) | §0.8 |
+| **DEF-047** | Topic blindness: hook reads only topic `workspace`; 5/24 gold items unseen (scope: topic in hermes/amem) | queued | gold@3 on repaired set includes topic-scoped knowledge | §2.2 D4 |
+| **OPS-027** | Measurement hygiene: split no-loss gate populations (knowledge vs telemetry); repair 3 dead gold keys; extend gold to >=40 questions with >=40% traffic-drawn | queued | gate report shows both populations; gold has no 404 | §2.2 D8, §7.7 |
+| **DEF-048** | Hook latency median 1.3-1.9 s (history re-serialised 5x via printf|jq; worst case 17 s > 15 s Hermes timeout); attribute with bash -x/$EPOCHREALTIME then cut | queued | hook median < 500 ms measured on captured payload | §3.1 |
+| **DEF-049** | Code graph empty in production (`/v1/code/<repo>/files` = {} for 6 probed repos); ingest not run / code facts absent | queued | at least one repo indexed with files+facts on live service | §0.7 |
+| **NEED-021** | Codebase insertion: register pull tools (`code_symbol_search`, `code_callers`, `code_impact`) + event-triggered impact note (post_tool_call on edits) + repo-pack experiment; harness vs rust-analyzer (n>=200 stratified) | queued | experiment with pre-registered bar per §4 | §4 |
+| **OPS-028** | Paper P1 protocol: deployed push-memory study (vacuous queries, telemetry echo, recency dominance) — A/B arms A0-A4, traffic-drawn set, privacy redaction; synthetic replay corpus | queued | M0 + arms running | §6 P1 |
+| **OPS-029** | Paper P2 protocol: pre-registered order-balanced judged gates (>=80 questions, 2 orders, 2 judges, bootstrap CI, sign test, raw readings retained) | queued | fresh run with retained readings | §6 P2 |

@@ -149,3 +149,5 @@ One fact lives in one place — link, don't restate.
 - **Say what is true now, and mark dated material as dated.** Retired designs are kept, labelled — never reading as current.
 - **New ops doc** → `docs/ops/`; **new analysis** → `docs/04-development/`; **new research** → `docs/01-research/`; then regenerate this index.
 - **Current state**: `HANDOFF.md` · **Open work**: `docs/ops/QUEUE-MASTER.md` · **Readiness analysis**: `docs/ops/PRODUCTION-READINESS-2026-12-16.md` · **Gate**: `docs/ops/XTASK-AND-GATE.md`.
+
+| [`docs/ops/OPUS-REVIEW-context-quality-paper-2026-12-17.md`](ops/OPUS-REVIEW-context-quality-paper-2026-12-17.md) | Review report (OPUS-REVIEW-context-quality-paper-2026-12-17) |
