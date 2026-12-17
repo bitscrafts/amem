@@ -52,6 +52,14 @@ hooks:
 - Knowledge records are written by the agent explicitly (insights / upsert / synthesis) — the
   hooks never convert prose into knowledge.
 
+## 2b. Measured hook cost and behaviour (2026-12-17)
+
+The Opus review measured the pre hook at median 1.3-1.9 s per turn (p90 7.6 s, max 25.2 s over 30 days) — the
+server answers in ~7 ms; the cost was hook-local (the payload re-serialised five times with jq and two HTTP
+calls). The 2026-12-17 change parses the payload once and asks only `graph-lane` when it returns relations:
+a synthetic run took 250 ms and logged `qclass`, `tel_slots` and `keys`. Re-measure on real firings before
+quoting a new median. The full defect list is `OPUS-REVIEW-context-quality-paper-2026-12-17.md`.
+
 ## 3. Sync and verification
 
 The live file is the authority; the repository copy exists so an edit is reviewable:

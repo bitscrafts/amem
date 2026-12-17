@@ -47,7 +47,7 @@ AMEM_ACCESS_LOG="${HERMES_AMEM_ACCESS_LOG:-${HOME:-/root}/.hermes/state/amem-acc
 note() {  # note <items> <ents> <rels> <item_chars> <graph_chars> <chars> <query>
   local ms line
   ms=$(( ( $(date +%s%N) - T0_NS ) / 1000000 ))
-  line="$(date -u +%Y-%m-%dT%H:%M:%SZ)  items=${1}  graph=${2}e/${3}r  item_chars=${4}  graph_chars=${5}  chars=${6}  ${ms}ms  q=\"$(printf '%s' "${7}" | tr -d '\n' | cut -c1-70)\""
+  line="$(date -u +%Y-%m-%dT%H:%M:%SZ)  items=${1}  graph=${2}e/${3}r  item_chars=${4}  graph_chars=${5}  chars=${6}  ${ms}ms  qclass=${QCLASS:-na}  tel_slots=${TEL_SLOTS:-0}  keys=${KEYS_CSV:-}  q=\"$(printf '%s' "${7}" | tr -d '\n' | cut -c1-70)\""
   { mkdir -p "$(dirname "$AMEM_ACCESS_LOG")"; printf '%s\n' "$line" >> "$AMEM_ACCESS_LOG"; } 2>/dev/null || true
   printf '[amem] items=%s graph=%se/%sr item_chars=%s graph_chars=%s chars=%s %sms q=%s\n' "${1}" "${2}" "${3}" "${4}" "${5}" "${6}" "${ms}" "$(printf '%s' "${7}" | tr -d '\n' | cut -c1-50)" >&2 2>/dev/null || true
 }
@@ -73,7 +73,16 @@ skip_note() {  # skip_note <reason> <query>
   fi
 } 2>/dev/null || true
 
-MEMORY_URL="${AGENT_MEMORY_URL:-http://127.0.0.1:7420}"
+MEMORY_URL="${AGENT_MEMORY_URL:-http://10.10.10.217:7420}"
+# Bearer token (Opus full review 2026-12-16, F01): sent when present, so the day the service
+# requires one these calls keep working. Token from AGENT_MEMORY_TOKEN, else the 0600 file
+# $AGENT_MEMORY_TOKEN_FILE (default ~/.hermes/amem-bearer). Empty array = no header sent.
+AMEM_AUTH=()
+if [ -z "${AGENT_MEMORY_TOKEN:-}" ]; then
+  _amem_tf="${AGENT_MEMORY_TOKEN_FILE:-$HOME/.hermes/amem-bearer}"
+  [ -r "$_amem_tf" ] && AGENT_MEMORY_TOKEN="$(tr -d '[:space:]' < "$_amem_tf")"
+fi
+[ -n "${AGENT_MEMORY_TOKEN:-}" ] && AMEM_AUTH=(-H "Authorization: Bearer $AGENT_MEMORY_TOKEN")
 PROBE_TIMEOUT_S=3   # per attempt
 # MAX_CTX is overridable ONLY so specs/checks/15-hook-injection-shape.sh (R2)
 # can drive the GRAPH_CHARS runtime clamp below without editing this file;
@@ -95,11 +104,9 @@ if [ "$_GRAPH_CAP" -lt "$GRAPH_CHARS" ]; then GRAPH_CHARS="$_GRAPH_CAP"; fi
 read -r -d '' INPUT || true
 [ -z "${INPUT:-}" ] && exit 0
 
-EVENT="$(printf '%s' "$INPUT" | jq -r '.hook_event_name // empty')"
-USER_MSG="$(printf '%s' "$INPUT" | jq -r '.extra.user_message // .user_message // empty')"
-TASK_ID="$(printf '%s' "$INPUT" | jq -r '.extra.task_id // .task_id // empty')"
-TURN_ID="$(printf '%s' "$INPUT" | jq -r '.extra.turn_id // .turn_id // empty')"
-IS_FIRST="$(printf '%s' "$INPUT" | jq -r '.extra.is_first_turn // .is_first_turn // empty')"
+# One jq parse of the whole payload instead of five (Opus context-quality review 2026-12-17:
+# the hook spent ~1.3-1.9 s per turn, largely re-serialising the conversation history).
+eval "$(printf '%s' "$INPUT" | jq -r '@sh "EVENT=\(.hook_event_name // "") USER_MSG=\(.extra.user_message // .user_message // "") TASK_ID=\(.extra.task_id // .task_id // "") TURN_ID=\(.extra.turn_id // .turn_id // "") IS_FIRST=\(.extra.is_first_turn // .is_first_turn // "")"')"
 
 # Only run on the pre_llm_call event (defensive).
 [ "$EVENT" != "pre_llm_call" ] && exit 0
@@ -251,24 +258,54 @@ fi
 
 is_housekeeping "$USER_MSG" && { skip_note "housekeeping" "$USER_MSG"; exit 0; }
 
-# Derive a search query from the user message; fall back to task id.
-QUERY="$USER_MSG"
+# --- Task-anchored query (Opus context-quality review 2026-12-17, D1) -------
+# The raw user message is only a query when it carries information: over 30 days
+# 47.5 % of firings were continuations ("prossiga"), background-process notices or
+# cron preambles, and those queries retrieved the agent's own telemetry. A
+# low-content turn reuses the task's first informative message (already written to
+# $GATE_DIR/<task>.query for the gate) or skips; it never overwrites that file.
+GATE_DIR="${HERMES_AMEM_GATE_DIR:-$HOME/.hermes/state/amem-gate}"
+SAFE_TASK=""
+TASK_QUERY_FILE=""
+if [ -n "$TASK_ID" ]; then
+  mkdir -p "$GATE_DIR" 2>/dev/null
+  SAFE_TASK="$(printf '%s' "$TASK_ID" | tr -c 'A-Za-z0-9._-' '_')"
+  TASK_QUERY_FILE="$GATE_DIR/$SAFE_TASK.query"
+fi
+QCLASS="task"
+_lc_tokens="$(printf '%s' "$USER_MSG" | grep -oE '[[:alnum:]_]{2,}' | tr '[:upper:]' '[:lower:]' \
+  | grep -vwE 'continue|prossiga|status|ok|yes|no|next|thanks|thank|good|please|the|and|for|with|that|this|you|are|was|has' | wc -l | tr -d ' ')"
+[ "${_lc_tokens:-0}" -lt 2 ] && QCLASS="low-content"
+case "$USER_MSG" in
+  *"IMPORTANT Background process"*|*"IMPORTANT background process"*|*"background process results arrived"*|*"cronjob"*"last_status"*) QCLASS="low-content" ;;
+esac
+QUERY=""
+if [ "$QCLASS" = "low-content" ]; then
+  if [ -n "$TASK_QUERY_FILE" ] && [ -s "$TASK_QUERY_FILE" ]; then
+    QUERY="$(cat "$TASK_QUERY_FILE" 2>/dev/null)"
+    QCLASS="low-content-reuse"
+  else
+    QCLASS="low-content-skip"
+    skip_note "$QCLASS" "$USER_MSG"
+    exit 0
+  fi
+else
+  QUERY="$USER_MSG"
+fi
 [ -z "$QUERY" ] && QUERY="$TASK_ID"
+if [ -z "$QUERY" ]; then
+  skip_note "no-query" "$USER_MSG"
+  exit 0
+fi
 
-# Nothing to search against -> skip.
-[ -z "$QUERY" ] && exit 0
-
-# --- Record the task's own words for the gate ------------------------------
+# --- Record the task's own words for the gate (informative messages only) --
 # The pre_tool_call gate cannot see the user's message (that is a pre_llm_call
 # field), so it can only search well if the task text is on disk. Write it here,
 # per task, so every tool call in that task searches with the REAL task terms
 # instead of a constant. (User, 2026-09-19: "on every task we must have
-# context!") Best-effort; never blocks.
-if [ -n "$TASK_ID" ]; then
-  GATE_DIR="${HERMES_AMEM_GATE_DIR:-$HOME/.hermes/state/amem-gate}"
-  mkdir -p "$GATE_DIR" 2>/dev/null
-  SAFE_TASK="$(printf '%s' "$TASK_ID" | tr -c 'A-Za-z0-9._-' '_')"
-  printf '%s' "$USER_MSG" > "$GATE_DIR/$SAFE_TASK.query" 2>/dev/null
+# context!") A low-content message ("prossiga") never overwrites it.
+if [ -n "$TASK_QUERY_FILE" ] && [ "$QCLASS" = "task" ]; then
+  printf '%s' "$USER_MSG" > "$TASK_QUERY_FILE" 2>/dev/null
 fi
 
 # --- Query sanitizer. REQUIRED, not cosmetic. ------------------------------
@@ -277,7 +314,7 @@ fi
 # so a query containing them makes the endpoint return HTTP 500 — not a
 # connection failure, a server-side error.
 #
-# Verified 2026-09-18 against http://192.0.2.10:7420:
+# Verified 2026-09-18 against http://10.10.10.217:7420:
 #     q=[IMPORTANT      -> 500        q=[IMPORTANT (stripped) -> 200
 #     q=---             -> 500        q=some text             -> 200
 #     q=por que (isso)? -> 500        q=por que isso          -> 200
@@ -319,9 +356,9 @@ for _attempt in 1 2 3; do
   [ -z "$Q_SAFE" ] && break
   ATTEMPTED=1
 
-  RAW_OUT="$(curl -s -m "$PROBE_TIMEOUT_S" -w '\n%{http_code}' \
+  RAW_OUT="$(curl "${AMEM_AUTH[@]}" -s -m "$PROBE_TIMEOUT_S" -w '\n%{http_code}' \
     "$MEMORY_URL/v1/memory/workspace/search" \
-    --get --data-urlencode "q=$Q_SAFE" --data-urlencode "k=3" 2>/dev/null)"
+    --get --data-urlencode "q=$Q_SAFE" --data-urlencode "k=10" 2>/dev/null)"
   HTTP_CODE="${RAW_OUT##*$'\n'}"
   BODY="${RAW_OUT%$'\n'*}"
   [ -z "$HTTP_CODE" ] && HTTP_CODE="000"
@@ -337,7 +374,7 @@ done
 #     — DNS/TCP/connect timeout. Only here do we tell the agent to halt.
 if [ "$ATTEMPTED" = "1" ] && [ "$HTTP_CODE" = "000" ]; then
   note 0 0 0 0 0 0 "OUTAGE: no HTTP response"
-  printf '{"context": "<AGENT-MEMORY IS UNREACHABLE — %s gave no HTTP response after 3 attempts. DO NOT proceed as if working with memory. HALT and ask the user for consent to restart the agent-memory container on host (see ~/.hermes/hooks/agent-memory-restart.sh, which is consent-gated).>"}\n' "$MEMORY_URL"
+  printf '{"context": "<AGENT-MEMORY IS UNREACHABLE — %s gave no HTTP response after 3 attempts. DO NOT proceed as if working with memory. HALT and ask the user for consent to restart the agent-memory container on lnx (see ~/.hermes/hooks/agent-memory-restart.sh, which is consent-gated).>"}\n' "$MEMORY_URL"
   exit 0
 fi
 
@@ -351,6 +388,11 @@ fi
 # headline with no finding in it is exactly the defect this spec fixes --
 # plus the item's date and kind tag when present (R4) so the model can weigh
 # stale context against current.
+# Telemetry exclusion (Opus context-quality review 2026-12-17, D2): over-fetch k=10 and drop
+# workspace/activity/* rows before the top-3 cut. On real traffic 60.8 % of the injected slots
+# were telemetry (the agent's own tool-call ledger); on the curated gold set the filter leaves
+# gold@3 unchanged (11/24 with and without).
+TEL_SLOTS="$(printf '%s' "$RESP" | jq -r '[.results[]? | select(((.key // "") | startswith("workspace/activity/")))] | length' 2>/dev/null || echo 0)"
 RESULTS="$(printf '%s' "$RESP" | jq -r --argjson n "$ITEM_CHARS" '
   def wordtrunc(n):
     . as $s
@@ -360,7 +402,7 @@ RESULTS="$(printf '%s' "$RESP" | jq -r --argjson n "$ITEM_CHARS" '
         | ($cut | sub("[^\\s]*$"; "") | sub("\\s+$"; "")) as $trimmed
         | (if ($trimmed | length) > 0 then $trimmed else $cut end) + "…"
       end;
-  [.results[]? | {
+  [.results[]? | select(((.key // "") | startswith("workspace/activity/")) | not) | {
       key: (.key // "unknown"),
       snippet: ((.content // "") | wordtrunc($n)),
       date: ((.metadata.timestamp // "") | if (length >= 10) then .[0:10] else "" end),
@@ -370,7 +412,7 @@ RESULTS="$(printf '%s' "$RESP" | jq -r --argjson n "$ITEM_CHARS" '
          " [" + .date + (if (.date != "" and .kind != "") then " " else "" end) + .kind + "]"
        else "" end) as $meta
       | "  - \(.key)\($meta): \(.snippet)"
-  )] | join("\n")')" || exit 0
+  )] | .[0:3] | join("\n")')" || exit 0
 
 [ -z "${RESULTS:-}" ] && exit 0
 
@@ -398,7 +440,7 @@ LANE_KEYS=""
 if [ "$GRAPH_IN_CTX" != "0" ] && [ -n "${Q_SAFE:-}" ]; then
   # keys already in the injected items -> excluded from the lane so it cannot repeat them
   LANE_KEYS="$(printf '%s' "${RESULTS:-}" | grep -oE '^  - [^:]+' 2>/dev/null | sed 's/^  - //' | paste -sd, - 2>/dev/null || true)"
-  LRAW="$(curl -s -m "$PROBE_TIMEOUT_S" -w '\n%{http_code}' \
+  LRAW="$(curl "${AMEM_AUTH[@]}" -s -m "$PROBE_TIMEOUT_S" -w '\n%{http_code}' \
     "$MEMORY_URL/v1/memory/workspace/graph-lane" \
     --get --data-urlencode "q=$Q_SAFE" --data-urlencode "k=4" \
     ${LANE_KEYS:+--data-urlencode "exclude_keys=$LANE_KEYS"} 2>/dev/null)"
@@ -411,6 +453,12 @@ if [ "$GRAPH_IN_CTX" != "0" ] && [ -n "${Q_SAFE:-}" ]; then
     # relation-share measurement read 0 forever. entities = DISTINCT matched_entities across
     # the lane's items; relations are counted where they are now actually fetched (above).
     N_ENTS="$(printf '%s' "$LBODY" | jq -r '[.items[]? | (.matched_entities // [])[]] | unique | length' 2>/dev/null || echo 0)"
+    N_RELS="$(printf '%s' "$LBODY" | jq -r '(.relations // []) | length' 2>/dev/null || echo 0)"
+    if [ "${N_RELS:-0}" -gt 0 ]; then
+      REL_BLOCK="$(printf '%s' "$LBODY" | jq -r '
+        ([.relations[]? | "  - relation: \(.source // "?") -> \(.target // "?")  \((.description // "")[0:90])"]
+        ) | join("\n")' 2>/dev/null)"
+    fi
     # relations first: they carry the relationship the entity names do not
     LANE_BLOCK="$(printf '%s' "$LBODY" | jq -r --argjson n "$LANE_CHARS" '
       if (.lane // "") == "ok" and ((.items // []) | length) > 0 then
@@ -432,8 +480,12 @@ if [ "$GRAPH_IN_CTX" != "0" ] && [ -n "${Q_SAFE:-}" ]; then
   # fix #4 (35/81), 0 of 407 AFTER. Relations are the one thing the graph has that keyword
   # search cannot supply, so they earn their tokens; entity NAMES do not (the items already
   # carry them), so with a lane block present only the relations are added.
-  REL_BLOCK=""
-  GRAW="$(curl -s -m "$PROBE_TIMEOUT_S" -w '\n%{http_code}' \
+  # The lane response already carries relations; only call the describe-only route when the
+  # lane gave neither items nor relations (Opus context-quality review 2026-12-17: one HTTP
+  # call less per turn). REL_BLOCK may already hold the lane's relations above.
+  REL_BLOCK="${REL_BLOCK:-}"
+  if [ "$LCODE" != "200" ] || { [ -z "${LANE_BLOCK:-}" ] && [ "${N_RELS:-0}" -eq 0 ]; }; then
+  GRAW="$(curl "${AMEM_AUTH[@]}" -s -m "$PROBE_TIMEOUT_S" -w '\n%{http_code}' \
     "$MEMORY_URL/v1/memory/workspace/graph-context" \
     --get --data-urlencode "q=$Q_SAFE" --data-urlencode "k=6" 2>/dev/null)"
   GCODE="${GRAW##*$'\n'}"
@@ -461,6 +513,7 @@ if [ "$GRAPH_IN_CTX" != "0" ] && [ -n "${Q_SAFE:-}" ]; then
         [.entities[]? | select(.description != null and .description != "") | "  - [\(.type // "?")] \(.name // "?"): \((.description // "")[0:90])"]
         | join("\n")' 2>/dev/null)"
     fi
+  fi
   fi
 fi
 
@@ -501,8 +554,9 @@ if [ -n "${GRAPH_BLOCK:-}" ]; then
 
 [graph lane (from $MEMORY_URL) — ITEMS the graph SELECTED (entity -> items), each labelled with the
 entity that led to it. These are NOT the items above: they were excluded by key. Treat as a pointer to
-what the corpus links, never as a replacement for the items above. The entity-graph lane measured +0.44
-on a 0-10 scale against a +0.50 bar. Disable: AGENT_MEMORY_GRAPH_IN_CONTEXT=0]
+what the corpus links, never as a replacement for the items above. No arm passed a pre-registered bar here:
+graph-context judged +0.375 order-averaged (n=36, p~0.06); the injected lane-h1 block measured +0.075
+(4W/6L/30T). Disable: AGENT_MEMORY_GRAPH_IN_CONTEXT=0]
 $GRAPH_BLOCK"
 fi
 
@@ -513,6 +567,7 @@ fi
 
 # Emit context for injection.
 N_ITEMS="$(printf '%s' "$RESULTS" | grep -c '^  - ' || true)"
+KEYS_CSV="$(printf '%s' "${RESULTS:-}" | grep -oE '^  - [^ ]+' 2>/dev/null | sed 's/^  - //' | paste -sd, - 2>/dev/null || true)"
 N_ENTS="${N_ENTS:-0}"; N_RELS="${N_RELS:-0}"
 note "${N_ITEMS}" "${N_ENTS}" "${N_RELS}" "${#RESULTS}" "${#GRAPH_BLOCK}" "${#CTX}" "${Q_SAFE:-}"
 printf '{"context": %s}\n' "$(jq -n --arg c "$CTX" '$c')"

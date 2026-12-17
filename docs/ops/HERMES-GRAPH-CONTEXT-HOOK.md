@@ -1,5 +1,12 @@
 # The Hermes hook that injects graph context (2026-09-27, rebalanced 2026-09-28)
 
+> **Correction (2026-12-17, Opus context-quality review):** the `+0.44 vs +0.50` figure in this document was
+> superseded by an order-balanced re-run: graph-context +0.375 (n=36, p≈0.06), and the injected lane-h1
+> block measured +0.075 (4W/6L/30T). The graph cap is 900 chars (not 1 600; the comment was stale), the hook
+> latency measured 1.3-1.9 s (not 80-190 ms), and the second `/graph-context` call was removed (the lane
+> returns `relations`). See `OPUS-REVIEW-context-quality-paper-2026-12-17.md`; the hook itself is authoritative.
+
+
 > **Status: reference (dated record).** Kept for provenance; it describes the state at its own date, not the current system — see `docs/INDEX.md` for the catalogue and `HANDOFF.md` for current state.
 
 **One sentence:** every model call in Hermes now receives a block of typed entity-graph context for
