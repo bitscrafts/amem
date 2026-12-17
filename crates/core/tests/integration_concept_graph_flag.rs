@@ -45,8 +45,26 @@ fn meta(topic: &str) -> Metadata {
 }
 
 async fn seed(mem: &AgentMemory, keys: &[(&str, &str)], topic: &str) {
+    seed_at(mem, keys, topic, chrono::Utc::now()).await;
+}
+
+/// Seed with ONE explicit timestamp shared by every item. The cross-store comparison below
+/// needs identical inputs: seeding each store with `Utc::now()` gave the second store's items
+/// timestamps seconds later (the first store's flush + compact_fulltext sits between them),
+/// and retrieval multiplies the BM25 score by the wall-clock temporal decay
+/// (`0.5 ^ (age_days / half_life_days)`), so the same item scored ~1.04e-6 relative higher in
+/// the later-seeded store — just over the 1e-6 tolerance (DEF-037). Equal timestamps make the
+/// two stores' inputs identical; the assertion is unchanged.
+async fn seed_at(
+    mem: &AgentMemory,
+    keys: &[(&str, &str)],
+    topic: &str,
+    at: chrono::DateTime<chrono::Utc>,
+) {
     for (key, content) in keys {
-        mem.store_insight(key, content, meta(topic))
+        let mut m = meta(topic);
+        m.timestamp = at;
+        mem.store_insight(key, content, m)
             .await
             .expect("store_insight");
     }
@@ -141,7 +159,9 @@ async fn retrieval_is_identical_with_and_without_the_graph() {
     let mem_on = AgentMemory::new(cfg_on, Box::new(MockEmbedder::new(8)))
         .await
         .expect("memory on");
-    seed(&mem_on, corpus, "s5r").await;
+    // DEF-037: one shared timestamp for both stores (decay is wall-clock dependent).
+    let t_seed = chrono::Utc::now();
+    seed_at(&mem_on, corpus, "s5r", t_seed).await;
     // Flush before comparing: the fulltext index commits in the background, and
     // without this the two stores can be observed at different index
     // generations. That produced a spurious 1-vs-4 result in this very test —
@@ -154,7 +174,7 @@ async fn retrieval_is_identical_with_and_without_the_graph() {
     let mem_off = AgentMemory::new(cfg_off, Box::new(MockEmbedder::new(8)))
         .await
         .expect("memory off");
-    seed(&mem_off, corpus, "s5r").await;
+    seed_at(&mem_off, corpus, "s5r", t_seed).await;
     mem_off.flush().await.expect("flush off");
     mem_off.compact_fulltext().await.expect("compact off");
 

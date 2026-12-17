@@ -126,7 +126,9 @@ small fraction of knowledge items; the drain (`amem entity-graph drain --data-di
 
 ---
 
-## WP-4 — DEF-019 / NEED-013 / flakes: retrieval determinism
+## WP-4 — retrieval determinism and eval determinism
+
+**Update 2026-12-17:** DEF-037 root cause found — the two stores in `integration_concept_graph_flag` were seeded with `Utc::now()` sequentially; decay is wall-clock dependent, so under load their timestamps differed by seconds and the score by ~1.04e-6 relative (tolerance 1e-6). Fixed by seeding both stores with one shared timestamp (assertion unchanged).
 
 **Evidence:** `hnsw_overlap_probe` measured overlap@10 0.965 (min 0.90 vs brute force) and
 recall@10 0.89 (register rows `DEF-019 / NEED-013`). Under parallel load four tests flake:
