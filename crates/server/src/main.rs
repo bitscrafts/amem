@@ -159,6 +159,15 @@ async fn main() -> anyhow::Result<()> {
             }
             agent_memory_server::config::Command::Job { action } => {
                 let code = match action {
+                    agent_memory_server::job::JobAction::ConsolidateHealth {
+                        state_dir,
+                        baseline,
+                    } => agent_memory_server::job::consolidate_health::run(
+                        agent_memory_server::job::consolidate_health::Args {
+                            state_dir: state_dir.clone(),
+                            baseline: *baseline,
+                        },
+                    ),
                     agent_memory_server::job::JobAction::Canary { url, token, topic } => {
                         agent_memory_server::job::canary::run(
                             agent_memory_server::job::canary::Args {

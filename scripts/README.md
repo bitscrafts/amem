@@ -22,6 +22,8 @@ scripts); `deploy/canary.sh` remains the deploy-time probe.
 
 | script | why archived |
 |---|---|
+| [`archive/consolidate-health.sh`](archive/consolidate-health.sh) | replaced by the binary subcommand `amem job consolidate-health`; the timer runs `amem-consolidate-health.service` |
+| [`archive/consolidate-health-selfcheck.sh`](archive/consolidate-health-selfcheck.sh) | self-check of the retired shell script; the Rust job has its own tests |
 | [`archive/amem-consolidate-cron.sh`](archive/amem-consolidate-cron.sh) | replaced by the binary subcommand `amem job consolidate`; the timer runs `amem-consolidate.service` |
 | [`archive/deploy-amem-heal.sh`](archive/deploy-amem-heal.sh) | superseded by `deploy-amem.sh`, which performs the full deploy + verification |
 | [`archive/f15-callers-recall.py`](archive/f15-callers-recall.py) | one-shot F15 callers-recall measurement (2026-12-15); result in `docs/ops/F15-CODE-GRAPH-RECONCILIATION-2026-12-15.md` |

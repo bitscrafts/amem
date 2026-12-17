@@ -71,7 +71,7 @@ after the instance (`%i` = script basename under `~/.local/bin/`).
 | `amem-consolidate-cron.timer` | `*-*-* 05:00:00 UTC` | `amem-consolidate.service` → `amem job consolidate` | `POST /v1/memory/consolidate` with `rescore_importance`, `infer_types`, `archive_grace_days: 365`, `synthesise: true`; rotates the 47 MB JSON log (keep 4 gz), writes a one-line summary, keeps at most 10 failure bodies, exits non-zero loudly |
 | `amem-backup.timer` | `05:30:00 UTC` | `amem-backup.sh` | store backup (see `DISASTER-RECOVERY.md`) |
 | `amem-no-loss-gate.timer` | `05:45:00 UTC` | `no-loss-gate.sh` | pre/post knowledge count gate (see `KNOWLEDGE-PRESERVATION.md`) |
-| `amem-consolidate-health.timer` | `07:00:00 UTC` | `consolidate-health.sh` | checks the consolidation result (zero-validated conflicts, errors) and alerts |
+| `amem-consolidate-health.timer` | `07:00:00 UTC` | `amem-consolidate-health.service` → `amem job consolidate-health` | checks the consolidation result (zero-validated conflicts, errors) and alerts |
 | `amem-metrics-append.timer` | `08:05:00 UTC` | `amem metrics --append` | appends the metrics series sample (see `OBSERVABILITY.md`) |
 
 They used to be crontab lines with `CRON_TZ=UTC`, which Debian cron ignored (silently running

@@ -1,0 +1,12 @@
+[Unit]
+# amem consolidation counter watcher — runs inside the binary (`amem job consolidate-health`),
+# replacing the deployed script consolidate-health.sh (archived).
+Description=amem consolidation health watcher (amem job consolidate-health)
+After=amem.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/amem job consolidate-health
+TimeoutStartSec=300
+Nice=10
+IOSchedulingClass=idle

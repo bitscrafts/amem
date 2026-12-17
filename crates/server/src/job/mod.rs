@@ -8,6 +8,7 @@
 
 pub mod canary;
 pub mod consolidate;
+pub mod consolidate_health;
 
 use clap::Subcommand;
 
@@ -30,6 +31,16 @@ pub enum JobAction {
         /// `$AMEM_STATE_DIR` or `~/.local/state/amem`).
         #[arg(long, env = "AMEM_STATE_DIR")]
         state_dir: Option<std::path::PathBuf>,
+    },
+    /// Watches the last consolidation summary line: absolute failed-pass/provider-down
+    /// conditions and > 3x against the recorded baseline. Exit 0 healthy/baseline, 1 ALERT,
+    /// 2 could not evaluate. Replaces `deploy/consolidate-health.sh`.
+    ConsolidateHealth {
+        #[arg(long, env = "AMEM_STATE_DIR")]
+        state_dir: Option<std::path::PathBuf>,
+        /// Record the baseline without alerting.
+        #[arg(long)]
+        baseline: bool,
     },
     /// Live-service canary (the binary-side twin of `cargo xtask canary`): health identity and
     /// graph capability, graph-context with real entities, graph-lane, graph topics.

@@ -156,6 +156,10 @@ operator CLIs. See `docs/ops/INSTALL-AND-SYSTEMD.md` for the timers.
 entities, graph-lane, graph topics; exit 1 with RED rows on any failure; env `AMEM_URL`, `AMEM_TOPIC`,
 `AGENT_MEMORY_TOKEN`).
 
+`amem job consolidate-health [--baseline]` watches the last summary line: absolute failed-pass/provider-down
+conditions and a > 3x move against `consolidate-health-baseline.env`; exit 0 healthy/baseline, 1 ALERT,
+2 could not evaluate. `deploy/consolidate-health.sh` is archived.
+
 ### Surfaces
 
 REST (port 7420): `GET /v1/health`, `POST /v1/memory/:topic/insights`,

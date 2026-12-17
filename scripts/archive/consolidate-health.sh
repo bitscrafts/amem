@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# HISTORICAL — replaced by the binary subcommand `amem job consolidate-health`; the timer runs amem-consolidate-health.service. Kept for provenance; do not run.
 # amem consolidation health watch (suggestion c).
 #
 # WHAT THIS IS

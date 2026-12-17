@@ -665,3 +665,9 @@ session 8001466e resumed, claude-opus-5-5, 8 turns, $12.76). Brief premise stale
 |---|---|---|---|---|
 | **OPS-024 (canary)** | `amem job canary` added to the binary (health identity + graph capability, graph-context with entities, graph-lane, graph topics; `ok`/`RED` rows; exit 0/1; env AMEM_URL/AMEM_TOPIC/AGENT_MEMORY_TOKEN); live run green (5 entities, 3 graph-lane items, 170 topics). Remaining jobs to port: backup, no-loss-gate, consolidate-health. | in progress | `amem job canary` green on the deployed service | README |
 | **NEED-019 (host)** | Host `amem.service` migrated to `ExecStart=... --config %h/.config/amem/amem.json` (secrets in the 0600 file; FASTEMBED_CACHE_DIR stays an env line; unit backup amem.service.bak-20261217T154408Z); verified: config check OK, health ok, graph serving, graph-context 200 with token, 401 without. | done | live checks | CONFIG.md |
+
+### 2026-12-17 (jobs in the binary: consolidate-health)
+
+| id | title | state | verify | doc |
+|---|---|---|---|---|
+| **OPS-024 (consolidate-health)** | `amem job consolidate-health [--baseline]` added (absolute failed-pass / provider-down / synthesis conditions; 3x baseline for false_pos, lint_issues, plans_held; baseline written every run; exit 0/1/2); unit `amem-consolidate-health.service` + timer Unit switch; scripts archived. Tests 6. Remaining: backup, no-loss-gate. | in progress | job tests + live | README |

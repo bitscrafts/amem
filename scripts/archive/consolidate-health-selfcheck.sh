@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# HISTORICAL — self-check for the retired consolidate-health.sh; the Rust job has its own tests (consolidate_health_tests.rs).
 # Proof that `consolidate-health.sh` can actually FAIL.
 #
 # The defect class this project keeps hitting is a checker that cannot fail
