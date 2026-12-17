@@ -341,11 +341,11 @@ fn a_rebuilt_index_makes_previously_unreachable_items_findable() {
             "how the container is built",
         ),
         (
-            "hermes-lnx-optimization/ops/state-db-corruption-recovery",
+            "hermes-host-optimization/ops/state-db-corruption-recovery",
             "what to do when state.db breaks",
         ),
         (
-            "t/specs/nfs-mount-lnx-home",
+            "t/specs/nfs-mount-host-home",
             "mounting home over the network",
         ),
     ];

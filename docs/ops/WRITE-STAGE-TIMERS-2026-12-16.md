@@ -1,5 +1,7 @@
 # Write-stage timers — what is in a ledger write (Opus review 2026-12-16, M4)
 
+> **Status: reference (dated record).** Kept for provenance; it describes the state at its own date, not the current system — see `docs/INDEX.md` for the catalogue and `HANDOFF.md` for current state.
+
 Command: `cargo run -p agent-memory-core --all-features --example write_stage_timers`
 (200 hook-shaped `workspace/activity/ledger/...` writes on a throw-away store, MockEmbedder — the
 embed column is the non-ONNX floor; the live service adds ONNX inference to `embed`).

@@ -200,7 +200,7 @@ fn finish_index(
 /// Bridge edges (NEED-010): a corpus entity that NAMES a code symbol, as a `mentions` relation.
 ///
 /// The match rule is deliberately narrow so an edge means something: the corpus entity's normalised name
-/// equals the symbol's last path segment (`orki-ng:…::cache::fingerprint` -> `fingerprint`) or the whole
+/// equals the symbol's last path segment (`demo-repo:…::cache::fingerprint` -> `fingerprint`) or the whole
 /// symbol path. One edge per (entity, symbol), at most `MAX_PER_ENTITY` per entity so a hub name does not
 /// fan out; the edge carries up to three of the entity's item keys, so a walk from the symbol reaches the
 /// decisions that mention it.

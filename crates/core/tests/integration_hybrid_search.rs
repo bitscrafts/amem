@@ -123,7 +123,7 @@ async fn test_retrieve_related_surfaces_cross_topic_item_via_graph_expansion() {
         .store_insight(
             "item-a",
             "process pooling agent scheduling",
-            topic_meta("orki-orchestration"),
+            topic_meta("demo-repo-orchestration"),
         )
         .await
         .expect("store item-a");
@@ -141,7 +141,7 @@ async fn test_retrieve_related_surfaces_cross_topic_item_via_graph_expansion() {
     memory.flush().await.expect("flush");
 
     let results = memory
-        .retrieve_related("orki-orchestration", "scheduling", 5)
+        .retrieve_related("demo-repo-orchestration", "scheduling", 5)
         .await
         .expect("retrieve_related");
 

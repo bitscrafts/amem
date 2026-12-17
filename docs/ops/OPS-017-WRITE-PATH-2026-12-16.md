@@ -1,5 +1,7 @@
 # OPS-017 — the write path, measured
 
+> **Status: reference (dated record).** Kept for provenance; it describes the state at its own date, not the current system — see `docs/INDEX.md` for the catalogue and `HANDOFF.md` for current state.
+
 **Date**: 2026-12-16. **Question** (Opus review Q5 / analysis §2.4): before any storage-engine discussion,
 what does the write path actually cost — the hook's ledger row (one per tool call) and an upsert?
 
@@ -55,7 +57,7 @@ OPS-017 closed: both writes measured on a copy of the live store with the deploy
 
 ## Reproduction (records hygiene, 2026-12-16)
 
-The probe is committed: `scripts/ops017-write-probe.py --base-url http://127.0.0.1:7435 --n 30 --out <raw>`,
+The probe is committed: `scripts/archive/ops017-write-probe.py --base-url http://127.0.0.1:7435 --n 30 --out <raw>`,
 against a release binary bound to a COPY of the store (never the live one — it writes items). The raw
 per-request timings of a run are in `docs/ops/OPS-017-raw-timings-2026-12-16.txt`.
 

@@ -1,10 +1,12 @@
 # amem — whole-codebase review for defects and optimizations (2026-12-16, HEAD `22a1caf`)
 
+> **Status: review (dated record).** Kept for provenance; it describes the state at its own date, not the current system — see `docs/INDEX.md` for the catalogue and `HANDOFF.md` for current state.
+
 ## Context
 
 The operator asked: *«podemos tambem chamar uma analise ao opus para rever toda a codebase do amem. a procura de otimizações e possiveis defeitos»*.
 
-amem is a live service on `lnx`, and every Hermes session depends on it: one ledger write per tool call, plus graph context on every LLM call. This document reviews the tree as it stands at HEAD. It is not a diff review.
+amem is a live service on `host`, and every Hermes session depends on it: one ledger write per tool call, plus graph context on every LLM call. This document reviews the tree as it stands at HEAD. It is not a diff review.
 
 How the review was done:
 - The tree was read only. Nothing was built, nothing was run, and no call was made to the live service.
@@ -105,7 +107,7 @@ Severity is one of blocker, major, minor or nit. Confidence is H, M or L. Every 
 | 28 examples and the benches | Headers and structure only |
 | `deploy/*` scripts, `scripts/*.py`, `specs/` | Only grepped: unit environment, cron options, auth headers |
 | Hermes hooks under `/root/.hermes/hooks/` | Only grepped for `Authorization`/`bearer` (nothing found) |
-| The live config and journal on lnx | Out of bounds for this review, so every live-state claim carries a measurement |
+| The live config and journal on host | Out of bounds for this review, so every live-state claim carries a measurement |
 | A dependency audit (`cargo audit`), `Cargo.lock` versions | No cargo allowed. tantivy 0.22.1 and hnsw_rs 0.3.4 were checked only for allocation behaviour |
 | PLAN.md and ARCHITECTURE.md against the code | Not reconciled |
 | The uncommitted diff (see W1) | Read once, at 13:29Z. It is not part of HEAD |
@@ -168,7 +170,7 @@ Ledger rows go through **exactly this path**: every tool call pays for an embedd
 | # | brief or record says | the tree says | evidence |
 |---|---|---|---|
 | W1 | "working tree: only untracked `specs/checks/__pycache__/`" | At 13:26Z, after the 13:24 snapshot, **another session modified** `crates/core/src/maintenance.rs` (+106), `crates/server/src/config.rs` (+11) and `entity_graph_cli.rs` (+17). The change adds `amem entity-graph import --from <copy> --data-dir <LIVE>`, which calls `replace_entity_graph` on the live store with no backup, and `if let Ok(..) = store.dump_entity_graph()`, which swallows the error. Findings on those three files describe the working tree, not HEAD. | `git status` / `git diff` at 13:29Z |
-| W2 | "concept graph default ON" | The code default is `true` (`core/config.rs:129`, `server/config.rs:382-388`). But the **versioned unit sets `AGENT_MEMORY_CONCEPT_GRAPH=false`** (`deploy/systemd/amem.service:64`), and two doc comments still say OFF (`server/config.rs:372-379` "this makes the default match", `memory.rs:437` "default OFF since 2026-12-15"). Whether it is on in production depends on the unit actually deployed. | Settle: on lnx, `systemctl --user cat amem \| grep CONCEPT`, and look for `concept graph rebuilt … (background)` in the boot journal |
+| W2 | "concept graph default ON" | The code default is `true` (`core/config.rs:129`, `server/config.rs:382-388`). But the **versioned unit sets `AGENT_MEMORY_CONCEPT_GRAPH=false`** (`deploy/systemd/amem.service:64`), and two doc comments still say OFF (`server/config.rs:372-379` "this makes the default match", `memory.rs:437` "default OFF since 2026-12-15"). Whether it is on in production depends on the unit actually deployed. | Settle: on host, `systemctl --user cat amem \| grep CONCEPT`, and look for `concept graph rebuilt … (background)` in the boot journal |
 | W3 | "`POST /v1/memory/consolidate` is the only API path that can archive/evict" (Q5; `routes/consolidate.rs:200-202`) | It is not. `DELETE /v1/memory/:topic/items/*key` archives any key and ignores `:topic` (`routes/items.rs:150-166`). The MCP `consolidate_memory` tool does the same work as the route. The **nightly cron** posts a consolidate. With no token set, so can any host on the LAN. The new audit line covers only the REST consolidate route. | V |
 | W4 | "callers recall 1.000 on the F15 sample" | It is true only for the sample. **0 of the 27 sampled symbols contain an uppercase letter.** Every method (`…::Type::method`), struct, enum and trait node returns `neighbours: []` from `node_view` (F02). | `docs/ops/F15-callers-f9next2-2026-12-16.json`; `entity_reader.rs:340-345` |
 | W5 | "telemetry excluded from extraction" (Q1) | It is excluded only in `maintenance.rs:122`. The concept graph indexes every ledger row (`memory.rs:494-499`, `:866`). HNSW and BM25 embed and index every ledger row. Ledger rows are `scope: Global`, so they compete in every topic's candidate pool (`memory.rs:1124-1135`). This is not a contradiction of Q1, whose scope was coverage and extraction, but it is the largest gap Q1 left. | V |
@@ -228,15 +230,15 @@ Ledger rows go through **exactly this path**: every tool call pays for an embedd
   3. Layer `bearer_auth` over the MCP router too, and delete the seven per-tool copies.
   4. Re-enable allowed hosts with the LAN names.
   5. Validate the consolidate options: `decay_floor` in [0,1), `archive_grace_days` finite and ≥ 1, and `llm_config` accepted from config only.
-- Settle: on lnx, `systemctl --user show amem -p Environment | tr ' ' '\n' | grep -c BEARER`. A result of 0 confirms the blocker.
+- Settle: on host, `systemctl --user show amem -p Environment | tr ' ' '\n' | grep -c BEARER`. A result of 0 confirms the blocker.
 
 **F02 — `node_view` returns no neighbours for symbols with uppercase letters.**
 - `node_view` computes `key = graph_key(&entity.name)`, which is the exact, case-preserving key for code nodes, then calls `neighbours(&key, …)`. That function begins with `let key = normalise(name)` and `normalise` calls `to_lowercase()` (`entity_graph.rs:162`).
-- Code relations are stored under exact keys, so `orki-ng:src/x.rs::Store::open` never matches and the result is `neighbours: []`.
+- Code relations are stored under exact keys, so `demo-repo:src/x.rs::Store::open` never matches and the result is `neighbours: []`.
 - This is the same defect class as F11 (closed 2026-12-15), on a code path that F11 did not reach.
 - It is invisible to the F15 measurement: 0 of 27 sampled symbols have an uppercase letter.
 - Fix: in `neighbours`, compare against `graph_key(name)` (one line), and add a test with `impl Widget { fn open() }` plus a caller, asserting at least one neighbour.
-- Gate: re-run `scripts/f15-callers-recall.py` with 10 or more `Type::method` symbols added. The bar is recall ≥ 0.95 on the uppercase subset.
+- Gate: re-run `scripts/archive/f15-callers-recall.py` with 10 or more `Type::method` symbols added. The bar is recall ≥ 0.95 on the uppercase subset.
 
 **F03 — consolidation loses bodies.**
 - (a) `apply_merge` stores `merged.merged_content` under the canonical key (`consolidate.rs:640`), and the pre-merge canonical body is not written anywhere. It then archives the absorbed key in a **second** transaction (`:643`).
@@ -392,13 +394,13 @@ What would catch what the 546 tests miss:
 
 | id | question | how (never on the live store) | threshold, set before running |
 |---|---|---|---|
-| M1 | Is auth off in production? | lnx: `systemctl --user show amem -p Environment \| tr ' ' '\n' \| grep -c BEARER` | 0 → F01 is a blocker; ship the auth rollout first |
-| M2 | Who removed 1 323 items? | lnx: `crontab -l \| grep -i consol`; `tail -n 20 ~/.local/state/amem/consolidation-summary.log`; `journalctl --user -u amem --since '2026-12-16 05:30' --until '11:40' \| grep -E 'archive\|C77\|consolidat'` | A summary line in the window with `archived ≈ 1 323` → cron or consolidation. Nothing → an external or MCP caller, which raises F01's urgency. |
+| M1 | Is auth off in production? | host: `systemctl --user show amem -p Environment \| tr ' ' '\n' \| grep -c BEARER` | 0 → F01 is a blocker; ship the auth rollout first |
+| M2 | Who removed 1 323 items? | host: `crontab -l \| grep -i consol`; `tail -n 20 ~/.local/state/amem/consolidation-summary.log`; `journalctl --user -u amem --since '2026-12-16 05:30' --until '11:40' \| grep -E 'archive\|C77\|consolidat'` | A summary line in the window with `archived ≈ 1 323` → cron or consolidation. Nothing → an external or MCP caller, which raises F01's urgency. |
 | M3 | Does a large `k` kill the process? (F04) | A copy on 127.0.0.1: `?k=100000000`, sampling RSS every 100 ms | RSS > 2× baseline, or the process exits → confirmed |
 | M4 | What is in the 11 ↔ 44 ms ledger write? (F11) | Per-stage timers in `store_insight`: embed, redb, hnsw, fulltext lock wait, graph lock wait, plus usage-flush duration and lock wait. 200 ledger POSTs with and without the concept graph. | Any stage with p95 > 5 ms is named as the cause. Concept graph on vs off differing by > 10 ms p50 → O1 before anything else. |
 | M5 | Does keeping telemetry out of the candidate pool help retrieval? (O7, O8) | The 24-question gold set, k = 10: current `retrieve_semantic` against telemetry-excluded candidates; also the telemetry share of the top 30 | Adopt only if hits ≥ 15/24, lost ≤ 1, and gained ≥ lost. Otherwise keep the vectors and change only the write cost. |
 | M6 | Concept graph without telemetry (O1) | Rebuild on a copy: nodes, edges, elapsed time, RSS before and after; re-run `concept_graph_eval` | Adopt if RSS falls ≥ 30 % and related hits do not fall below 7/24 |
-| M7 | F02 on real data | A local index of orki-ng: `amem graph node 'orki-ng:<file>::<Type>::<method>' --json \| jq '.neighbours\|length'` | 0 while `calls` rows exist → confirmed. After the fix, F15 with 10 or more uppercase symbols must reach ≥ 0.95. |
+| M7 | F02 on real data | A local index of demo-repo: `amem graph node 'demo-repo:<file>::<Type>::<method>' --json \| jq '.neighbours\|length'` | 0 while `calls` rows exist → confirmed. After the fix, F15 with 10 or more uppercase symbols must reach ≥ 0.95. |
 | M8 | BM25 attrition (F06) | A copy: tantivy `num_docs` against the live key count; then `kill -TERM` during a 200-write burst, restart, and repeat | Any deficit → confirmed |
 | M9 | Consolidation loss on live (F03) | `journalctl --user -u amem \| grep -c 'C77: archive_item is replacing'`; `grep -c 'plans_merged=[1-9]' consolidation-summary*` | > 0 → bodies have been lost. Fix before the next `synthesise` night. |
 | M10 | Tombstone pressure (F14c) | Log `deleted.len()` and search p50 after a consolidation | Search p50 rising > 2 ms with tombstones → cap `ef` |
@@ -428,13 +430,13 @@ Read-only commands, each about one minute:
 
 ```sh
 # F01: is the API open? (a read-only route, no header)
-curl -s -o /dev/null -w '%{http_code}\n' 'http://10.10.10.217:7420/v1/memory/x/catalog'   # 200 = open
+curl -s -o /dev/null -w '%{http_code}\n' 'http://192.0.2.10:7420/v1/memory/x/catalog'   # 200 = open
 # F02: a method node shows no neighbours
-amem graph node 'orki-ng:<file>::<Type>::<method>' --base-url http://10.10.10.217:7420 --json | jq '.neighbours|length'
+amem graph node 'demo-repo:<file>::<Type>::<method>' --base-url http://192.0.2.10:7420 --json | jq '.neighbours|length'
 # F03: knowledge already overwritten in ARCHIVE
-ssh mvcorrea@lnx "journalctl --user -u amem | grep -c 'C77: archive_item is replacing'"
+ssh user@host "journalctl --user -u amem | grep -c 'C77: archive_item is replacing'"
 # Coverage and size
-curl -s http://10.10.10.217:7420/v1/graph/stats | jq '{knowledge_items,telemetry_items,knowledge_coverage}'
+curl -s http://192.0.2.10:7420/v1/graph/stats | jq '{knowledge_items,telemetry_items,knowledge_coverage}'
 ```
 
 ## 3.2 The daily loop
@@ -474,7 +476,7 @@ curl -s http://10.10.10.217:7420/v1/graph/stats | jq '{knowledge_items,telemetry
 
 | # | change | cost | risk / blast radius | gate |
 |---|---|---|---|---|
-| 0 | **Measure M1 and M2** (read-only, on lnx) | 2 min | none | — |
+| 0 | **Measure M1 and M2** (read-only, on host) | 2 min | none | — |
 | 1 | **Auth rollout (F01)**: hooks, cron and canary send the header → token set → one middleware over MCP → allowed hosts → consolidate options validated | S | High if mis-ordered (gate hook outage); otherwise low | A new server test: every route family plus `/mcp` `tools/call` returns 401 without a token; canary green with the token; hook p95 unchanged |
 | 2 | **Input clamps (F04)**: `k` 1..=200, `max_visited` ≤ default, consolidate numeric ranges | XS | None (hooks use k ≤ 10) | Tests: `k=10^7` → 400; the gold-set ranking is byte-identical for k = 10 |
 | 3 | **F02 one-line fix**, plus an uppercase-symbol test, plus an extended F15 sample | XS | None for search | F15 including uppercase symbols ≥ 0.95; `cargo xtask gate` |
@@ -487,10 +489,10 @@ curl -s http://10.10.10.217:7420/v1/graph/stats | jq '{knowledge_items,telemetry
 
 ## Single next action, its cost and its gate
 
-**Run M1 and M2 on lnx.** It takes two read-only commands (about 2 minutes, no token cost):
+**Run M1 and M2 on host.** It takes two read-only commands (about 2 minutes, no token cost):
 
 ```sh
-ssh mvcorrea@lnx "systemctl --user show amem -p Environment | tr ' ' '\n' | grep -c BEARER; crontab -l | grep -i consol; tail -n 5 ~/.local/state/amem/consolidation-summary.log"
+ssh user@host "systemctl --user show amem -p Environment | tr ' ' '\n' | grep -c BEARER; crontab -l | grep -i consol; tail -n 5 ~/.local/state/amem/consolidation-summary.log"
 ```
 
 - **Gate:** if the BEARER count is `0`, proposal 1 (the auth rollout) becomes the next spec, in the order given in 2.8, and its exit criterion is the 401-matrix test plus a green canary carrying the token.
@@ -521,15 +523,15 @@ Effort is XS (under 2 h), S (under 1 day) or M (2–4 days). Value is the expect
 | **I-02** | **In-service, budgeted entity extraction (freshness)** | A background job inside the service (single writer, so no copy, stop and import cycle) that extracts **new knowledge items only**. It has a daily item cap and a cost cap, stops on billing errors, merges with `GraphBuilder::from_graph`, then reloads the snapshot. | Knowledge coverage is 35.6 %. Today the only path is `drain` on a copy, then stopping the service, then `entity-graph import` (`ff3d90c`, `maintenance.rs:480-492`). That is an operator ritual, so new knowledge never reaches graph-context on its own. | M | Paid LLM spend (bounded by the cap); the hook p95 must not move | New knowledge gets graph context within hours instead of never | Coverage of knowledge items written in the last 7 days ≥ 80 % after one week; hook p95 within +2 ms; spend ≤ the configured cap | M |
 | **I-03** | **One "context" call with a character budget** | `GET /v1/memory/:topic/context?q=&budget_chars=`, mirrored as one MCP tool. It returns fused search results, graph-context entities and the graph-lane items, de-duplicated and trimmed to the budget on the server. | The hook calls graph-context and graph-lane separately on every LLM call. `GraphContextQuery` has only `q`, `k` and `scope` (`graph_context.rs:28-37`). Descriptions are unbounded (`entity_graph.rs:224-229`, C16), so the hook cannot bound what it injects. | S | Low; the existing routes stay | One round trip instead of two or three per LLM call, and a payload size the agent can predict | Hook wall time per LLM call (today 6–10 plus 11–18 ms, sequential or parallel) and the `graph_chars` p95 from the hook log | H |
 | **I-04** | **Code ↔ knowledge navigation** | Expose the existing `mentions` bridge to readers: `graph node <symbol>` returns "documented by" items, and a knowledge entity returns "implemented by" symbols. | NEED-010 built the edges, but no reader uses them: no hit for `mentions` in `graph_retrieval.rs` or `entity_reader.rs`. The re-review noted that the tail rule admits `new`, `run`, `get` and `len`. | S | Precision of the bridge | "What do we know about `Store::open`?" answered from amem | Hand-judge 30 bridge edges; ship once precision ≥ 0.8 after adding a stop-list of generic tails | M |
-| **I-05** | **Blast radius ("what does this change touch?")** | `POST /v1/code/:repo/impact {files|symbols, depth}`: transitive callers through `calls`/`contains` up to a depth, plus I-04's mentions. Also as the CLI command `amem impact <diff>`. | This is NEED-006's acceptance item (d), and it is still unmet. Callers resolution is done (recall 1.000 on its sample). orki `blast` is the reference. | S–M | Low | The question coding agents ask most, answered from amem alone | Same-day parity with `orki graph blast` on 10 real diffs of orki-ng: recall ≥ 0.95 against orki | M |
+| **I-05** | **Blast radius ("what does this change touch?")** | `POST /v1/code/:repo/impact {files|symbols, depth}`: transitive callers through `calls`/`contains` up to a depth, plus I-04's mentions. Also as the CLI command `amem impact <diff>`. | This is NEED-006's acceptance item (d), and it is still unmet. Callers resolution is done (recall 1.000 on its sample). demo-repo `blast` is the reference. | S–M | Low | The question coding agents ask most, answered from amem alone | Same-day parity with `demo-repo graph blast` on 10 real diffs of demo-repo: recall ≥ 0.95 against demo-repo | M |
 | **I-06** | **Telemetry retention and roll-up** | A nightly job rolls the ledger rows of day D−N into one summary item per day and tool (counts, failures, p95 duration), and **archives** (does not delete) the raw rows. | The ledger grows by one row per tool call and is about 38 k rows today. Consolidation is O(n²) per topic (F21), and boot and HNSW work scale with it. | S | Nothing is lost (archive) | A bounded store; consolidation and boot stay flat | Live-item growth per day (from `/v1/graph/stats` day over day) drops to the knowledge rate; nightly consolidation time | H (mechanism) |
 | **I-07** | **Honest health plus `/v1/status`** | `/v1/health` returns 503 or `degraded` when the store is unavailable, when the build has been running more than N minutes, or when derived indexes drift. `/v1/status` returns per-lane latency, writes per hour, the last consolidation report, the last backup generation and its verify result, free disk %, and the tantivy, HNSW and concept counts against `live_items`. | `health.rs:117` still hardcodes `"status": "ok"`. OPS-002 (`/v1/status`) is still open. The disk filled to 100 % on 2026-12-16 with no signal from amem. | S | None | One URL answers "is it OK and why" | The canary checks `status != ok` as red. A planted drift (one document removed from a copy) turns status `degraded` | H |
 | **I-08** | **Consolidation dry run and preview** | `dry_run: true` returns the full report (what would be archived, merged, re-typed, and which LLM plans) with zero writes. The nightly cron runs the dry run first and refuses when `archived > cap`. | `ConsolidateOptions` has no dry-run field (`consolidate.rs:63`). The 1 323-item drop was found after the fact. | S | None | The operator can see the night's effect before it happens | On a copy: dry-run counts equal the real run's counts on the same copy | H |
 | **I-09** | **"What changed since T"** | `GET /v1/memory/:topic/recent?since=<ts>&limit=` and an MCP tool, served from the topic index plus the timestamp. Telemetry is excluded by default. | No route has a `since` parameter (grep on `routes/*.rs`). Agents resuming a session reload context by search instead. | XS | None | Cheap session resume | Tokens injected at session start for the same task: before against after | M |
 | **I-10** | **Batch write** | `POST /v1/memory/:topic/insights:batch` (1–100 items): one `embed_batch`, one redb transaction, one notify. Hooks that buffer can flush in bursts. | Per-row cost is about 11–44 ms (OPS-017). `embed_batch` already exists (`embedder.rs:32`). | S | Low | Writes become per-batch rather than per-row | p50 per row with a batch of 10 against single writes, on a copy | M |
-| **I-11** | **Effective-config dump** | `amem config show` prints every effective setting with its source (flag, env, unit, default), including the concept graph, entity graph, telemetry, auth mode and the drain and consolidate defaults. Drain and consolidate defaults live in one versioned `amem.toml`. | W2: the concept-graph default is `true` in code and `false` in the unit, and the docs disagree. Nothing tells the operator which one won. | XS | None | Ends "which flag is live?" archaeology | Output on lnx matches `/v1/health` flags | H |
+| **I-11** | **Effective-config dump** | `amem config show` prints every effective setting with its source (flag, env, unit, default), including the concept graph, entity graph, telemetry, auth mode and the drain and consolidate defaults. Drain and consolidate defaults live in one versioned `amem.toml`. | W2: the concept-graph default is `true` in code and `false` in the unit, and the docs disagree. Nothing tells the operator which one won. | XS | None | Ends "which flag is live?" archaeology | Output on host matches `/v1/health` flags | H |
 | **I-12** | **`amem doctor`** | One offline command on a copy that runs `entity-graph check` (dangling edges), the derived-index counts, backup age plus the last verify, disk free, the version against the deployed hash, and the C77 count. | These checks exist piecemeal (`entity_graph_cli.rs` check, `deploy/cron/amem-backup.sh --verify`, journal greps). | S | None | A morning check in one command | Exit code 1 on each planted fault: a dangling edge, a missing tantivy document, a backup older than 48 h | H |
-| **I-13** | **Rollback in one command** | `deploy-amem.sh` keeps `~/.local/bin/amem.prev` and its hash, and `--rollback` swaps and restarts. The canary checks the hash. | `deploy/deploy-amem.sh` exists. The previous binary is not kept (unverified — settle with `grep -n prev deploy/deploy-amem.sh`). | XS | None | Faster recovery from a bad deploy | Rollback drill on lnx: time to green canary | M |
+| **I-13** | **Rollback in one command** | `deploy-amem.sh` keeps `~/.local/bin/amem.prev` and its hash, and `--rollback` swaps and restarts. The canary checks the hash. | `deploy/deploy-amem.sh` exists. The previous binary is not kept (unverified — settle with `grep -n prev deploy/deploy-amem.sh`). | XS | None | Faster recovery from a bad deploy | Rollback drill on host: time to green canary | M |
 | **I-14** | **Disk-aware writes** | Skip the HNSW dump and tantivy merges when free space is below X %, and report free % in status. On ENOSPC, keep the old cache rather than deleting it first. | 2026-12-16 disk-full; `hnsw_backend.rs:390-429` (B9) | XS | None | No self-inflicted disk spikes | Fill a test filesystem to 97 %: no new files, the old cache intact | M |
 | **I-15** | **One shared validation and DTO module for REST and MCP** | Route handlers and MCP tools both call one `api::` layer for parameter parsing, validation and DTOs. The MCP tools are generated from or thin over it. | NEED-015 mirrored 17 tools by hand (`tools.rs:585-1354`), and F23 recorded drift in scope parsing, tag visibility, defaults and the consolidate DTO. | M | Low | Drift becomes impossible | A parity test: every REST route and its MCP twin give the same body for 20 fixed inputs | H |
 | **I-16** | **Structured errors** | 400 or 422 with `{"error":{"code","field","message"}}`. MCP returns MCP errors, not HTTP 200 with an error string. | `error.rs` maps most core errors to 500 with raw text (F17/E10) | S | Clients that parse the old strings | Agents can self-correct bad calls | Contract tests on 10 bad inputs | H |
@@ -566,7 +568,7 @@ Not proposed (closed negatives): lexical co-occurrence expansion, concept-graph 
 1. **Days 1–2: instruments first.** R0 (gold set to 40 or more), I-07 (honest health and `/v1/status` with derived counts), I-11 (`config show`). Everything after this is measured through them.
 2. **Days 2–4: cheap, high-value wins.** I-01, concept-graph half only (no ranking change), then M4 and M6. Then I-08 (consolidation dry run, with the cron refusing above the cap) and I-03 (one context call with a budget).
 3. **Days 5–7: freshness.** I-02 (in-service budgeted extraction) behind a daily cap, and I-06 (telemetry roll-up and archive).
-4. **Days 8–10: code-graph value.** I-04 (mentions in readers, after the precision check), then I-05 (blast radius, with the orki parity measurement).
+4. **Days 8–10: code-graph value.** I-04 (mentions in readers, after the precision check), then I-05 (blast radius, with the demo-repo parity measurement).
 5. **Days 10–14: ranking experiments.** R1, R2, R3 in that order, each adopted only if it clears its pre-registered bar. Alongside them, I-15 (shared API layer) and I-12 (`amem doctor`).
 
 ## 4.5 Top 5 and the first action

@@ -15,7 +15,7 @@ defects were so the same shape is not rebuilt later.
 ## What it is for
 
 Its single job is **recall on vocabulary mismatch for corpus-specific terms** —
-`pidag`, `lnx`, `C39`, `amem-hold` — words the embedding model has never seen, so
+`pidag`, `host`, `C39`, `amem-hold` — words the embedding model has never seen, so
 vector similarity cannot bridge them. For common words the embedder already does
 better, and the graph should stay silent.
 

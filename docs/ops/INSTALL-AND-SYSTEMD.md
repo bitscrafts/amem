@@ -26,7 +26,7 @@ Unit files are versioned in `deploy/systemd/` (`amem.service`, `user/amem-job@.s
 ```bash
 # on the dev machine (release binary is built there, not on the host)
 cargo build --release -p agent-memory-server
-scripts/deploy-amem.sh            # full gated deploy
+AMEM_HOST=user@host scripts/deploy-amem.sh    # full gated deploy (AMEM_HOST required)
 ```
 
 `scripts/deploy-amem.sh` does, in order: build/verify the release binary (checks the graph route
@@ -113,6 +113,23 @@ must match the commit the gate certified.
   (VERIFIED restore path), with [`KNOWLEDGE-PRESERVATION.md`](KNOWLEDGE-PRESERVATION.md) as the
   pre/post count gate for any operation that touches stored knowledge.
 - Stop the service (`systemctl --user stop amem`) before any offline copy/import of the store.
+
+## 6b. Container (optional, not the production path)
+
+The production deployment is native systemd. For a container/local run the repository ships
+`Containerfile` (multi-stage `rust:1.95-slim` build → `debian:bookworm-slim` runtime, non-root
+`amem` user, `VOLUME /data`, `EXPOSE 7420`, healthcheck on `/v1/health`), `docker-compose.yml`
+(one `amem` service on 7420 with the `amem-data` volume; bearer and LLM key from the
+environment; concept graph off there by default) and `.dockerignore`. Default server features
+are built (`entity-graph`, `code-index`); `llm` is opt-in. `AGENT_MEMORY_DATA_DIR` in the image
+is `/data/store` (absolute).
+
+```bash
+podman build -t agent-memory .
+podman run -d --name amem -p 7420:7420 -v amem-data:/data \
+  -e AGENT_MEMORY_BEARER_TOKEN=... agent-memory
+curl -s http://127.0.0.1:7420/v1/health
+```
 
 ## 7. Troubleshooting
 

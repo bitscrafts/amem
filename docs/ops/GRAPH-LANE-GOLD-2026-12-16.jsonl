@@ -1,16 +1,16 @@
 {"gold_key": "amem/findings/g5-verdict-fail-plus-0.44-vs-0.50-bar-do-not-wire-the-entity-graph-2026-09-27", "question": "Did the entity graph clear its pre-registered improvement bar, and by how much did the judged answers improve?"}
 {"gold_key": "agent-memory/benchmark/conflict-detector-3800-to-18-deployed", "question": "How many conflicts were left once the resolution was deployed in production?"}
 {"gold_key": "efr32mg24/sysrtc-running-before-ble-stack-2026-11-17", "question": "Why did the EFR32MG24 BLE firmware fail to boot for two hours?"}
-{"gold_key": "hermes-lnx-optimization/fix/laguna-131k-context", "question": "What proved that the laguna model could write after all, at 131k context?"}
-{"gold_key": "hermes-lnx-optimization/validation/laguna-not-agentic-coder", "question": "Was Laguna 2.1B judged usable as a code-writing workhorse?"}
-{"gold_key": "hermes-lnx-optimization/validation/benchmark-corrected", "question": "Why were the ds4-bench autonomy numbers thrown out?"}
+{"gold_key": "hermes-host-optimization/fix/laguna-131k-context", "question": "What proved that the laguna model could write after all, at 131k context?"}
+{"gold_key": "hermes-host-optimization/validation/laguna-not-agentic-coder", "question": "Was Laguna 2.1B judged usable as a code-writing workhorse?"}
+{"gold_key": "hermes-host-optimization/validation/benchmark-corrected", "question": "Why were the ds4-bench autonomy numbers thrown out?"}
 {"gold_key": "hermes/rules/amem-context-trap-fixed-2026-09-19", "question": "What hole in the pre-tool-call gate made context go missing, and how was it fixed?"}
 {"gold_key": "hermes/rules/amem-per-interaction-ledger-2026-09-19", "question": "When was the mandatory amem per-interaction ledger gate built?"}
 {"gold_key": "pi-usage/diagnosis/looping-back-to-prompt-context-exhaustion", "question": "What is the confirmed root cause of pi looping back to the prompt?"}
 {"gold_key": "promicro-nrf52840/ops/usb-enumeration-solved-ep0-equals-8-fixed-2026-10-14", "question": "What was the cause of the USB enumeration fault on the promicro nRF52840 board?"}
 {"gold_key": "hermes/ops/discord-zombie-and-deepseek-injected-by-pid1-2026-11-17", "question": "Why did Discord die on 17 November — was it the configuration?"}
 {"gold_key": "amem/incident/orchestrator-ran-consolidate-on-production-2026-09-20", "question": "What production mistake did the orchestrator make with consolidate?"}
-{"gold_key": "amem/ops/cutover-complete-native-under-local-2026-09-20", "question": "What happened in the single-process cutover of amem on lnx?"}
+{"gold_key": "amem/ops/cutover-complete-native-under-local-2026-09-20", "question": "What happened in the single-process cutover of amem on host?"}
 {"gold_key": "claude-pi-delegation/review/20260812-audit-asked-the-wrong-question", "question": "What went wrong with the pidag implementation retrospective across eight specs?"}
 {"gold_key": "hermes/tv/herdr-on-tv-working-chain-and-right-cut-2026-10-02", "question": "Which chain feeds herdr to the TV and where is the right-side cut?"}
 {"gold_key": "hermes/tv/verification-error-ss-cannot-measure-http-streaming-2026-10-02", "question": "Why was the ss-based measurement of HTTP streaming wrong?"}

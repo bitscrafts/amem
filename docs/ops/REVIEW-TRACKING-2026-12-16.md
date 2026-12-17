@@ -1,5 +1,7 @@
 # Review tracking — every finding and proposal from the two Opus plans (2026-12-16)
 
+> **Status: review (dated record).** Kept for provenance; it describes the state at its own date, not the current system — see `docs/INDEX.md` for the catalogue and `HANDOFF.md` for current state.
+
 Sources (the plans themselves live in the operator's `_tmp`, not in the repo):
 
 - **S1** [`OPUS-REVIEW-fullreview-plan-2026-12-16.md`](OPUS-REVIEW-fullreview-plan-2026-12-16.md) (operator `_tmp`: `opus-fullreview-plan-20261216T132524Z.md`) — whole-codebase review at `22a1caf`:

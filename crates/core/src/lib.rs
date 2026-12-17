@@ -51,7 +51,7 @@
 //!
 //! ## Hard constraint
 //!
-//! `crates/orki/` (a separate, standalone Cargo workspace elsewhere in
+//! `crates/demo-repo/` (a separate, standalone Cargo workspace elsewhere in
 //! this repository) is never imported, depended upon, or referenced by
 //! path anywhere in this crate. Prior-art inspiration for [`vector`] and
 //! [`graph`] is cited via local read-only reference copies — see the doc

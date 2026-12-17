@@ -14,7 +14,7 @@ use std::time::Duration;
 
 /// Base URL of the service under test. Overridable so the gate can be pointed at a staging instance.
 fn base_url() -> String {
-    std::env::var("AMEM_URL").unwrap_or_else(|_| "http://10.10.10.217:7420".to_string())
+    std::env::var("AMEM_URL").unwrap_or_else(|_| "http://127.0.0.1:7420".to_string())
 }
 
 fn topic() -> String {
@@ -335,9 +335,9 @@ mod tests {
 
     #[test]
     fn the_url_is_split_into_a_socket_address() {
-        let base = "http://10.10.10.217:7420";
+        let base = "http://127.0.0.1:7420";
         let hostport = base.trim_start_matches("http://").trim_end_matches('/');
-        assert_eq!(hostport, "10.10.10.217:7420");
+        assert_eq!(hostport, "127.0.0.1:7420");
         assert!(hostport.parse::<std::net::SocketAddr>().is_ok());
     }
 

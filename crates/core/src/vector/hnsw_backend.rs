@@ -12,7 +12,7 @@
 //! `O(n log n × d)` rebuild on every insert) is inspired by a read-only
 //! reference copy of a prior `hnsw_rs`-based vector index implementation,
 //! kept at
-//! `../../docs/agent-memory/prior-art/orki-vector_index.rs.reference`
+//! `../../docs/agent-memory/prior-art/demo-repo-vector_index.rs.reference`
 //! (relative to this crate's root, `crates/core/`). Per this
 //! workspace's hard constraint (see `CLAUDE.md`), that reference copy is
 //! never compiled or imported — `HnswBackend` below is an **independent

@@ -120,6 +120,6 @@ status script). `[guard]` criteria hold before and after.
 
 ## Rollback
 
-Revert `deploy/cron/amem-daily-status.sh` to its previous revision and reinstall it on lnx
+Revert `deploy/cron/amem-daily-status.sh` to its previous revision and reinstall it on host
 (`~/.local/bin/amem-daily-status.sh`). No data, store, service, or cron change is involved, so rollback is a
 one-file copy with no restart.

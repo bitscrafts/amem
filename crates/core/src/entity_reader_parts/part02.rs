@@ -188,14 +188,14 @@ mod tests {
     fn neighbours_match_code_nodes_with_uppercase_keys() {
         use crate::entity_graph::RelationRecord;
         let rel = RelationRecord {
-            source: "orki-ng:crates/x/src/a.rs::Store".into(),
-            target: "orki-ng:crates/x/src/a.rs::Store::open".into(),
+            source: "demo-repo:crates/x/src/a.rs::Store".into(),
+            target: "demo-repo:crates/x/src/a.rs::Store::open".into(),
             description: "contains".into(),
             kind: "contains".into(),
             ..Default::default()
         };
         let n = neighbours(
-            "orki-ng:crates/x/src/a.rs::Store::open",
+            "demo-repo:crates/x/src/a.rs::Store::open",
             std::slice::from_ref(&rel),
             10,
         );

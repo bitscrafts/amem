@@ -2,11 +2,11 @@
 # verify-graph-lane-in-production.sh — is the MCP graph_lane tool live on the DEPLOYED service?
 # Drives the MCP transport (/mcp, same listener as /v1/*) against production, read-only.
 set -uo pipefail
-URL="http://10.10.10.217:7420/mcp"   # ONE listener: /v1/* and /mcp share the port
+URL="http://192.0.2.10:7420/mcp"   # ONE listener: /v1/* and /mcp share the port
 H=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream')
 
 echo "== production MCP surface  $(date -u +%Y%m%dT%H%M%SZ)"
-echo "   health: $(curl -s -m 10 http://10.10.10.217:7420/v1/health | python3 -c 'import json,sys;b=json.load(sys.stdin)["build"];print(b["build_id"],"dirty="+str(b["git_dirty"]))' 2>/dev/null)"
+echo "   health: $(curl -s -m 10 http://192.0.2.10:7420/v1/health | python3 -c 'import json,sys;b=json.load(sys.stdin)["build"];print(b["build_id"],"dirty="+str(b["git_dirty"]))' 2>/dev/null)"
 echo
 
 INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"verify","version":"1"}}}'

@@ -1,5 +1,7 @@
 # Functional-module refactor plan — splitting `agent-memory-core` (2026-12-16)
 
+> **Status: current plan (2026-12-16).** Proposal for the functional-module refactor (WP-7); not yet started. Tracked as ARCH-001/ARCH-002.
+
 Companion to
 [`2026-12-16-crates-architecture-analysis.md`](2026-12-16-crates-architecture-analysis.md)
 (findings A1–A7) and `docs/ops/PRODUCTION-READY-ROADMAP-2026-12-16.md` (WP-7). Goal: turn the

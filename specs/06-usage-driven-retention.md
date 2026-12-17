@@ -140,7 +140,7 @@ R13 is the acceptance control (four shapes of over-application). R9/R10 are the 
 
 **E2 — exercises the change:** `--inject 200 --seed 42`. Required: injected items' mean hit rank improves vs E1-after; un-injected items' classification unchanged item-for-item (diff count **0**); overall unreachable rate not higher.
 
-**E3 — gates:** `cargo test --workspace`; clippy ≤ 29; fmt ≤ HEAD; `git status --short crates/orki/` empty.
+**E3 — gates:** `cargo test --workspace`; clippy ≤ 29; fmt ≤ HEAD; `git status --short crates/demo-repo/` empty.
 
 ---
 
@@ -173,7 +173,7 @@ State which existing tests changed and why. `search.rs:266-368` tests and `an_un
 - [ ] `cargo test --workspace --quiet 2>&1 | grep -cE "^test result: (ok|FAILED)" | awk '$1 >= 29 {exit 0} {exit 1}'`
 - [ ] `cargo clippy --workspace --all-targets 2>&1 | grep -cE "^warning|^error" | awk '$1 <= 29 {exit 0} {exit 1}'`
 - [ ] `cargo fmt --all -- --check 2>&1 | grep -c "^Diff in"` ≤ HEAD count (record both)
-- [ ] `git status --short crates/orki/` empty; `git diff --quiet -- specs/`
+- [ ] `git status --short crates/demo-repo/` empty; `git diff --quiet -- specs/`
 
 Prose: raw output of every command; E1 before/after with sha256 + USAGE row count; E2 breakdown with untouched diff count; the three mutations (confirm each compiled); existing tests changed or "none"; measured worst-case `effective_half_life` on the copy.
 
@@ -188,7 +188,7 @@ Prose: raw output of every command; E1 before/after with sha256 + USAGE row coun
 - G7 don't touch `retrieve_for_topic`/`retrieve_by_tag`.
 - G8 never open the live data dir; `--inject` writes only to the copy.
 - G9 no new dep, no LLM, no second store, no four-float vector.
-- G10 never modify/import/reference `crates/orki/`.
+- G10 never modify/import/reference `crates/demo-repo/`.
 - G11 raw output, never summed totals.
 
 Error handling: `read_usage_batch` failure on the **query** path → log, fall back to None (today's behaviour). On the **archival** path → fail loudly (`?`); silent fallback would archive items usage should have saved (KNOWLEDGE-PRESERVATION). Comment the asymmetry at both sites. Future `last_read` (skew): no panic, counts as recent, mult ≤ 5. `u32::MAX` counts: no overflow, clamp holds.
@@ -213,5 +213,5 @@ Error handling: `read_usage_batch` failure on the **query** path → log, fall b
 | `crates/core/src/README.md` | one line: decay clock = last touch |
 | `docs/ops/MEASUREMENT-HARNESS.md` | record E1/E2 |
 
-Not modified: `types.rs`, the three existing decay fns, `retrieve_for_topic`/`retrieve_by_tag`, `MemoryService` (no trait change; the `consolidate_parity.rs` stub needs no change), cron, `crates/server/`, `crates/mcp/`, `specs/`, `HANDOFF.md`, `crates/orki/`.
+Not modified: `types.rs`, the three existing decay fns, `retrieve_for_topic`/`retrieve_by_tag`, `MemoryService` (no trait change; the `consolidate_parity.rs` stub needs no change), cron, `crates/server/`, `crates/mcp/`, `specs/`, `HANDOFF.md`, `crates/demo-repo/`.
 ````

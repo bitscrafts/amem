@@ -14,8 +14,8 @@ mod tests {
         assert_eq!(graph_key("Redb"), "redb");
         assert_eq!(graph_key("Agent-Memory Service"), "agent-memory service");
         assert_eq!(
-            graph_key("orki-ng:crates/orki-graph/src/cache.rs::Widget"),
-            "orki-ng:crates/orki-graph/src/cache.rs::Widget"
+            graph_key("demo-repo:crates/demo-repo-graph/src/cache.rs::Widget"),
+            "demo-repo:crates/demo-repo-graph/src/cache.rs::Widget"
         );
         assert_eq!(
             graph_key("demo:crates/demo/src/gadgets.rs::gadgets::widget"),

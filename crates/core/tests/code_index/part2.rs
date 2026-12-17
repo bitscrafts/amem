@@ -296,7 +296,7 @@ fn the_integrity_check_finds_a_relation_whose_endpoint_is_not_an_entity() {
 
 #[test]
 fn a_case_of_edge_is_only_written_when_its_enum_entity_exists() {
-    // OPS-020 on orki-ng found 3 dangling `case_of` edges: an enum declared inside a function body has no
+    // OPS-020 on demo-repo found 3 dangling `case_of` edges: an enum declared inside a function body has no
     // entity (fn-local items are not symbols) but its variants produced a case site. The edge must not be
     // written at all.
     let repo = tmp("repo-local-enum");

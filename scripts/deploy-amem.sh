@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploy amem to lnx: build the release binary (since 2026-12-15), prove what it contains, swap it in atomically, restart, and verify the
+# Deploy amem to host: build the release binary (since 2026-12-15), prove what it contains, swap it in atomically, restart, and verify the
 # surfaces that matter. Supersedes `deploy-amem-heal.sh`, which was written for one heal and hard-codes its name.
 #
 # WHY EACH STEP IS HERE (all measured, none decorative):
@@ -11,7 +11,7 @@
 #   4. scp to `.new` then mv    — `mv` within the same filesystem is atomic, so the service never sees a half-written
 #                                 binary; scp straight onto the live path does.
 #   5. restart via systemctl --user
-#                               — the unit is a USER unit on lnx: `systemctl status amem` at system scope says
+#                               — the unit is a USER unit on host: `systemctl status amem` at system scope says
 #                                 "could not be found", which is how a deploy gets skipped on a false negative.
 #   6. verify the service      — health answers, `vector_index.phase` is reported, and the graph answers a real query.
 #                                 A restart that returns 0 is not a deployment.
@@ -24,7 +24,7 @@
 set -uo pipefail
 
 REPO="${AMEM_REPO:-/projects/amem}"
-HOST="${AMEM_HOST:-mvcorrea@lnx}"
+HOST="${AMEM_HOST:-user@host}"
 BIN_NAME="amem"
 # The remote path must be ABSOLUTE for `scp` (which does not expand `$HOME`) while still being resolved on the
 # remote side (2026-12-15). It used to be the literal string `\$HOME/.local/bin/amem`: the ssh steps expanded it

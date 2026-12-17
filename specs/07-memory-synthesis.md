@@ -34,10 +34,10 @@
 
 ### Brief premises corrected
 1. **"A new `type:` tag must be registered in `half_life_for` or it falls to the default"** — true as a rule, but `type:synthesis` **is already registered** at 180 d (`search.rs:109`). This spec adds **no** ladder entry and **forbids** editing it (G5).
-2. **"Free/local tier"** — `nemotron-3-nano:30b-cloud` is **hosted** (Ollama Cloud), not local. It is free *by measurement*: 30 calls moved its `request_count` +30 and the usage bar 0.0 (`docs/ops/OLLAMA-CLOUD-COST-AND-LIMITS.md:11-53`). That is an observed provider behaviour, not a contract; R14 re-checks it. `llm-config.json` lives in the lnx data dir and **could not be read from this host** — its model is asserted by the brief, not verified here.
+2. **"Free/local tier"** — `nemotron-3-nano:30b-cloud` is **hosted** (Ollama Cloud), not local. It is free *by measurement*: 30 calls moved its `request_count` +30 and the usage bar 0.0 (`docs/ops/OLLAMA-CLOUD-COST-AND-LIMITS.md:11-53`). That is an observed provider behaviour, not a contract; R14 re-checks it. `llm-config.json` lives in the host data dir and **could not be read from this host** — its model is asserted by the brief, not verified here.
 3. **"The `plans_held` pattern"** — `plans_held` is the cron summary's name for `plans_not_auto_applicable`; the persisted inbox counter is `plans_held_inbox`, and its writer **drops a failed write silently**: `if store.store_item(&item).is_ok() { plans_held_inbox += 1 }` (`consolidate.rs:1518-1520`). The pattern cited as the model for "nothing silently dropped" is itself a silent drop. This spec does not copy it (R10 counts write failures) and does not fix it (out of scope — recommend a register entry).
 4. **"Every item is a single fact or a ledger row"** — not quite: LLM `merge` plans write items whose content is the union of two sources (`apply_merge`, `consolidate.rs:448-492`). They combine, they do not generalise, so the capability is still absent. Worse, `apply_merge` writes via `store.store_item` (`:486`), so **the merged content is never re-embedded or re-indexed** — BM25 and the vector lane keep serving the canonical item's *old* text. Out of scope here; recommend a register entry.
-5. The first brief put the gate cron at `45 3 * * *`, the resume brief at `45 5 * * *`. The crontab is on lnx and was not readable from here; neither value is load-bearing for this spec.
+5. The first brief put the gate cron at `45 3 * * *`, the resume brief at `45 5 * * *`. The crontab is on host and was not readable from here; neither value is load-bearing for this spec.
 6. **Measurement trap the brief did not name:** a synthesis carries unique tags (`cites:<key>`), which `candidate_terms` takes whole as the item's rarest terms ⇒ each synthesis is a near-guaranteed HIT for its own probe. Adding N syntheses **lowers the gate's `unreachable_rate` by construction**. Any before/after claim must hold the probed population fixed (R15).
 
 ---
@@ -185,7 +185,7 @@ Pure rows: `synthesis.rs` `mod tests`. Integration rows: new `crates/core/tests/
 
 ## Evidence (Part B; raw output only)
 
-**Copy (mandatory):** from lnx, `/home/mvcorrea/.local/share/amem/data/rest` — refuse unless `agent-memory.redb` ≥ 17,379,328 bytes (C62; the retired container path holds an 8,957,952-byte **different** corpus). Copy `.redb` + `fulltext/` + `llm-config.json` together (gate script header). `sha256sum` the `.redb` before and after. Never open the live dir. **If no copy is obtainable, STOP and report — do not substitute a synthetic corpus.**
+**Copy (mandatory):** from host, `~/.local/share/amem/data/rest` — refuse unless `agent-memory.redb` ≥ 17,379,328 bytes (C62; the retired container path holds an 8,957,952-byte **different** corpus). Copy `.redb` + `fulltext/` + `llm-config.json` together (gate script header). `sha256sum` the `.redb` before and after. Never open the live dir. **If no copy is obtainable, STOP and report — do not substitute a synthetic corpus.**
 
 - **E0 — instrument check (C63):** on the copy, run `no_loss_gate` (existing example) and `synthesis_probe` P0. Their `unreachable_rate` and counts must be **identical** (same code path, embedder, k=10, terms=2). Report beside the gate's calibration `0.129771 / 1179`, explaining any difference by corpus date only. If E0 disagrees, STOP: the new instrument is not the gate.
 - **E1 — dry run:** `synthesis_probe <copy> --dry-run`. Paste the full cluster list and counters. No LLM call (confirm the model's `request_count` unchanged or state that it could not be read).
@@ -216,7 +216,7 @@ Pure rows: `synthesis.rs` `mod tests`. Integration rows: new `crates/core/tests/
 - [ ] `cargo clippy --workspace --all-targets 2>&1 | grep -cE "^warning|^error" | awk '$1 <= 29 {exit 0} {exit 1}'` — (N4)
 - [ ] `cargo fmt --all -- --check 2>&1 | grep -c "^Diff in" | awk '$1 <= 166 {exit 0} {exit 1}'` — (N4)
 - [ ] `git diff --quiet HEAD -- specs/ && [ -z "$(git status --short specs/ | grep -v '^?? specs/07-')" ]` — no existing spec edited
-- [ ] `! git diff --name-only HEAD | grep -qE "^crates/orki/"`
+- [ ] `! git diff --name-only HEAD | grep -qE "^crates/demo-repo/"`
 
 ## Exit Criteria — Part B
 
@@ -255,7 +255,7 @@ Pure rows: `synthesis.rs` `mod tests`. Integration rows: new `crates/core/tests/
 - **G8 — no graph retrieval lane, no change to `retrieve_semantic` ranking.** C48 is closed.
 - **G9 — no paid model, no call outside consolidation, no raise of `MAX_SYNTHESIS_CALLS_PER_RUN` via request options.**
 - **G10 — never open the live data dir;** evidence on copies only. If no copy is obtainable, STOP.
-- **G11 — never modify, import or reference `crates/orki/`.**
+- **G11 — never modify, import or reference `crates/demo-repo/`.**
 - **G12 — do NOT fix the pre-existing silent drop at `consolidate.rs:1518` or the unindexed merge write at `:486`** — report them; they are separate register entries.
 - **G13 — raw output, never summed totals** (the cron's `synth_rejected` display sum is the single exception, R16).
 - **G14 — test artefacts under `_tmp/`** via `test_support.rs`; no absolute paths.
@@ -294,4 +294,4 @@ Supersession / refreshing a synthesis when its sources change; archiving or flag
 | `crates/core/examples/synthesis_probe.rs` | B | new (R17) |
 | `docs/ops/MEASUREMENT-HARNESS.md` | B | record E0–E2 |
 
-**Not modified**: `types.rs`, `search.rs`, `fulltext.rs`, `eval.rs`, `store/`, `ConsolidationEnhancer` trait, `deploy/no-loss-gate.sh`, `crates/core/examples/no_loss_gate.rs`, existing specs, `HANDOFF.md`, `crates/orki/`.
+**Not modified**: `types.rs`, `search.rs`, `fulltext.rs`, `eval.rs`, `store/`, `ConsolidationEnhancer` trait, `deploy/no-loss-gate.sh`, `crates/core/examples/no_loss_gate.rs`, existing specs, `HANDOFF.md`, `crates/demo-repo/`.

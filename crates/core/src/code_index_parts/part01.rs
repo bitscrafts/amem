@@ -130,7 +130,7 @@ pub fn index_repo(store: &RedbStore, root: &Path, repo: &str) -> Result<IndexRep
     let mut shas: BTreeMap<String, String> = BTreeMap::new();
     let mut reused = 0usize;
     // Read + hash every file (the I/O), then PARSER the changed ones in parallel (the CPU): measured on
-    // orki-ng, reading+hashing 316 files is 51 ms and the syn parse is 303 ms single-threaded.
+    // demo-repo, reading+hashing 316 files is 51 ms and the syn parse is 303 ms single-threaded.
     let mut to_parse: Vec<(String, String, Vec<u8>)> = Vec::new();
     for rel in &rels {
         let full = root.join(rel);

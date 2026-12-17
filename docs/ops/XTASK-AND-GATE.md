@@ -25,6 +25,12 @@ Run it as `cargo xtask <task>`.
 `test_task.rs` requires the four landmark markers listed above; a run that does not reach them
 is refused as anti-vacuity.
 
+
+`canary` reads `AMEM_URL` (default `http://127.0.0.1:7420`), `AMEM_TOPIC` (default `workspace`) and the
+bearer token from `AGENT_MEMORY_BEARER_TOKEN` or `AGENT_MEMORY_TOKEN_FILE` (default
+`~/.hermes/amem-bearer`). No host is hard-coded; on a deployment where the service is not on
+loopback, pass `AMEM_URL` to the gate.
+
 ## Why these rules exist
 
 - **A gate is only real once falsified.** `cargo xtask falsify` proves each gate refuses a

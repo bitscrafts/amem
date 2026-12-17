@@ -541,7 +541,7 @@ also prints a `reader (on record)` row with C +0.375 and A +0.350. The cost colu
 
   `/projects/_tmp/g5-rerun/verdict.json` is only moved and restored by `g5-arm-run.sh`, sha-verified.
 - **G5 — the live store is READ-ONLY.** All work runs on a `mktemp -d` copy under `/projects/_tmp/`. Never
-  open `~/.local/share/amem*` or the lnx store. Never write into `/projects/_tmp/c48-corpus` itself: copy it.
+  open `~/.local/share/amem*` or the host store. Never write into `/projects/_tmp/c48-corpus` itself: copy it.
 - **G6 — report raw output, never summed totals.**
 - **G7 — do NOT touch the query path's base retrieval** (N1), `17-order-parity.py`, or `entity_reader.rs`.
 - **G8 — do NOT tune to the bar.** Cap defaults, `k_lane = 4`, the material format and the R12 rule are
@@ -593,4 +593,4 @@ also prints a `reader (on record)` row with C +0.375 and A +0.350. The cost colu
 - `specs/checks/17-order-parity.py`
 - `deploy/hermes/agent-memory-pre.sh` (the hook gets `DEFAULT_HOPS` by omission)
 - every `Cargo.toml`
-- `crates/orki/`
+- `crates/demo-repo/`

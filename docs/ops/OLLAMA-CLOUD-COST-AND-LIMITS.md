@@ -127,7 +127,7 @@ the bar, or read the model counts.
 ## Operational notes
 
 - **Where to look**: `curl -s -H "Authorization: Bearer $KEY" https://ollama.com/api/usage`.
-  Key in `~/.config/amem/llm-key.env` (mode 600) on lnx — never print it.
+  Key in `~/.config/amem/llm-key.env` (mode 600) on host — never print it.
 - **Anthropic is different**: the Claude Code subscription has no equivalent API;
   usage is dashboard-only. See `hermes/rules/ollama-usage-api-vs-anthropic-subscription-no-api`.
 

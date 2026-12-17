@@ -498,7 +498,7 @@ truth value, and the resulting default.
   - `/projects/_tmp/g5-rerun/*`, except through `g5-arm-run.sh`'s sha-verified move and restore
   - `~/.hermes/state/amem-access.log` (read-only)
 - **G5 — the live store is READ-ONLY.** Replay and dumps run on a `mktemp -d` copy of
-  `/projects/_tmp/c48-corpus` under `/projects/_tmp/`. Never open `~/.local/share/amem*` or the lnx store.
+  `/projects/_tmp/c48-corpus` under `/projects/_tmp/`. Never open `~/.local/share/amem*` or the host store.
 - **G6 — report raw output, never summed totals.**
 - **G7 — do NOT touch the query path's base retrieval** (N1), `17-order-parity.py`, `entity_reader.rs`, or
   the `graph-context` route.
@@ -557,4 +557,4 @@ truth value, and the resulting default.
 - the spec-26 scripts `g5-arm-run.sh`, `g5-arm-verdict.py` and `26h-*` (used, not edited)
 - every `Cargo.toml`
 - `~/.hermes/**`
-- `crates/orki/`
+- `crates/demo-repo/`

@@ -7,7 +7,7 @@
 # injected items (graph-only key set was empty). If that is still true, running agents proves nothing.
 set -uo pipefail
 HOOK="$HOME/.hermes/hooks/agent-memory-pre.sh"
-URL="http://10.10.10.217:7420"
+URL="http://192.0.2.10:7420"
 Q="${1:-certify which memory item links the concept graph findings to the consolidation work}"
 ctx(){ jq -n --arg m "$Q" '{hook_event_name:"pre_llm_call", extra:{user_message:$m, task_id:"preflight", turn_id:"t1", is_first_turn:"true"}}' \
        | AGENT_MEMORY_GRAPH_IN_CONTEXT="$1" bash "$HOOK" 2>/dev/null \

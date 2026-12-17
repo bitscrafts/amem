@@ -12,7 +12,7 @@
 #
 # INSTALL LOCATION — deliberately ~/.local/share/systemd/user, NOT
 # ~/.config/systemd/user. See the precedence explanation in the phase-1
-# notes (docs/ops/LNX-NATIVE-CUTOVER.md): the ~/.local path sits BELOW the
+# notes (docs/ops/HOST-NATIVE-CUTOVER.md): the ~/.local path sits BELOW the
 # quadlet generator, so a unit here does not shadow the container's unit
 # and the cutover stays explicit.
 Description=amem — agent memory, one process (REST + MCP)
@@ -105,7 +105,7 @@ EnvironmentFile=-%h/.config/amem/bearer.env
 
 # Hosts accepted by the MCP transport's DNS-rebinding guard (`Host` header). Loopback is always
 # allowed in code; these are the extra names this host is reached by.
-Environment=AGENT_MEMORY_ALLOWED_HOSTS=10.10.10.217,lnx,localhost,127.0.0.1,::1
+Environment=AGENT_MEMORY_ALLOWED_HOSTS=192.0.2.10,host,localhost,127.0.0.1,::1
 
 # The concept graph is ~1.1 GB and is loaded at start; the container used a
 # 60s health start period for the ONNX model. Give startup the same headroom.

@@ -29,9 +29,9 @@ mod scope_tests {
             vec![
                 ent("amem", &["workspace/decisions/amem"]),
                 ent("redb", &["amem/findings/redb"]),
-                ent("orki", &["workspace/decisions/orki"]),
+                ent("demo-repo", &["workspace/decisions/demo-repo"]),
             ],
-            vec![rel("amem", "redb", 0.9), rel("amem", "orki", 0.4)],
+            vec![rel("amem", "redb", 0.9), rel("amem", "demo-repo", 0.4)],
         )
     }
 
@@ -43,7 +43,7 @@ mod scope_tests {
         assert_eq!(scoped.in_scope, 0);
         assert!(scoped.entities.is_empty());
         let ws = scope_graph(&e, &r, "workspace", ScopeMode::Topic);
-        assert_eq!(ws.in_scope, 2, "amem and orki carry workspace items");
+        assert_eq!(ws.in_scope, 2, "amem and demo-repo carry workspace items");
     }
 
     #[test]
@@ -51,10 +51,10 @@ mod scope_tests {
         let (e, r) = graph();
         let s = scope_graph(&e, &r, "workspace", ScopeMode::Topic);
         let names: Vec<&str> = s.entities.iter().map(|x| x.name.as_str()).collect();
-        assert_eq!(names, vec!["amem", "orki"]);
-        // amem→redb is dropped because redb is out of scope; amem→orki survives.
+        assert_eq!(names, vec!["amem", "demo-repo"]);
+        // amem→redb is dropped because redb is out of scope; amem→demo-repo survives.
         assert_eq!(s.relations.len(), 1);
-        assert_eq!(s.relations[0].target, "orki");
+        assert_eq!(s.relations[0].target, "demo-repo");
         assert_eq!((s.in_scope, s.total), (2, 3));
     }
 
@@ -70,7 +70,7 @@ mod scope_tests {
         assert_eq!(s.relations.len(), 2);
         // in-topic first, so a small `k` sees the topic before the rest
         assert_eq!(s.entities[0].name, "amem");
-        assert_eq!(s.entities[1].name, "orki");
+        assert_eq!(s.entities[1].name, "demo-repo");
         assert_eq!(s.entities[2].name, "redb");
     }
 

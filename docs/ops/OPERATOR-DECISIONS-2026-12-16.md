@@ -1,5 +1,7 @@
 # Operator decisions — 2026-12-16 (the 6 open questions of the closing round)
 
+> **Status: reference (dated record).** Kept for provenance; it describes the state at its own date, not the current system — see `docs/INDEX.md` for the catalogue and `HANDOFF.md` for current state.
+
 The operator was given six open questions with options; the decisions below are his (message of
 2026-12-16, same day): Q2 option 1, Q1 option 1 with option 2 **recorded for a future test**, Q3 option 1,
 Q4–Q6 "follow the suggestions". Everything here is English (HARD RULE 0j); quotations are verbatim.

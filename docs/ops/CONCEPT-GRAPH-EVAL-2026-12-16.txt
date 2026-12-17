@@ -3,11 +3,11 @@ question	amem/findings/g5-verdict-fail-plus-0.44-vs-0.50-bar-do-not-wire-the-ent
 LOST	agent-memory/benchmark/conflict-detector-3800-to-18-deployed	How many conflicts were left once the resolution was deployed in production?
 question	agent-memory/benchmark/conflict-detector-3800-to-18-deployed	base_hit	true	related_hit	false	overlap	0.60
 question	efr32mg24/sysrtc-running-before-ble-stack-2026-11-17	base_hit	true	related_hit	true	overlap	0.40
-question	hermes-lnx-optimization/fix/laguna-131k-context	base_hit	false	related_hit	false	overlap	0.50
-LOST	hermes-lnx-optimization/validation/laguna-not-agentic-coder	Was Laguna 2.1B judged usable as a code-writing workhorse?
-question	hermes-lnx-optimization/validation/laguna-not-agentic-coder	base_hit	true	related_hit	false	overlap	0.10
-LOST	hermes-lnx-optimization/validation/benchmark-corrected	Why were the ds4-bench autonomy numbers thrown out?
-question	hermes-lnx-optimization/validation/benchmark-corrected	base_hit	true	related_hit	false	overlap	0.00
+question	hermes-host-optimization/fix/laguna-131k-context	base_hit	false	related_hit	false	overlap	0.50
+LOST	hermes-host-optimization/validation/laguna-not-agentic-coder	Was Laguna 2.1B judged usable as a code-writing workhorse?
+question	hermes-host-optimization/validation/laguna-not-agentic-coder	base_hit	true	related_hit	false	overlap	0.10
+LOST	hermes-host-optimization/validation/benchmark-corrected	Why were the ds4-bench autonomy numbers thrown out?
+question	hermes-host-optimization/validation/benchmark-corrected	base_hit	true	related_hit	false	overlap	0.00
 question	hermes/rules/amem-context-trap-fixed-2026-09-19	base_hit	true	related_hit	true	overlap	0.70
 question	hermes/rules/amem-per-interaction-ledger-2026-09-19	base_hit	true	related_hit	true	overlap	0.50
 question	pi-usage/diagnosis/looping-back-to-prompt-context-exhaustion	base_hit	false	related_hit	false	overlap	0.60

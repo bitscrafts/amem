@@ -1,5 +1,7 @@
 # Graph insights — CONSUMPTION certification (2026-09-28)
 
+> **Status: analysis (dated record).** Kept for provenance; it describes the state at its own date, not the current system — see `docs/INDEX.md` for the catalogue and `HANDOFF.md` for current state.
+
 **Question asked:** are graph insights *consumed* by Hermes (or pi / Claude), or only injected?
 
 **Answer: INJECTION is certified. CONSUMPTION is NOT certifiable today — and the measurement says exactly

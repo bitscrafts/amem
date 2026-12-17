@@ -3,7 +3,7 @@
 #
 # WHY THIS IS NOT `amem-job@amem-metrics-append.sh.service` ANY MORE
 #
-# That template's `ExecStart=/home/mvcorrea/.local/bin/%i` runs a bare program
+# That template's `ExecStart=~/.local/bin/%i` runs a bare program
 # name, which worked while this job was a shell script. It is now a SUBCOMMAND of
 # the binary, so it needs arguments — `amem metrics --append` — and a template
 # that takes `%i` as an executable path cannot express that.
@@ -24,7 +24,7 @@ After=amem.service
 Type=oneshot
 Environment=AMEM_STATE_DIR=%h/.local/state/amem
 Environment=AMEM_METRICS_LOG=%h/.local/state/amem/metrics.jsonl
-ExecStart=/home/mvcorrea/.local/bin/amem metrics --append
+ExecStart=~/.local/bin/amem metrics --append
 # A job that overlaps the next tick would race the consolidate (redb is
 # single-writer). Refuse rather than queue: a skipped run is visible, a
 # concurrent one is corruption.

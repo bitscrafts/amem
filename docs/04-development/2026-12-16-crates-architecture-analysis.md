@@ -1,5 +1,7 @@
 # Crates-folder architecture analysis (2026-12-16)
 
+> **Status: current analysis (2026-12-16).** Describes the crates folder and its proposed target; proposals are tracked as ARCH-001/ARCH-002 in `docs/ops/QUEUE-MASTER.md`.
+
 Scope: every crate under `crates/` plus `xtask/` at commit `14bbb99` (after the 450-line
 compliance pass). Numbers are counted from the tree (`wc -l` over `*.rs`, `pub fn` count on
 `src/`, `#[cfg(feature` attributes). This is an analysis and a set of proposals; nothing here is

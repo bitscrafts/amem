@@ -136,7 +136,7 @@ flowchart TD
 - **G4 — do NOT regenerate a pinned fixture.**
 - **G5 — no hardcoded absolute paths.** Test artefacts under `agent-memory-core/_tmp/tests/` via `test_support::tmp_workspace`, never system `/tmp`.
 - **G6 — report raw output, never summed totals.**
-- **G7 — amem only.** Do NOT read, import, depend on, or copy code from any other project. `crates/orki/` is never imported, referenced, or edited. Do NOT revert the `Cargo.toml` feature choices (`rustls-tls`, `hf-hub-rustls-tls`, `ort-download-binaries`) — the build breaks without them.
+- **G7 — amem only.** Do NOT read, import, depend on, or copy code from any other project. `crates/demo-repo/` is never imported, referenced, or edited. Do NOT revert the `Cargo.toml` feature choices (`rustls-tls`, `hf-hub-rustls-tls`, `ort-download-binaries`) — the build breaks without them.
 
 ### Error handling expectations
 
@@ -156,7 +156,7 @@ flowchart TD
 | `agent-memory-server/src/routes/consolidate.rs` | expose the three new report fields (R3, R6) |
 | `agent-memory-mcp/src/tools.rs` | include the new fields in the consolidate tool's summary if it enumerates report fields (R3) |
 
-**Not modified**: `tokenize`/`extract_concepts` semantics, the decay formula, `store_item_impl`, any redb schema/table, `crates/orki/`, `Cargo.toml` features, `specs/`.
+**Not modified**: `tokenize`/`extract_concepts` semantics, the decay formula, `store_item_impl`, any redb schema/table, `crates/demo-repo/`, `Cargo.toml` features, `specs/`.
 
 ---
 
@@ -171,9 +171,9 @@ flowchart TD
 Observed on 2026-09-20 against the deployed host and the source; not inferred.
 
 - **P1 — the MCP server has two modes, chosen by one env var.** `agent-memory-mcp/src/main.rs:42` reads `AGENT_MEMORY_REST_URL`: when **set** it constructs `AgentMemoryClient` (**proxy mode** — every tool call is forwarded to REST over HTTP, so both processes share the single REST-owned redb); when **unset** it opens **its own** redb at `AGENT_MEMORY_DATA_DIR` (**local mode**).
-- **P2 — the deployed unit selects local mode.** `deploy/systemd/agent-memory-mcp.service:27` sets `AGENT_MEMORY_DATA_DIR` and does **not** set `AGENT_MEMORY_REST_URL`. Live process env confirms only `AGENT_MEMORY_DATA_DIR=/home/mvcorrea/.local/share/amem/data/mcp`.
+- **P2 — the deployed unit selects local mode.** `deploy/systemd/agent-memory-mcp.service:27` sets `AGENT_MEMORY_DATA_DIR` and does **not** set `AGENT_MEMORY_REST_URL`. Live process env confirms only `AGENT_MEMORY_DATA_DIR=~/.local/share/amem/data/mcp`.
 - **P3 — the two stores are separate and the MCP one is empty.** `data/mcp/agent-memory.redb` = 1,589,248 bytes; `data/rest/agent-memory.redb` = 8,957,952 bytes. Live: `tools/call catalog_memory` returns `[]` for **every** topic tried (`workspace`, `agent-memory`, `hermes`, `pii`, `pidag`, `research`, `insights`, `infrastructure`). A probe written through `store_insight` returned `{"stored":true}` and then appeared in that store's catalog — and a REST `DELETE` of the same key returned **404**. So an MCP client on `:7421` reads zero of the ~437 REST items and its writes are invisible to every other consumer.
-- **P4 — nothing consumes `:7421` today**, which is why the harm is latent rather than active: no config anywhere references port 7421; `pi` uses `AGENT_MEMORY_URL=http://10.10.10.217:7420` (REST); the Hermes agent-memory integration is a separate Python bridge (`/root/.hermes/hooks/agent-memory-mcp.py`) that also speaks REST on 7420.
+- **P4 — nothing consumes `:7421` today**, which is why the harm is latent rather than active: no config anywhere references port 7421; `pi` uses `AGENT_MEMORY_URL=http://192.0.2.10:7420` (REST); the Hermes agent-memory integration is a separate Python bridge (`/root/.hermes/hooks/agent-memory-mcp.py`) that also speaks REST on 7420.
 - **P5 — the MCP tool silently drops options REST accepts.** Live `tools/list` shows `consolidate_memory` advertising only `archive_grace_days, decay_floor, half_life_days, merge_similarity_threshold, recalibrate_quantizer`. It omits `rescore_importance`, `cosine_merge_threshold`, `cosine_llm_threshold`, `llm_config`, `disable_llm` — all of which `agent-memory-server/src/routes/consolidate.rs` **does** accept. The input struct (`agent-memory-mcp/src/tools.rs:175-195`) has no `deny_unknown_fields`, so a caller passing `rescore_importance` is silently ignored rather than rejected — the two surfaces would disagree silently even once they shared a store.
 - **P6 — the merge seam already exists and needs no new abstraction.** `agent-memory-mcp/src/lib.rs:44` is `pub fn build_router(memory: Arc<dyn MemoryService>, bearer_token: Option<String>) -> axum::Router`, returning `Router::new().nest_service("/mcp", service)` (`:65`). `agent-memory-server/src/state.rs:20-33` already holds `pub memory: Arc<dyn MemoryService>` on a `#[derive(Clone)]` `AppState`, and `agent-memory-server/src/main.rs:24-32` already coerces to exactly that type before building its router. **Both crates already depend on `axum` 0.7** (workspace `Cargo.toml:44`). So mounting the MCP router onto the REST router over the *same* `Arc` requires no new trait, no new state type, and no new dependency.
 - **P7 — feature gating is the one real trap.** `ConsolidateOptions` gates `llm_config` and `disable_llm` behind `#[cfg(feature = "llm")]` (`agent-memory-core/src/consolidate.rs`). `agent-memory-server/Cargo.toml:10` enables `["fastembed-onnx", "llm"]`; `agent-memory-mcp/Cargo.toml:10` enables `["fastembed-onnx", "client"]` — **no `llm`**. An implementer who mirrors the REST DTO field-for-field in `tools.rs` without also enabling the feature gets a compile error on the two gated fields and may "fix" it by dropping them, silently re-creating P5.
@@ -314,4 +314,4 @@ All Phase-1 guardrails G1–G7 apply unchanged, plus:
 | `deploy/systemd/*.service` | one unit for `amem`; retire the mcp unit (deployment step, orchestrator-owned) |
 | `deploy/systemd/README.md`, `docs/ops/*` | document the single-process topology and the retired store |
 
-**Not modified (Phase 2)**: any redb schema/table, the `data/mcp/` and `data/rest/` directories on disk, `ConsolidateOptions`'s derives, `tokenize`/`extract_concepts`, the decay formula, the bearer-token middleware semantics, `crates/orki/`, the `Cargo.toml` TLS features, `specs/`.
+**Not modified (Phase 2)**: any redb schema/table, the `data/mcp/` and `data/rest/` directories on disk, `ConsolidateOptions`'s derives, `tokenize`/`extract_concepts`, the decay formula, the bearer-token middleware semantics, `crates/demo-repo/`, the `Cargo.toml` TLS features, `specs/`.

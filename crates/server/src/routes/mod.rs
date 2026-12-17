@@ -216,7 +216,7 @@ fn maybe_register_code_routes(router: Router<AppState>) -> Router<AppState> {
     use axum::extract::DefaultBodyLimit;
     use axum::routing::{delete, get, post};
     // A first index of a 316-file repo sends ALL its facts in one POST and exceeds axum's 2 MiB default
-    // (measured 2026-12-15: `413 Payload Too Large` on orki-ng). 64 MiB is a bounded ceiling well above what a
+    // (measured 2026-12-15: `413 Payload Too Large` on demo-repo). 64 MiB is a bounded ceiling well above what a
     // repo of that size sends; the route is behind the same bearer auth as every other /v1 route.
     router.merge(
         Router::new()

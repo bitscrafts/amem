@@ -1,5 +1,7 @@
 # Codebase audit — reachability of every public function
 
+> **Status: review (dated record).** Kept for provenance; it describes the state at its own date, not the current system — see `docs/INDEX.md` for the catalogue and `HANDOFF.md` for current state.
+
 **2026-09-24** · verified against the tree at `2284d80` · tool: `deploy/audit-reachability.py`
 
 

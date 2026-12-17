@@ -44,7 +44,7 @@ use crate::tools::AgentMemoryTools;
 ///   instead of SSE framing, per the MCP Streamable HTTP spec (2025-06-18).
 ///
 /// Allowed-host validation is disabled because the service is reached as
-/// `http://lnx:7421` over the tailnet (the rmcp default only permits
+/// `http://host:7421` over the tailnet (the rmcp default only permits
 /// loopback hosts — see `StreamableHttpServerConfig::allowed_hosts`).
 pub fn build_router(
     memory: Arc<dyn agent_memory_core::MemoryService>,
@@ -65,7 +65,7 @@ pub fn build_router(
                 // F01 (Opus full review 2026-12-16): allowed-host validation was disabled, which
                 // turned off rmcp's DNS-rebinding defence. Loopback hosts are allowed by default;
                 // extra reachable names come from `AGENT_MEMORY_ALLOWED_HOSTS` (comma separated,
-                // e.g. "10.10.10.217,lnx") — configuration, not a hardcoded address.
+                // e.g. "192.0.2.10,host") — configuration, not a hardcoded address.
                 .with_allowed_hosts(allowed_hosts()),
         );
 

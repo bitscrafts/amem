@@ -14,9 +14,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// `{"Shared": [...]}` tagged form. The wire format is:
 ///
 /// ```json
-/// { "type": "topic", "topic": "orki-orchestration" }
+/// { "type": "topic", "topic": "demo-repo-orchestration" }
 /// { "type": "global" }
-/// { "type": "shared", "topics": ["orki-orchestration", "pi-agent-rust"] }
+/// { "type": "shared", "topics": ["demo-repo-orchestration", "pi-agent-rust"] }
 /// ```
 ///
 /// i.e. a `"type"` discriminator (`"topic" | "global" | "shared"`), plus
@@ -27,7 +27,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MemoryScope {
     /// Visible only within a single research topic (e.g.
-    /// `"orki-orchestration"`).
+    /// `"demo-repo-orchestration"`).
     Topic(String),
     /// Visible to every topic in the workspace.
     Global,

@@ -4,11 +4,11 @@
 - **Project**: `/projects/amem`
 - **Priority**: the operator, verbatim: *«outra coisa importante para ser registada é a indexação de codebases! …
   graphify, e outros, isso poderia ser uma feature do amem!»* and the standing decision of 2026-12-02 — the code
-  graph is stored **in amem** as items + typed relations so that ANY session (an orki worker, a Hermes session, a
+  graph is stored **in amem** as items + typed relations so that ANY session (an demo-repo worker, a Hermes session, a
   Claude session) asks *"what does this change touch?"* through amem's own graph tools, with `node` and `trail`
   uninstalled.
 - **Source**: NEED-006 in `docs/ops/QUEUE-MASTER.md`; the prior art that settles three decisions is
-  `docs/01-research/2026-12-13-codebase-indexing-prior-art.md`; the behavioural reference is `orki graph
+  `docs/01-research/2026-12-13-codebase-indexing-prior-art.md`; the behavioural reference is `demo-repo graph
   build|grep|skeleton|callers|blast`, proven working on this tree (its counts are the reconciliation target).
 
 ## What exists today, measured
@@ -20,7 +20,7 @@
 - **`RelationRecord` has no type**: only `description`, `strength`, `items`. A typed edge (`calls`, `contains`,
   `imports`, `case_of`) has nowhere to go today.
 - There is **no** codebase indexing capability at all: no parser, no `amem index` verb, no per-file state.
-- The bar, measured 2026-12-13 on `orki-ng`: `orki graph build` → `{"defs":4052,"edges":11524,"files":575,
+- The bar, measured 2026-12-13 on `demo-repo`: `demo-repo graph build` → `{"defs":4052,"edges":11524,"files":575,
   "ms":1022,"reparsed":0,"reused":575}`; graphify on the same tree: 4 s → 7 781 nodes / 16 487 edges.
 
 ## Requirements
@@ -48,17 +48,17 @@
    *"what does this change touch?"* from the store (the changed files' symbols, their callers, and the files those
    callers live in) **with graphify and node uninstalled**. This is the acceptance that makes it a feature rather
    than a dump.
-7. **Bar**: indexing `orki-ng` (575 files) costs **≤ 2× 1 022 ms**, `reparsed` is printed and is **0** on a warm
-   tree, and the counts are **reconciled against orki's `defs 4052 / edges 11524` on the same tree the same day**
+7. **Bar**: indexing `demo-repo` (575 files) costs **≤ 2× 1 022 ms**, `reparsed` is printed and is **0** on a warm
+   tree, and the counts are **reconciled against demo-repo's `defs 4052 / edges 11524` on the same tree the same day**
    (a difference is reported as a named delta, not rounded away).
 
 ## Design decisions this spec takes (from the prior art)
 
-- **D1 identity**: qualified path, stable across edits (SCIP; and orki already does it) — requirement 2.
+- **D1 identity**: qualified path, stable across edits (SCIP; and demo-repo already does it) — requirement 2.
 - **D2 ownership**: a file owns the facts it declares; re-indexing it replaces exactly those — requirement 5.
 - **D3 materialise or resolve at query time**: **materialise** nodes and edges in the store, because the operator's
   requirement is that any session answers through amem's own graph tools (`graph`, `search`, the MCP surface)
-  without a parser at hand; parity with orki's counts is the check that materialising lost nothing.
+  without a parser at hand; parity with demo-repo's counts is the check that materialising lost nothing.
 
 ## Exit criteria
 
@@ -73,12 +73,12 @@
   indexed repo, and existing `related` edges still present.
 - One command answers "what does this change touch?" for a real diff from amem alone (graphify and node removed
   from PATH for the test).
-- Counts reconciled against `orki graph build --json` on the same tree, with any delta named.
+- Counts reconciled against `demo-repo graph build --json` on the same tree, with any delta named.
 
 ## Guardrails
 
 - Do **not** add node, python, tree-sitter or any external parser service: the extractor is Rust (`syn` is already
-  the reference choice in `orki-graph`). No network at index time.
+  the reference choice in `demo-repo-graph`). No network at index time.
 - Do **not** put line numbers or content hashes in node identity, and do not let a re-index of one file rewrite
   another file's facts.
 - Do **not** break the corpus graph: `kind` defaults to `related`, existing edges and the LLM extraction path are

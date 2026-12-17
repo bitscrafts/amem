@@ -95,7 +95,7 @@ impl From<ConsolidateOptions> for ConsolidateBody {
 /// `AGENT_MEMORY_BEARER_TOKEN` configuration. `health` is always unauthenticated
 /// per the server's two-router auth-exempt design.
 pub struct AgentMemoryClient {
-    /// Base URL of the target server, e.g. `http://lnx:7420`. A trailing
+    /// Base URL of the target server, e.g. `http://host:7420`. A trailing
     /// slash is **not** required; the methods append `/v1/...` paths.
     base_url: String,
     /// Shared `reqwest` client (connection pooling).

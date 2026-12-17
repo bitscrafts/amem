@@ -30,7 +30,7 @@ use clap::Parser;
 )]
 pub struct McpConfig {
     /// Address the MCP Streamable HTTP listener binds to. Reachable from
-    /// both the Mac and lnx per `PLAN.md`'s deployment topology.
+    /// both the Mac and host per `PLAN.md`'s deployment topology.
     #[arg(long, env = "AGENT_MEMORY_MCP_BIND_ADDR", default_value = "0.0.0.0")]
     pub bind_addr: String,
 

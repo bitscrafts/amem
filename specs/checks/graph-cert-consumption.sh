@@ -39,7 +39,7 @@ say ""
 
 # --- 0. the ground truth from the graph itself (what a consuming agent should arrive at) ---
 say "--- 0. ground truth: what the GRAPH says (read directly, no model) ---"
-GT="$(curl -s -m 20 --get "http://10.10.10.217:7420/v1/memory/workspace/graph-context" --data-urlencode "q=concept graph consolidation" --data-urlencode "k=6" 2>/dev/null)"
+GT="$(curl -s -m 20 --get "http://192.0.2.10:7420/v1/memory/workspace/graph-context" --data-urlencode "q=concept graph consolidation" --data-urlencode "k=6" 2>/dev/null)"
 printf '%s' "$GT" | python3 -c "
 import json,sys
 try: d=json.load(sys.stdin)

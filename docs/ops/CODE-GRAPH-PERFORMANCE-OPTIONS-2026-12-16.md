@@ -1,5 +1,7 @@
 # Making the amem code graph faster — the four-layer recipe against what amem measures
 
+> **Status: reference (dated record).** Kept for provenance; it describes the state at its own date, not the current system — see `docs/INDEX.md` for the catalogue and `HANDOFF.md` for current state.
+
 **Date**: 2026-12-16. **Question** (operator, verbatim): «analise e documente a analise abaixo, veja se ha alguma
 maneira de fazer o amem performar melhor!» — with a one-page recipe for a single-file Rust code-graph binary:
 `ignore` + `gix-index` + `blake3` for discovery, `tree-sitter` (+ `stack-graphs`, `ast-grep-core`) for
@@ -8,7 +10,7 @@ extraction, `petgraph` StableGraph + `redb` for storage/traversal, `tantivy` + `
 (parallel define, then cross-file resolve) pass.
 
 This document maps the recipe onto what amem actually does today, quotes what was measured, and ranks what is
-worth taking. Every number below was measured on this machine (32 cores, shared target dir) on orki-ng
+worth taking. Every number below was measured on this machine (32 cores, shared target dir) on demo-repo
 (316 `.rs` files, 3 918 defs, 11 685 edges) against amem's own code index, unless stated.
 
 ## 1. What amem already is, layer by layer
@@ -27,8 +29,8 @@ worth taking. Every number below was measured on this machine (32 cores, shared 
 
 | change | measurement | before | after |
 |---|---|---|---|
-| **A. parallel parse** of the changed files (`rayon::par_iter` in `code_index::index_repo` and `collect_updates`) | `parse_ms` of a cold local index of orki-ng (read+hash+syn) | 354 ms (of which read+hash 51, syn 303) | **66 ms** |
-| **B. skip the post-apply work when nothing changed** (`memory::code_index_apply` returned early on `skipped_write`; before: 2 snapshot reloads of ~13k entities + `mentions_for` + `replace_mentions` even on a no-op) | `POST /v1/code/orki-ng/facts` with empty updates | 455–506 ms on the live graph | **116–151 ms live** (166–191 ms on the local copy); warm `amem index --base-url` wall 612 → **162–173 ms** |
+| **A. parallel parse** of the changed files (`rayon::par_iter` in `code_index::index_repo` and `collect_updates`) | `parse_ms` of a cold local index of demo-repo (read+hash+syn) | 354 ms (of which read+hash 51, syn 303) | **66 ms** |
+| **B. skip the post-apply work when nothing changed** (`memory::code_index_apply` returned early on `skipped_write`; before: 2 snapshot reloads of ~13k entities + `mentions_for` + `replace_mentions` even on a no-op) | `POST /v1/code/demo-repo/facts` with empty updates | 455–506 ms on the live graph | **116–151 ms live** (166–191 ms on the local copy); warm `amem index --base-url` wall 612 → **162–173 ms** |
 | (earlier today) **HNSW graph cache** | boot to semantic-ready, live store 40k vectors | 5.08 s rebuild | **0.89 s** restore+dump (live: restored at 02:12:57Z) |
 
 ## 3. What from the recipe is worth taking, ranked
@@ -47,7 +49,7 @@ lies. **Settle it**: on a 5 000-file tree, measure warm run before/after; expect
 sha256 on this data, so the saving is ~15–20 ms per cold run. Not worth a state-format change (every stored
 state would be invalid) until D is done.
 
-**F. `tree-sitter` + `stack-graphs` for resolution** — amem's callers recall against `orki graph callers` is
+**F. `tree-sitter` + `stack-graphs` for resolution** — amem's callers recall against `demo-repo graph callers` is
 **0.934** on the 27-symbol sample (57/61) after the F9-next fix, extras 0; the remaining misses are ambiguity
 that name+scope tiers cannot see (`x.foo()` where `foo` is defined on several types, calls inside closures).
 Stack graphs resolve references by scope from the grammar. This is the only way past ~0.95 recall; it is a
@@ -79,7 +81,7 @@ secondary to J.
 - A **server-side** hot path the recipe has no concept of: the hook's ledger write (43.9 ms p50 / 55.2 ms p95,
   OPS-017) and the corpus graph readers (graph-context ~5 ms, graph-lane ~15 ms) dominate perceived cost, not
   the code index. Making code indexing 2× faster changes nothing for the hook.
-- The recipe assumes the indexer runs where the files are. amem's deployed service runs on lnx where
+- The recipe assumes the indexer runs where the files are. amem's deployed service runs on host where
   `/projects` does not exist: the parse happens on the workstation (client) and only facts travel (F4). That
   split is why the parallel parse (A) is the single biggest cold-path win, and why the payload is facts, not
   source.

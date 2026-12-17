@@ -21,19 +21,21 @@ One fact lives in one place — link, don't restate.
 | [`crates/codeidx/README.md`](../crates/codeidx/README.md) | Rust code indexing for the agent-memory code graph (code-index feature): scans a repository, |
 | [`crates/mcp/README.md`](../crates/mcp/README.md) | The **MCP tool surface** for agent-memory — a **library**, not a service. It no longer ships a |
 | [`crates/server/README.md`](../crates/server/README.md) | The amem binary: REST API (axum) and MCP (/mcp) in one process on one port over one store. |
+| [`scripts/README.md`](../scripts/README.md) | **scripts/ — repository scripts** — active scripts, archive (historical), where cron/systemd/hooks/xtask live |
 | [`xtask/README.md`](../xtask/README.md) | Standalone task runner for the repository (deliberately outside the Cargo workspace so |
 
 ## docs/ops — operating, registers, reviews, measurements
 
 | Doc | Title / summary | Status |
 |---|---|---|
+| [`ops/DOCUMENTATION-REVIEW-2026-12-17.md`](ops/DOCUMENTATION-REVIEW-2026-12-17.md) | **Documentation review (2026-12-17)** — full corpus review, scrub verification, banners, consistency table, open items for the owner | current |
 | [`ops/CI-CD.md`](ops/CI-CD.md) | **CI/CD — how the tree is verified and delivered** — gate-in-CI, falsify, deploy workflow (manual), secrets, release/versioning, deploy checklist | current |
 | [`ops/INSTALL-AND-SYSTEMD.md`](ops/INSTALL-AND-SYSTEMD.md) | **Install, systemd units, timers and state** — paths, deploy flow, unit/timer table, verification, rollback, troubleshooting | current |
 | [`ops/HOOKS.md`](ops/HOOKS.md) | **Hooks — search and insert into amem** — the Hermes hook set (gate/pre/ledger/write), contracts, telemetry, sync and troubleshooting | current |
 | [`ops/MCP.md`](ops/MCP.md) | **MCP — the tool surface at /mcp and the stdio bridge** — connection, auth, 19 tools, Hermes bridge, behaviour notes | current |
 | [`ops/OPUS-REVIEW-fullreview-plan-2026-12-16.md`](ops/OPUS-REVIEW-fullreview-plan-2026-12-16.md) | **Opus whole-codebase review (2026-12-16)** — findings F01–F25, optimizations O1–O10, measurements M1–M10, gate blindness | review |
 | [`ops/OPUS-REVIEW-improvements-plan-2026-12-16.md`](ops/OPUS-REVIEW-improvements-plan-2026-12-16.md) | **Opus improvements plan (2026-12-16)** — I-01–I-17, experiments R0–R5, retire list, ordering | review |
-| [`ops/REVIEW-TRACKING-2026-12-16.md`](ops/REVIEW-TRACKING-2026-12-16.md) | **Review tracking (2026-12-16)** — every finding/proposal from the two Opus plans (F01–F25, O1–O10, M1–M10, I-01–I-17, R0–R5) mapped to a state with evidence | current |
+| [`ops/REVIEW-TRACKING-2026-12-16.md`](ops/REVIEW-TRACKING-2026-12-16.md) | **Review tracking (2026-12-16)** — every finding/proposal from the two Opus plans (F01–F25, O1–O10, M1–M10, I-01–I-17, R0–R5) mapped to a state with evidence | review |
 | [`ops/PRODUCTION-READY-ROADMAP-2026-12-16.md`](ops/PRODUCTION-READY-ROADMAP-2026-12-16.md) | **Path to production ready — work packages (2026-12-16)** — WP-0..WP-7 with evidence, steps and closure verification | current |
 | [`ops/AMEM-OUTAGE-2026-12-13.md`](ops/AMEM-OUTAGE-2026-12-13.md) | **AMEM-OUTAGE-2026-12-13 — the memory service stopped serving and took every agent's tools with it** — **Status**: incident closed (service restored), causes recorded, spec-28 open for the durable fix. | reference |
 | [`ops/AMEM-PERFORMANCE-ANALYSIS-2026-12-15.md`](ops/AMEM-PERFORMANCE-ANALYSIS-2026-12-15.md) | **amem performance analysis — is a new engine the way?** — **Date**: 2026-12-15. **Source of the question**: the operator pasted an option list (replace/evolve the redb | reference |
@@ -41,11 +43,11 @@ One fact lives in one place — link, don't restate.
 | [`ops/CONCEPT-GRAPH.md`](ops/CONCEPT-GRAPH.md) | **The concept graph — a derived view of items** — **Status**: current as of 2026-09-22 (spec-05, commit c833e5d) | current |
 | [`ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md`](ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md) | **Deploying the opt-in entity-graph lane (2026-09-27)** — **One sentence:** production now runs a binary that *contains* the entity-graph lane built in | reference |
 | [`ops/DISASTER-RECOVERY.md`](ops/DISASTER-RECOVERY.md) | **Disaster recovery — restore from backup** — Companion to ../ARCHITECTURE.md §11 (the archive, and the | current |
-| [`ops/F15-CODE-GRAPH-RECONCILIATION-2026-12-15.md`](ops/F15-CODE-GRAPH-RECONCILIATION-2026-12-15.md) | **F15 — the code graph of amem against orki graph on orki-ng** — **Date**: 2026-12-15. **Repo under measurement**: /projects/orki-ng (316 .rs files). | reference |
+| [`ops/F15-CODE-GRAPH-RECONCILIATION-2026-12-15.md`](ops/F15-CODE-GRAPH-RECONCILIATION-2026-12-15.md) | **F15 — the code graph of amem against demo-repo graph on demo-repo** — **Date**: 2026-12-15. **Repo under measurement**: /projects/demo-repo (316 .rs files). | reference |
 | [`ops/HANDOFF-ARCHIVE-2026-12-16.md`](ops/HANDOFF-ARCHIVE-2026-12-16.md) | **HANDOFF archive — everything up to 2026-12-16** — This is the previous HANDOFF.md (kept verbatim for history; the current handoff is | historical |
 | [`ops/HERMES-GRAPH-CONTEXT-HOOK.md`](ops/HERMES-GRAPH-CONTEXT-HOOK.md) | **The Hermes hook that injects graph context (2026-09-27, rebalanced 2026-09-28)** — **One sentence:** every model call in Hermes now receives a block of typed entity-graph context for | reference |
 | [`ops/KNOWLEDGE-PRESERVATION.md`](ops/KNOWLEDGE-PRESERVATION.md) | **Knowledge preservation — a hard rule, not a preference** — **User directive (2026-09-20, verbatim):** *"its mandatory not to loose any | current |
-| [`ops/LNX-NATIVE-CUTOVER.md`](ops/LNX-NATIVE-CUTOVER.md) | **LNX-NATIVE-CUTOVER.md — runnable procedure** — Executable companion to | historical |
+| [`ops/HOST-NATIVE-CUTOVER.md`](ops/HOST-NATIVE-CUTOVER.md) | **HOST-NATIVE-CUTOVER.md — runnable procedure** — Executable companion to | historical |
 | [`ops/MEASUREMENT-HARNESS.md`](ops/MEASUREMENT-HARNESS.md) | **Memory-quality evaluation — the measurement harness** — **Status**: current as of 2026-09-22 (commit 268c0e7) | current |
 | [`ops/MEMORY-SYNTHESIS.md`](ops/MEMORY-SYNTHESIS.md) | **Memory synthesis — items that generalise other items** — Companion to ARCHITECTURE.md §6 (consolidation) and | current |
 | [`ops/OBSERVABILITY.md`](ops/OBSERVABILITY.md) | **Observability — the metrics series** — Companion to ARCHITECTURE.md §10 and | current |
@@ -53,9 +55,9 @@ One fact lives in one place — link, don't restate.
 | [`ops/OPERATOR-DECISIONS-2026-12-16.md`](ops/OPERATOR-DECISIONS-2026-12-16.md) | **Operator decisions — 2026-12-16 (the 6 open questions of the closing round)** — The operator was given six open questions with options; the decisions below are his (message of | reference |
 | [`ops/OPS-017-WRITE-PATH-2026-12-16.md`](ops/OPS-017-WRITE-PATH-2026-12-16.md) | **OPS-017 — the write path, measured** — **Date**: 2026-12-16. **Question** (Opus review Q5 / analysis §2.4): before any storage-engine discussion, | reference |
 | [`ops/OPUS-REVIEW-codebase-2026-12-16.md`](ops/OPUS-REVIEW-codebase-2026-12-16.md) | **amem — whole-codebase review for defects and optimizations (2026-12-16, HEAD 22a1caf)** — The operator asked: *«podemos tambem chamar uma analise ao opus para rever toda a codebase do amem. a procura de otimizações e possiveis defeitos»*. | review |
-| [`ops/OPUS-REVIEW-graph-functional-2026-12-15.md`](ops/OPUS-REVIEW-graph-functional-2026-12-15.md) | **OPUS REVIEW — what is missing for the graph to be fully functional** — *Analysis only. Repo /projects/amem @ 621d4f0 plus uncommitted spec-33 WIP. Live service http://10.10.10.217:7420. Measured 2026-12-15.* | review |
-| [`ops/OPUS-REVIEW-rereview-2026-12-16.md`](ops/OPUS-REVIEW-rereview-2026-12-16.md) | **Re-review: amem entity/code graph closure pass (2026-12-15/16), NEED-004 + F4..F15** — *Read-only. Repo /projects/amem at HEAD dbe1dae, clean tree. Live service http://10.10.10.217:7420. Measured 2026-12-16.* | review |
-| [`ops/PRODUCTION-READINESS-2026-12-16.md`](ops/PRODUCTION-READINESS-2026-12-16.md) | **Production readiness — detailed analysis (2026-12-16)** — Evidence base: commits up to 14bbb99, gate green (#94), 63 test binaries / 579 tests, live | current |
+| [`ops/OPUS-REVIEW-graph-functional-2026-12-15.md`](ops/OPUS-REVIEW-graph-functional-2026-12-15.md) | **OPUS REVIEW — what is missing for the graph to be fully functional** — *Analysis only. Repo /projects/amem @ 621d4f0 plus uncommitted spec-33 WIP. Live service http://192.0.2.10:7420. Measured 2026-12-15.* | review |
+| [`ops/OPUS-REVIEW-rereview-2026-12-16.md`](ops/OPUS-REVIEW-rereview-2026-12-16.md) | **Re-review: amem entity/code graph closure pass (2026-12-15/16), NEED-004 + F4..F15** — *Read-only. Repo /projects/amem at HEAD dbe1dae, clean tree. Live service http://192.0.2.10:7420. Measured 2026-12-16.* | review |
+| [`ops/PRODUCTION-READINESS-2026-12-16.md`](ops/PRODUCTION-READINESS-2026-12-16.md) | **Production readiness — detailed analysis (2026-12-16)** — Evidence base: commits up to 14bbb99, gate green (#94), 65 test binaries / 607 tests, live | current |
 | [`ops/QUEUE-MASTER.md`](ops/QUEUE-MASTER.md) | **QUEUE-MASTER — amem** — **Rule**: every row has an id, a state, a criterion and an evidence path. State lives in the row, never in the id. | register |
 | [`ops/RETIRED-two-process-topology.md`](ops/RETIRED-two-process-topology.md) | **RETIRED: the two-process topology (and why it failed)** — **Status**: **RETIRED 2026-09-20** by spec-01 Phase 2. Replaced by the | historical |
 | [`ops/SESSION-2026-09-28-review-to-specs-and-spec-runner-standard.md`](ops/SESSION-2026-09-28-review-to-specs-and-spec-runner-standard.md) | **Session record — the whole-codebase review, its specs, and the spec-runner standard (2026-09-27/28)** — **Scope**: one continuous session. It produced (a) a frontier review of the entire repository, (b) a set of | historical |
@@ -64,17 +66,17 @@ One fact lives in one place — link, don't restate.
 | [`ops/USING-AMEM.md`](ops/USING-AMEM.md) | **Using amem — install and operation** — **Audience**: whoever installs, runs, or calls amem. | current |
 | [`ops/WRITE-STAGE-TIMERS-2026-12-16.md`](ops/WRITE-STAGE-TIMERS-2026-12-16.md) | **Write-stage timers — what is in a ledger write (Opus review 2026-12-16, M4)** — Command: cargo run -p agent-memory-core --all-features --example write_stage_timers | reference |
 | [`ops/XTASK-AND-GATE.md`](ops/XTASK-AND-GATE.md) | **xtask and the gate** — xtask (directory xtask/, a standalone package outside the workspace so cargo metadata | current |
-| [`ops/lnx-native-migration-caveats.md`](ops/lnx-native-migration-caveats.md) | **amem on lnx — caveats, and the path off the container** — **Status**: **CUTOVER DONE — 2026-09-20.** amem runs natively on lnx under | reference |
+| [`ops/host-native-migration-caveats.md`](ops/host-native-migration-caveats.md) | **amem on host — caveats, and the path off the container** — **Status**: **CUTOVER DONE — 2026-09-20.** amem runs natively on host under | historical |
 | [`ops/single-process-deploy-caveats.md`](ops/single-process-deploy-caveats.md) | **Caveats — deploying the single-process amem (spec-01 Phase 2)** — **Status**: **CUTOVER DONE — 2026-09-20, verified on the host.** The single | reference |
-| [`ops/spec31-graph-walk-20261215.md`](ops/spec31-graph-walk-20261215.md) | **spec-31 R5 — a walk on the real store, recorded 2026-12-15T09:32:46Z** — Host: hermes · service: amem at http://10.10.10.217:7420 (systemctl --user, unit amem.service) | reference |
+| [`ops/spec31-graph-walk-20261215.md`](ops/spec31-graph-walk-20261215.md) | **spec-31 R5 — a walk on the real store, recorded 2026-12-15T09:32:46Z** — Host: hermes · service: amem at http://192.0.2.10:7420 (systemctl --user, unit amem.service) | reference |
 
 ## docs/04-development — analysis and developer notes
 
 | Doc | Title / summary | Status |
 |---|---|---|
-| [`04-development/2026-12-16-functional-modules-refactor-plan.md`](04-development/2026-12-16-functional-modules-refactor-plan.md) | **Functional-module refactor plan** — target crates (graph, llm, eval), seams, moves, step sequence R-0..R-8, risk register | analysis |
+| [`04-development/2026-12-16-functional-modules-refactor-plan.md`](04-development/2026-12-16-functional-modules-refactor-plan.md) | **Functional-module refactor plan** — target crates (graph, llm, eval), seams, moves, step sequence R-0..R-8, risk register | current |
 | [`04-development/2026-09-25-external-research-graph-retrieval.md`](04-development/2026-09-25-external-research-graph-retrieval.md) | **External research — graph-assisted retrieval, and what it says about amem's concept graph** — **Date**: 2026-09-25 | analysis |
-| [`04-development/2026-12-16-crates-architecture-analysis.md`](04-development/2026-12-16-crates-architecture-analysis.md) | **Crates-folder architecture analysis (2026-12-16)** — crate snapshot, DAG, subsystem split, findings A1–A7, ARCH-001/002 proposals | analysis |
+| [`04-development/2026-12-16-crates-architecture-analysis.md`](04-development/2026-12-16-crates-architecture-analysis.md) | **Crates-folder architecture analysis (2026-12-16)** — crate snapshot, DAG, subsystem split, findings A1–A7, ARCH-001/002 proposals | current |
 | [`04-development/2026-09-27-amem-whole-codebase-review-and-improvement-report.md`](04-development/2026-09-27-amem-whole-codebase-review-and-improvement-report.md) | **amem — Detailed Improvement Report (analysis only)** — *Author: Claude (Opus 5.5), orchestrating three read-only Sonnet explorers · 2026-09-28 · repo /projects/amem @ ad54c97 (branch experiment/auto-202... | review |
 | [`04-development/2026-09-28-graph-consumption-certification.md`](04-development/2026-09-28-graph-consumption-certification.md) | **Graph insights — CONSUMPTION certification (2026-09-28)** — **Question asked:** are graph insights *consumed* by Hermes (or pi / Claude), or only injected? | analysis |
 | [`04-development/2026-09-29-g5-order-averaged-verdict.md`](04-development/2026-09-29-g5-order-averaged-verdict.md) | **G5, judged in BOTH orders — the order-averaged verdict (spec-17, 2026-09-29)** — The G5 verdict on record (+0.44 on the clean population, bar >= +0.50) came from 13-grade-via-claude.py, | analysis |

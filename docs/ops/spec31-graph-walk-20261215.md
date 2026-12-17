@@ -1,18 +1,20 @@
 # spec-31 R5 — a walk on the real store, recorded 2026-12-15T09:32:46Z
 
-Host: hermes · service: amem at http://10.10.10.217:7420 (systemctl --user, unit amem.service)
+> **Status: reference (dated record).** Kept for provenance; it describes the state at its own date, not the current system — see `docs/INDEX.md` for the catalogue and `HANDOFF.md` for current state.
+
+Host: hermes · service: amem at http://192.0.2.10:7420 (systemctl --user, unit amem.service)
 Binary: fa54400747548aad (installed 2026-12-15T09:28:35Z)
 
 ## 1. the topics the graph holds
 ```
-$ curl -sS "http://10.10.10.217:7420/v1/graph/topics" | head -c 300
+$ curl -sS "http://192.0.2.10:7420/v1/graph/topics" | head -c 300
 {"derived_from":"the first path segment of each entity's item keys","count":170,"topics":[{"topic":"agent-artifact-protocol","entities":45,"items":2},{"topic":"agent-invocation-rules","entities":16,"items":1},{"topic":"agent-memory","entities":219,"items":14},{"topic":"agentic-agile","entities":39,"
 ```
 
 ## 2. one entity, and what it touches
 ```
-$ curl -sS "http://10.10.10.217:7420/v1/graph/node/Gate?depth=1&limit=5"
-{"name":"Gate","entity_type":"CONCEPT","description":"A validation concept whose semantics are interpreted differently across two conflicting experimental records, representing what constitutes valid validation evidence. | An overloaded term in Pii: in verify-fix.toml, 'gate' is a node named gate of KIND route; separately, there is a server-registered gate kind that serves as a human-approval gate. | The gate mechanism in pidag's scheduler that supports the exact string pattern '<node>:fail'.","item_degree":3,"relation_degree":7,"items":["amem-hold/f93205f2f3755abc","insights/pii-failover-is-graph-native","pidag/research/lineage-feature-comparison-matrix-2026-08-30"],"depth":1,"neighbours":[{"other":"pidag","direction":"in","description":"Pidag contains the gate mechanism in its scheduler.","strength":1.0,"items":["pidag/research/lineage-feature-comparison-matrix-2026-08-30"]},{"other":"src/scheduler/execute.rs","direction":"in","description":"The file contains the implementation of pidag's gate.","strength":1.0,"items":["pidag/research/lineage-feature-comparison-matrix-2026-08-30"]},{"other":"20260812-bloodtest-green-on-fixed-code","direction":"in","description":"Experimental record A describes modular split mechanics and isolated failure-branch evidence related to the gate validation semantics.","strength":0.85,"items":["amem-hold/f93205f2f3755abc"]},{"other":"20260812-first-real-end-to-end-software-generation","direction":"in","description":"Experimental record B documents successful validation runs that formally capture the gate's semantics in a complete end-to-end pipeline.","strength":0.85,"items":["amem-hold/f93205f2f3755abc"]},{"other":"l1 if_true/if_false","direction":"out","description":"Pidag's gate is a deliberate minimal subset of orki's L1 checks.","strength":0.8,"items":["pidag/research/lineage-feature-comparison-matrix-2026-08-30"]}],"truncated":true}
+$ curl -sS "http://192.0.2.10:7420/v1/graph/node/Gate?depth=1&limit=5"
+{"name":"Gate","entity_type":"CONCEPT","description":"A validation concept whose semantics are interpreted differently across two conflicting experimental records, representing what constitutes valid validation evidence. | An overloaded term in Pii: in verify-fix.toml, 'gate' is a node named gate of KIND route; separately, there is a server-registered gate kind that serves as a human-approval gate. | The gate mechanism in pidag's scheduler that supports the exact string pattern '<node>:fail'.","item_degree":3,"relation_degree":7,"items":["amem-hold/f93205f2f3755abc","insights/pii-failover-is-graph-native","pidag/research/lineage-feature-comparison-matrix-2026-08-30"],"depth":1,"neighbours":[{"other":"pidag","direction":"in","description":"Pidag contains the gate mechanism in its scheduler.","strength":1.0,"items":["pidag/research/lineage-feature-comparison-matrix-2026-08-30"]},{"other":"src/scheduler/execute.rs","direction":"in","description":"The file contains the implementation of pidag's gate.","strength":1.0,"items":["pidag/research/lineage-feature-comparison-matrix-2026-08-30"]},{"other":"20260812-bloodtest-green-on-fixed-code","direction":"in","description":"Experimental record A describes modular split mechanics and isolated failure-branch evidence related to the gate validation semantics.","strength":0.85,"items":["amem-hold/f93205f2f3755abc"]},{"other":"20260812-first-real-end-to-end-software-generation","direction":"in","description":"Experimental record B documents successful validation runs that formally capture the gate's semantics in a complete end-to-end pipeline.","strength":0.85,"items":["amem-hold/f93205f2f3755abc"]},{"other":"l1 if_true/if_false","direction":"out","description":"Pidag's gate is a deliberate minimal subset of demo-repo's L1 checks.","strength":0.8,"items":["pidag/research/lineage-feature-comparison-matrix-2026-08-30"]}],"truncated":true}
 ```
 
 ## 3. an entity that does not exist must be 404, not an empty 200
@@ -43,7 +45,7 @@ The item key the graph reports is the FULL key (`pidag/research/…`), so the ro
 
 ```
 $ curl -sS ".../v1/memory/pidag/items/pidag/research/lineage-feature-comparison-matrix-2026-08-30" | head -c 300
-{"key":"pidag/research/lineage-feature-comparison-matrix-2026-08-30","content":"CROSS-VALIDATION RESULT of the orki->pidag->pi-orchestration lineage (2026-08-30): which cut features are genuinely worth re-adding cheaply at the pidag layer, ...
+{"key":"pidag/research/lineage-feature-comparison-matrix-2026-08-30","content":"CROSS-VALIDATION RESULT of the demo-repo->pidag->pi-orchestration lineage (2026-08-30): which cut features are genuinely worth re-adding cheaply at the pidag layer, ...
 ```
 
 
@@ -53,8 +55,8 @@ $ curl -sS ".../v1/memory/pidag/items/pidag/research/lineage-feature-comparison-
 the service is running it refuses (correctly, exit 2):
 
 ```
-$ ~/.local/bin/amem graph topics --data-dir /home/mvcorrea/.local/share/amem/data/rest
-FATAL: cannot open the store at "/home/mvcorrea/.local/share/amem/data/rest":
+$ ~/.local/bin/amem graph topics --data-dir ~/.local/share/amem/data/rest
+FATAL: cannot open the store at "~/.local/share/amem/data/rest":
 storage (redb) database error: Database already open. Cannot acquire lock.
 $ echo $?
 2
@@ -65,7 +67,7 @@ On a COPY of the store the same verbs answer (this is OPS-011 in the queue; the 
 
 ```
 $ S=/tmp/amem-walk-copy; mkdir -p $S
-$ cp /home/mvcorrea/.local/share/amem/data/rest/agent-memory.redb $S/agent-memory.redb
+$ cp ~/.local/share/amem/data/rest/agent-memory.redb $S/agent-memory.redb
 $ ~/.local/bin/amem graph topics --data-dir $S | head -3
 # derived from the first path segment of each entity's item keys
 agent-artifact-protocol	45	2

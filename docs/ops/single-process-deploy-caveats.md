@@ -9,7 +9,7 @@ the cutover, and K8/K11 record the verification method and a count-semantics
 gotcha that looks like a bug and is not.
 **Verified against**: the live host, the live hooks, and the repo at `ec2ab6b`.
 
-Read this before touching lnx. The steps are in
+Read this before touching host. The steps are in
 `docs/ops/SINGLE-PROCESS-TOPOLOGY.md`; this file is the *why it is not obvious*.
 
 ---
@@ -80,14 +80,14 @@ record, and falsifying its timestamp destroys the audit trail it exists to keep.
   the body changed shape in R13.
 - The write and ledger hooks POST to `/v1/memory/workspace/insights` (`:68`,
   `:74`) — unchanged routes.
-- `pi` uses `AGENT_MEMORY_URL=http://10.10.10.217:7420` (REST), **not** the MCP
+- `pi` uses `AGENT_MEMORY_URL=http://192.0.2.10:7420` (REST), **not** the MCP
   port. Nothing consumed `:7421`, which is why the two-store defect was latent.
 - The route set is unchanged: `/v1/*` and `/mcp` both still exist, just on one
   listener now.
 
 ## K3. Port 7421 disappears — and `pi`'s prompt still advertised it as live
 
-`/root/.pi/agent/prompts/memory.md` advertised `http://10.10.10.217:7421/mcp`.
+`/root/.pi/agent/prompts/memory.md` advertised `http://192.0.2.10:7421/mcp`.
 After the cutover the MCP surface is on **`:7420/mcp`** and `:7421` is gone, so
 the prompt was *wrong in the direction that misleads*: a reader would try
 `:7421`, find nothing, and conclude amem has no MCP.
@@ -112,7 +112,7 @@ enough: the old unit file must be *removed* from
 back and re-collide.
 
 Note the units live in `~/.local/share/systemd/user/` deliberately (below the
-quadlet generator in search precedence — see `lnx-native-migration-caveats.md`
+quadlet generator in search precedence — see `host-native-migration-caveats.md`
 C12), so a plain copy into `~/.config/systemd/user/` would *shadow* rather than
 replace and change the precedence story. Keep them where they are.
 
@@ -138,7 +138,7 @@ deliberately, with the pre/post checks in `KNOWLEDGE-PRESERVATION.md`.
 Already confirmed for `mvcorrea`. Without it a user unit does not start until
 login. The new unit carries `WantedBy=default.target`, and `enable` writes a
 **persistent** symlink into `~/.config/systemd/user/default.target.wants/`
-(verified by test in `lnx-native-migration-caveats.md`). Keep the enable step.
+(verified by test in `host-native-migration-caveats.md`). Keep the enable step.
 
 ## K8. Verify with the enriched health body, not by "it replied"
 
@@ -146,11 +146,11 @@ Because the whole point of R13 is that liveness alone was insufficient, the
 post-deploy check must assert **identity**, not just a 200:
 
 ```bash
-curl -s http://10.10.10.217:7420/v1/health | python3 -m json.tool
+curl -s http://192.0.2.10:7420/v1/health | python3 -m json.tool
 ```
 
 Expect `service: "amem"`, `mounts.rest`/`mounts.mcp`, and
-`store.data_dir` = `/home/mvcorrea/.local/share/amem/data/rest` with
+`store.data_dir` = `~/.local/share/amem/data/rest` with
 `store.live_items` matching the real count (**934** at cutover, and the catalog
 for a topic is a *different, smaller* number — see K1b). A body that says
 `status: ok` but shows the *wrong* `data_dir` is precisely the defect this

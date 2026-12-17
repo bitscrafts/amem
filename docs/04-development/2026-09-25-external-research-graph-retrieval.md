@@ -1,5 +1,7 @@
 # External research — graph-assisted retrieval, and what it says about amem's concept graph
 
+> **Status: analysis (dated record).** Kept for provenance; it describes the state at its own date, not the current system — see `docs/INDEX.md` for the catalogue and `HANDOFF.md` for current state.
+
 **Date**: 2026-09-25
 **Author**: orchestrator (claude), while the user slept
 **Purpose**: ground the re-plan of the concept-graph lane in the 2025–2026 literature,

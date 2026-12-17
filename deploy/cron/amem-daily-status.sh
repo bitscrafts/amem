@@ -17,7 +17,7 @@
 # host is unreachable it says so in the output, which IS the signal.
 set -uo pipefail
 
-HOST="mvcorrea@10.10.10.217"
+HOST="${AMEM_HOST:-user@host}"
 # Accept both "full" and "--full": the flag form is what a human types, and
 # comparing the raw $1 against "full" silently ignored it.
 MODE="${1:-compact}"; MODE="${MODE#--}"

@@ -15,7 +15,7 @@ Both CONFIRMED by reading on 2026-09-27 (HEAD `ad54c97`):
 
 - **CONFIRMED** `crates/server/src/error.rs:47-62` — `ApiError::into_response()` maps the error to a status and a JSON body and **calls no logging macro**: the file has no `tracing`/`log` call in that function. A 500 leaves no server-side record of the error text.
 - **CONFIRMED** `deploy/cron/amem-consolidate-cron.sh:111-116` — on a non-200 the script writes a summary line, echoes to stderr, then `rm -f "$part"` — **the response body (the only diagnostic the service produced) is deleted**.
-- **CONFIRMED** (from the report, [V]) lnx `~/.local/state/amem/consolidation-summary.log` — `2026-09-26` and `2026-09-27` both `ERROR: consolidate HTTP 500 (opts=…)`; `consolidate-health.log` says `ERROR: summary line has no recognizable counters`; the JSON report has `null` counters.
+- **CONFIRMED** (from the report, [V]) host `~/.local/state/amem/consolidation-summary.log` — `2026-09-26` and `2026-09-27` both `ERROR: consolidate HTTP 500 (opts=…)`; `consolidate-health.log` says `ERROR: summary line has no recognizable counters`; the JSON report has `null` counters.
 - **CONFIRMED** the nightly OPTS contain `"synthesise":true` and the failure begins ~130 s in, after `LLM enhancer active` — synthesis is the prime suspect but **the cause is NOT established**; this spec does not presume it.
 
 ## Overview
@@ -79,7 +79,7 @@ of the script is installed in the deploy step below, not by the worker).
 systemd units, the service's response bodies.
 
 **Installing the changed script on the host (orchestrator, after review — not the worker):** copy
-`deploy/cron/amem-consolidate-cron.sh` to `mvcorrea@lnx:~/.local/bin/` (the timer's copy), keeping the previous
+`deploy/cron/amem-consolidate-cron.sh` to `user@host:~/.local/bin/` (the timer's copy), keeping the previous
 version as `.bak-<ts>`, then confirm with `bash -n` **on the host** and diff the two copies. The next run is
 05:00 UTC; the timer picks the script up without a reload.
 

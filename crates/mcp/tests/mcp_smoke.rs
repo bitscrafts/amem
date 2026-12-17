@@ -99,7 +99,7 @@ async fn test_store_and_search_roundtrip() {
             Parameters(StoreInsightInput {
                 key: "test-key".into(),
                 content: "process pooling gives ten times speedup".into(),
-                topic: "orki".into(),
+                topic: "demo-repo".into(),
                 tags: vec![],
                 scope: "topic".into(),
                 importance: 0.8,
@@ -125,7 +125,7 @@ async fn test_store_and_search_roundtrip() {
         .search_memory(
             Parameters(SearchMemoryInput {
                 query: "process pooling".into(),
-                topic: Some("orki".into()),
+                topic: Some("demo-repo".into()),
                 k: 5,
                 type_filter: None,
             }),

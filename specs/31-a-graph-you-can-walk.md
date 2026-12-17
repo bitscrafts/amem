@@ -5,7 +5,7 @@
 - **Priority**: the operator's own words, and they are the whole requirement:
   **«que nos serve um grafo que não conseguimos navegar?»** — a graph whose only consumer is a prompt that receives a flat
   list of entity names is decorative. Today that is exactly what exists.
-- **Source**: NEED-005 in `docs/ops/QUEUE-MASTER.md`; the reference implementation is `orki graph` (five verbs, measured
+- **Source**: NEED-005 in `docs/ops/QUEUE-MASTER.md`; the reference implementation is `demo-repo graph` (five verbs, measured
   working on this tree 2026-12-13); the prior art for identity and incrementality is
   `docs/01-research/2026-12-13-codebase-indexing-prior-art.md`.
 
@@ -31,17 +31,17 @@ There is **no** node endpoint, no path, no topic index. `:topic` is accepted and
 designed navigation — 25 (communities), 26 (multi-hop), 27 (relations-as-targets) — were the ones spec-30 parked, which
 is precisely why the graph ended up decorative.
 
-**The reference is `orki`, and it is not theoretical.** On this tree, 2026-12-13:
+**The reference is `demo-repo`, and it is not theoretical.** On this tree, 2026-12-13:
 
 ```
-orki graph build --json
+demo-repo graph build --json
   {"defs":4052,"edges":11524,"files":575,"ms":1022,"reparsed":0,"reused":575}
 
-orki graph callers orki_graph::blast::blast --json
+demo-repo graph callers orki_graph::blast::blast --json
   {"symbol":"…","depth":1,"callers":[{"file":"…","line":266,"caller":"…","how":"calls","depth":1}, …]}
 
-orki graph blast --symbol orki_graph::blast::Blast --change unknown --json
-  {"must":[],"review":["crates/orki-graph/src/blast.rs"],"wire":[],
+demo-repo graph blast --symbol orki_graph::blast::Blast --change unknown --json
+  {"must":[],"review":["crates/demo-repo-graph/src/blast.rs"],"wire":[],
    "prose":["specs/98-a-project-graph.md", …],"protected":[],"codec":[]}
 ```
 
@@ -59,7 +59,7 @@ code *and* prose.
 - **R3 — topics.** `GET /v1/graph/topics` lists the topics the graph actually holds, with entity counts, so the operator
   can see what "analysis by subject" would even mean today.
 - **R4 — CLI.** `amem graph node|neighbours|path|topics`, same four surfaces, `--json`/`--jsonl` for machines (the
-  `orki` rule: a command without a machine shape is not finished).
+  `demo-repo` rule: a command without a machine shape is not finished).
 - **R5 — the walk-through.** A recorded transcript on the **real store**: name an entity, read its neighbourhood, walk one
   hop to an item, and show the item's text. The operator must be able to repeat it with the commands printed. **If he
   cannot walk it himself, the spec is not done** — the endpoints answering 200 is not the acceptance.

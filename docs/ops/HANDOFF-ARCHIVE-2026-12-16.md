@@ -1,5 +1,7 @@
 # HANDOFF archive — everything up to 2026-12-16
 
+> **Status: historical (dated record).** Kept for provenance; it describes the state at its own date, not the current system — see `docs/INDEX.md` for the catalogue and `HANDOFF.md` for current state.
+
 This is the previous `HANDOFF.md` (kept verbatim for history; the current handoff is
 [`../../HANDOFF.md`](../../HANDOFF.md)).
 
@@ -103,10 +105,10 @@ This is the previous `HANDOFF.md` (kept verbatim for history; the current handof
 > **2026-12-16 (F9-next closed — callers recall 1.000).** Extractor blind spots fixed: macro arguments are
 > parsed as expressions (the old scan looked for `name(` in a space-separated token string) and `Expr::Assign`
 > (+ Cast/Field/Index/Repeat/Break) are visited; `EXTRACTOR_VERSION` 2 → 3 reparse. F15 replay 61/61 = 1.000,
-> extras 0; `calls` edges on orki-ng 5 983 → 7 192.
+> extras 0; `calls` edges on demo-repo 5 983 → 7 192.
 
-> **2026-12-16 (Records hygiene).** `scripts/f15-callers-recall.py` reproduces F15's callers recall exactly
-> (0.934, 57/61, 4 misses named) and `scripts/ops017-write-probe.py` reproduces the write-path probe; both
+> **2026-12-16 (Records hygiene).** `scripts/archive/f15-callers-recall.py` reproduces F15's callers recall exactly
+> (0.934, 57/61, 4 misses named) and `scripts/archive/ops017-write-probe.py` reproduces the write-path probe; both
 > scripts, the three F15 sample JSONs and the OPS-017 raw timings are committed under `scripts/` and `docs/ops/`.
 
 > **2026-12-16 (DEF-019/NEED-013 measured).** `examples/hnsw_overlap_probe.rs` on the 39 793-vector copy:
@@ -145,7 +147,7 @@ This is the previous `HANDOFF.md` (kept verbatim for history; the current handof
 > for the concept graph to be functional (see below).
 
 > **2026-12-16 (OPS-020/DEF-026 + deploy 006269b).** `amem entity-graph check` added (dangling relation
-> endpoints per kind); on a local orki-ng store it found 3 dangling `case_of` edges from an enum declared
+> endpoints per kind); on a local demo-repo store it found 3 dangling `case_of` edges from an enum declared
 > inside a function body — the fix writes a `case_of` only when the enum entity exists. Deployed `0.1.0+006269b`
 > (after the disk was freed: 100 % → 81 %): no-op POST 116–151 ms (was 455–506), warm remote index 162–173 ms (was
 > 612). The disk incident is documented in `/projects/docs/05-operations/DISK-FULL-ANALYSIS-2026-12-16.md`.
@@ -156,7 +158,7 @@ This is the previous `HANDOFF.md` (kept verbatim for history; the current handof
 > per-key vector hash so a changed vector is re-inserted, no re-dump after a restore, keys-vs-graph point
 > count check, atomic-ish keys publish with logged errors, dump basename asserted). Also: path calls resolve
 > again (`S::new()`), mentions rebuilt on the local index path, `rayon` parallel parse (parse_ms 354 → 66 on
-> orki-ng), and `code_index_apply` skips the reload/mentions work when nothing changed (no-op POST
+> demo-repo), and `code_index_apply` skips the reload/mentions work when nothing changed (no-op POST
 > 455–506 → 166–191 ms local). Performance options from the operator's recipe:
 > `docs/ops/CODE-GRAPH-PERFORMANCE-OPTIONS-2026-12-16.md`.
 
@@ -190,21 +192,21 @@ This is the previous `HANDOFF.md` (kept verbatim for history; the current handof
 > corpus names — `struct Widget` and `fn widget` are now two nodes; before, `normalise` merged them and the
 > callers sample showed it: recall 0.770 → **0.918** ≥ 0.90 bar). `IndexReport.symbol_kinds` added for the
 > reconciliation; F15 measured and written down in `docs/ops/F15-CODE-GRAPH-RECONCILIATION-2026-12-15.md`
-> (per-kind deltas named; defs 3 918 vs orki 4 052 is a model difference, not a missing count).
+> (per-kind deltas named; defs 3 918 vs demo-repo 4 052 is a model difference, not a missing count).
 
 > **2026-12-15 (end of night).** Six commits landed with green gates (`0a83a1a`, `ad28a6a`, `c66cd5d`,
 > `4c3d1dc`, `79ab640`, + docs), each deployed in release. **Live now (`0.1.0+79ab640`, 23:32Z)**: graph-context
 > **3.2 ms**, graph-lane **14.5 ms**, search **5.7 ms**, node **1.9 ms** (was 892 / 758 / 31 / 216 ms in the
-> debug build this evening); `amem index /projects/orki-ng --base-url` indexes the live store end-to-end
-> (first run 279 ms server-side, second `reparsed 0`); the code graph of orki-ng is in the live store
+> debug build this evening); `amem index /projects/demo-repo --base-url` indexes the live store end-to-end
+> (first run 279 ms server-side, second `reparsed 0`); the code graph of demo-repo is in the live store
 > (316 files, 3 918 defs, 12 461 edges) and its nodes are navigable by CLI (`amem graph node … --base-url`).
-> **Remaining, in QUEUE-MASTER**: F11 (case-preserving code identity), F15 (named reconciliation vs orki),
+> **Remaining, in QUEUE-MASTER**: F11 (case-preserving code identity), F15 (named reconciliation vs demo-repo),
 > NEED-010 (`mentions` bridge), NEED-003/DEF-004/DEF-005 (writer freshness — 2.8 % coverage), NEED-004 (persist
 > HNSW), DEF-019/NEED-013 (deterministic rebuild), OPS-017 (write-path measurement).
 
 > **2026-12-15 (DEF-021 + OPS-012).** `contains`/`case_of` edges of every module file came from a phantom
 > `repo:path::<module>` node (the extractor's `modprefix` was never stripped); fixed and covered by a test,
-> and the live orki-ng rows are healed by re-running `amem index ... --base-url` after the deploy. The canary
+> and the live demo-repo rows are healed by re-running `amem index ... --base-url` after the deploy. The canary
 > now reports the running binary's identity (`git_dirty` → RED, hash behind HEAD → `pending-deploy`) and
 > probes `graph-lane` and a `graph/node` name taken from the context answer (OPS-012).
 
@@ -244,7 +246,7 @@ This is the previous `HANDOFF.md` (kept verbatim for history; the current handof
 >   graph delta and reloads the in-memory snapshot. Both paths end in the same `finish_index`, and a core
 >   test asserts they build the same graph.
 > - **F9/F10**: call resolution now in tiers (same file → imported file → same crate → unique global);
->   module map keyed `(crate_root, module)` with cross-crate `use <crate_dir>::`. orki-ng (316 files):
+>   module map keyed `(crate_root, module)` with cross-crate `use <crate_dir>::`. demo-repo (316 files):
 >   calls 3 977 → **6 783**, imports 373 → **664**, unresolved 17 629 → **13 672**, edges 9 364 → 12 461.
 > - Open: F11 (case-preserving code identity), F15 (named reconciliation), node names with `/` need
 >   percent-encoding in `/v1/graph/node/:name` (measured: `%3A`/`%2F` form is 200), live `--base-url`
@@ -281,9 +283,9 @@ This is the previous `HANDOFF.md` (kept verbatim for history; the current handof
 > - **spec-33 (code graph) WIP, in the same commit**: `crates/codeidx` (syn extractor), `code_index.rs`
 >   (identity `repo:path::symbol`, per-file sha256 facts, delta write, `apply_code_graph_delta`),
 >   `RelationRecord.kind` + legacy deserializer, `CODE_FILES`, `amem index <path>` CLI verb.
->   Measured on orki-ng (316 .rs files): cold 4.08 s (parse 1.76 + write 2.07), warm 0.50 s (reparsed 0,
+>   Measured on demo-repo (316 .rs files): cold 4.08 s (parse 1.76 + write 2.07), warm 0.50 s (reparsed 0,
 >   skipped_write), 1-file edit 0.55 s; 3 918 defs, 4 552 symbols, 9 364 edges; 5/5 tests.
->   **Known open defects from the review, not yet fixed: F4** (the service on lnx has no /projects — extraction
+>   **Known open defects from the review, not yet fixed: F4** (the service on host has no /projects — extraction
 >   must run client-side), **F5** (`CODE_FILES` keyed without the repo), **F6** (deleted file's item/CODE_FILES
 >   row kept), **F7/F8** (code items written raw; code rows flow into corpus readers). Do not treat spec-33 as done.
 > - **Deployed 2026-12-15T21:38:01Z** (`_tmp/deploy3-20261215.log`, rc=0, backup `amem.bak-20261215T213757Z`,
@@ -447,7 +449,7 @@ This is the previous `HANDOFF.md` (kept verbatim for history; the current handof
 >
 > **Landed and verified:** spec-14 (`5764334`) — every ≥500 now logs once in the single error funnel
 > and the cron **preserves** the failed response body (pruned to 10); the corrected script is
-> **installed on lnx** before the 05:00 UTC run, after a drift check proving the host copy equalled the
+> **installed on host** before the 05:00 UTC run, after a drift check proving the host copy equalled the
 > repo blob. spec-16 (`18598c0`) — the deploy names its features explicitly, so a routine deploy can no
 > longer silently remove the entity-graph lane, and two stale "lane is OFF" claims in HANDOFF/INDEX
 > were corrected with dated updates. spec-15 (the injected block) **landed** (`f7b977c`): 600-character items, a
@@ -1103,7 +1105,7 @@ crates/core/src/grade_gate.rs                          the gate arithmetic (test
 state at the moment of this deploy, before the flag was flipped on.
 
 **What shipped:** build `0.1.0+deb7dd4`, built `--features entity-graph,llm`, serving on
-`lnx:7420` over the live store. **The lane shipped OFF**: the unit carried no
+`host:7420` over the live store. **The lane shipped OFF**: the unit carried no
 `AGENT_MEMORY_ENTITY_GRAPH` line, the flag defaulted false, and the live route answered
 
 ```

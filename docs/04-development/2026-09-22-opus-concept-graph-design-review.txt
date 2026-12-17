@@ -10,7 +10,7 @@ Also: the `Enriched` upsert path (`memory.rs:939`) re-indexes merged content wit
 
 ## The governing principle
 
-**The concept graph is a derived index over live item text.** It must be rebuildable from `ITEMS` at any moment, and every property it has follows from that: weights are document co-occurrence counts, removal is exact (not decay heuristics), persistence is in the same redb transaction as the item, and there is no whole-file snapshot. Its one job is recall on **vocabulary mismatch for corpus-specific terms** (`pidag`, `lnx`, `C39`, `amem-hold`) that the ONNX embedder has never seen. For common words the embedder already does better; the graph should stay silent.
+**The concept graph is a derived index over live item text.** It must be rebuildable from `ITEMS` at any moment, and every property it has follows from that: weights are document co-occurrence counts, removal is exact (not decay heuristics), persistence is in the same redb transaction as the item, and there is no whole-file snapshot. Its one job is recall on **vocabulary mismatch for corpus-specific terms** (`pidag`, `host`, `C39`, `amem-hold`) that the ONNX embedder has never seen. For common words the embedder already does better; the graph should stay silent.
 
 ## Answers
 

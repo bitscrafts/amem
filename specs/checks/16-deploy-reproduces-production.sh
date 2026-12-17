@@ -2,8 +2,8 @@
 # spec-16 R4 — the drift guard: does the repo's OWN deploy path reproduce the
 # binary and config production actually runs? Never deploys, never installs
 # or restarts anything, and never opens the live store. The only network
-# call is a read-only `ssh mvcorrea@10.10.10.217` probe (the same host every
-# other deploy/cron script in this repo uses — a bare `ssh lnx` has no host
+# call is a read-only `ssh user@host` probe (the same host every
+# other deploy/cron script in this repo uses — a bare `ssh host` has no host
 # alias configured in this environment and fails every time, which used to
 # make case 3 silently fall through to comparing the repo against a DOCUMENT
 # instead of production). Skipped loudly when the host is unreachable.
@@ -22,7 +22,7 @@
 #                          just claimed by the build line).
 #   3. unit-env         — deploy/systemd/amem.service's
 #                          AGENT_MEMORY_ENTITY_GRAPH setting agrees with the
-#                          LIVE unit, read over `ssh mvcorrea@10.10.10.217`.
+#                          LIVE unit, read over `ssh user@host`.
 #                          There is no fallback to a document: when the host
 #                          is unreachable this case is a reported SKIP with
 #                          the reason, printed loudly, and the final verdict
@@ -42,7 +42,7 @@ export PATH="/usr/local/cargo/bin:$PATH"
 
 DEPLOY_SCRIPT="deploy/deploy-amem.sh"
 UNIT_FILE="deploy/systemd/amem.service"
-HOST="mvcorrea@10.10.10.217"
+HOST="user@host"
 
 FAILURES=0
 fail() {

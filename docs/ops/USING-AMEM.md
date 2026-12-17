@@ -168,7 +168,7 @@ curl -s http://127.0.0.1:7420/v1/health | python3 -m json.tool
   "mounts": { "rest": "/v1/*", "mcp": "/mcp" },
   "store": {
     "available": true,
-    "data_dir": "/home/mvcorrea/.local/share/amem/data/rest",
+    "data_dir": "~/.local/share/amem/data/rest",
     "db_file": ".../agent-memory.redb",
     "empty": false,
     "live_items": 934
@@ -195,7 +195,7 @@ every topic: summing the topic catalogs gives a larger number than `live_items`
 ### REST
 
 ```bash
-BASE=http://10.10.10.217:7420
+BASE=http://192.0.2.10:7420
 
 # store (topic in the path; scope is an OBJECT, not a bare string)
 curl -s -X POST "$BASE/v1/memory/workspace/insights" \
@@ -297,6 +297,6 @@ is a knowledge-preservation-gated decision, not an uninstall step.
 - **No auth on `:7420`** (no bearer token configured). Treat the port as trusted
   network only.
 - **The consolidation pass is manual**: the only trigger is the REST/MCP call.
-  The nightly cron on lnx POSTs `-d "{}"`, so `rescore_importance` stays `false`
+  The nightly cron on host POSTs `-d "{}"`, so `rescore_importance` stays `false`
   — the re-scoring pass is deployed but **dormant** until the cron opts in.
 - **Log growth**: the cron appends a ~47 MB log per run into the data directory.

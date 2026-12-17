@@ -96,7 +96,7 @@ analyzer tweak could help; the term is not in the indexed field at all.
 
 A **second, distinct** mechanism also exists: a term can match **alone** but lose
 the **combined** query. `state-db-corruption-recovery` hits alone and misses
-inside `'state-db-corruption-recovery ops hermes-lnx-optimization'`; joining with
+inside `'state-db-corruption-recovery ops hermes-host-optimization'`; joining with
 `+` instead of a space recovers it. That is OR-semantics **dilution** in
 `QueryParser` — a different defect with a different fix.
 

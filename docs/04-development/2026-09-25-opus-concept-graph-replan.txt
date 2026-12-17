@@ -192,7 +192,7 @@ This is why 5.7% currently says nothing: it could be three times chance or no be
 - **Does not apply** to the mechanism. In that system the graph is the carrier of meaning. Here the lane is added to BM25 and vector search over the original text, and RRF only adds candidates.
 - **Applies in two ways:**
   - Specific-turn lookup is exactly the query class where the lane can hurt. That is why G2 is a hard gate.
-  - Our extraction also discards surface form. The ≥ 4-character filter (`graph.rs:1040`) drops `lnx` and `C39`, which are the very examples CONCEPT-GRAPH.md gives as the graph's purpose. The shape filter drops IDs. Those queries stay with BM25; the lane cannot serve them. Record this in the doc. Do not change the extractor in this plan, because it also drives consolidation's Jaccard similarity.
+  - Our extraction also discards surface form. The ≥ 4-character filter (`graph.rs:1040`) drops `host` and `C39`, which are the very examples CONCEPT-GRAPH.md gives as the graph's purpose. The shape filter drops IDs. Those queries stay with BM25; the lane cannot serve them. Record this in the doc. Do not change the extractor in this plan, because it also drives consolidation's Jaccard similarity.
 
 **GraphRAG-Bench (arXiv:2506.05690):**
 - The "underperforms vanilla RAG" risk applies; G2 covers it.
@@ -219,4 +219,4 @@ This is why 5.7% currently says nothing: it could be three times chance or no be
 - Whether the tokenizer splitting bigrams causes the current raw misses. The mechanism is inferred from the `fulltext.rs:336` comment and not measured.
 - There is **no query log.** Nothing in `memory.rs`, `server` or `mcp` records query strings, so Stage 5 relies on proxy queries unless you approve an opt-in capture flag. That is your decision: it creates a new data file.
 - Whether the parity test's corpus contains a concept that crosses the hub cap. This matters only if stage 1b is needed.
-- Startup rebuild time: the brief says about 2 s, CONCEPT-GRAPH.md says about 30 s. Stage 4 measures it on lnx.
+- Startup rebuild time: the brief says about 2 s, CONCEPT-GRAPH.md says about 30 s. Stage 4 measures it on host.

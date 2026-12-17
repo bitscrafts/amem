@@ -1,5 +1,7 @@
 # The Hermes hook that injects graph context (2026-09-27, rebalanced 2026-09-28)
 
+> **Status: reference (dated record).** Kept for provenance; it describes the state at its own date, not the current system — see `docs/INDEX.md` for the catalogue and `HANDOFF.md` for current state.
+
 **One sentence:** every model call in Hermes now receives a block of typed entity-graph context for
 the current task, injected by `~/.hermes/hooks/agent-memory-pre.sh` — the same hook that injects the
 matching memory items — and it is one environment variable away from being switched off.
@@ -37,7 +39,7 @@ Items now carry content, not a truncated opening line, plus the item's date and 
 service returns that metadata:
 
 ```
-[agent-memory insights (from http://10.10.10.217:7420)]
+[agent-memory insights (from http://192.0.2.10:7420)]
   - amem/findings/graph-lane-masked-protocol-was-98pct-seed-rule-2026-09-25 [2026-09-25 type:finding]: The concept-graph retrieval lane scored 9.10% on the masked-seed protocol, but 98.1% of those hits had the ANCHOR (the item own concept the seed was chosen to be adjacent to) present in the expansion. Removing the anchor (the DECISIVE ARM) collapses recovery to 2.19%, versus a frequency-matched NULL of 0.93% - a 1.26 point margin on 26 of 1187 items. […up to 600 chars, word-boundary truncated…]
 ```
 
@@ -45,7 +47,7 @@ The graph block is unchanged in shape, only smaller (capped to ≤25% of `MAX_CT
 instead of 1600):
 
 ```
-[entity-graph context (from http://10.10.10.217:7420) — TYPED CONTEXT, NOT RANKING. The judge measured this lane
+[entity-graph context (from http://192.0.2.10:7420) — TYPED CONTEXT, NOT RANKING. The judge measured this lane
 at +0.44 on a 0-10 scale against a +0.50 bar, so treat it as a pointer to what the corpus says about
 these entities, never as a replacement for the items above. Disable: AGENT_MEMORY_GRAPH_IN_CONTEXT=0]
   - [CONCEPT] Concept Graph — A graph structure derived from items that underwent technical changes…

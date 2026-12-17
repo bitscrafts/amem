@@ -83,7 +83,7 @@ sections, an acceptance test **plus its control**, exit criteria that must fail 
 
 | spec | purpose | state | evidence |
 |------|---------|-------|----------|
-| `14-cron-consolidation-failures-must-be-visible.md` | log every ≥500 in the single error funnel; preserve the failed response body instead of deleting it | **DONE** — verified 8/8, committed `5764334`, **installed on lnx** | see §5 |
+| `14-cron-consolidation-failures-must-be-visible.md` | log every ≥500 in the single error funnel; preserve the failed response body instead of deleting it | **DONE** — verified 8/8, committed `5764334`, **installed on host** | see §5 |
 | `15-injected-block-carries-memories-not-headlines.md` | 600-char items, graph capped at 25% of the budget, no injection on housekeeping turns (with the near-miss control) | **DONE** — verified 8/8, committed `f7b977c` | §4.5 |
 | `16-repo-must-reproduce-production.md` | the deploy must build the features production runs; the unit must carry the flag; the stale claims fixed | **DONE** — verified 7/7, committed `18598c0` | §5 |
 | `17-rejudge-g5-in-both-orders-before-deciding-the-graph-lane.md` | re-judge the 40 G5 materials in **both** orders to measure the judge's slot bias before any product decision | scaffold — it is a measurement, not code | — |
@@ -106,7 +106,7 @@ keeps 10), `specs/checks/15-hook-injection-shape.sh` + `15-payload.json` (orches
 - `deploy/cron/amem-consolidate-cron.sh`: on non-200 the response body is `mv`d to
   `$STATE_DIR/consolidate-error-<UTC ts>-<pid>.body` (chmod 600), its path logged, and the set pruned to the
   last 10. Verified by a stub-server behaviour check.
-- **Installed on lnx before the 05:00 UTC run**, and the install began with a **drift check**: the repo blob at
+- **Installed on host before the 05:00 UTC run**, and the install began with a **drift check**: the repo blob at
   HEAD and the host's installed copy were both `6d54c625dcd11ee3`, proving the change applies to exactly the
   code that was failing. Upload checksum `df899405a56a7da3` verified end to end; `bash -n` clean on the host;
   backup kept as `amem-consolidate-cron.sh.bak-20260928T030040Z`.
@@ -231,7 +231,7 @@ line), skipping `INFO:` records; and the cron prunes **before** appending the ER
 meaningful for every consumer. Its check drives the **real cron script** for eleven consecutive failures — the
 spec forbids hand-writing the summary, because that shortcut is what hid the defect from check 19. Revert
 evidence: 9 assertions fail with the implementation stashed. Both scripts are installed, each after a drift check
-(status → `~/.hermes/scripts/`, where the Hermes cron job runs it; cron → lnx `~/.local/bin/`, where the timer
+(status → `~/.hermes/scripts/`, where the Hermes cron job runs it; cron → host `~/.local/bin/`, where the timer
 runs it).
 
 The review's remaining findings are queued as their own work, not folded away:
@@ -241,7 +241,7 @@ The review's remaining findings are queued as their own work, not folded away:
 | MEDIUM | **MCP tool failures are invisible** — `consolidate_memory` returns a *successful* result `{"error":…}` with `isError:false` (`crates/mcp/src/tools.rs:760`, same pattern at `:472,542,589,629,714`), so it never reaches `ApiError::into_response` and never logs |
 | MEDIUM | the hook's **housekeeping skip can never fire** — the list holds the opening words while Hermes' real message continues "…and update the skill library" |
 | MEDIUM | the `ntok<=2` rule is **not** the whole-message equality the commit describes; it skips real short questions (144 of 2,591 in 14 days, e.g. `foca-rec battery`, whose gold items rank 1–2) |
-| LOW | check 16 can pass without touching production (it probes `ssh lnx`, which fails here, then compares the repo against a document) |
+| LOW | check 16 can pass without touching production (it probes `ssh host`, which fails here, then compares the repo against a document) |
 | LOW | check 14 crashes with `FIRST_ARR[0]: unbound variable` against the pre-change script |
 | LOW | graph lines are cut mid-word (only items get word-boundary truncation) |
 | LOW | a success line with `call_failures=7 validated=0` reads `OK` where `consolidate-health.sh` would flag it |
@@ -305,7 +305,7 @@ before *and* after), and **orchestrator-owned fixtures**.
 | lane | **enabled** (`AGENT_MEMORY_ENTITY_GRAPH=true`), graph materialised, coverage 1184/1211 at load — a **snapshot**, not a live index (it drifts as items arrive) |
 | gate | G5 **FAIL** at +0.44 vs the pre-registered +0.50 — stated in the injected block itself |
 | Hermes hook | `~/.hermes/hooks/agent-memory-pre.sh`, injecting typed context into **every** model call; ledger `~/.hermes/state/amem-hook-firings.log`, per-access line `~/.hermes/state/amem-access.log` |
-| consolidation cron | corrected script installed on lnx (`df899405a56a7da3`), timer next run 06:00 BST = **05:00 UTC** |
+| consolidation cron | corrected script installed on host (`df899405a56a7da3`), timer next run 06:00 BST = **05:00 UTC** |
 | timers | consolidate 06:00 BST · backup 06:30 · no-loss gate 06:45 · consolidate-health 08:00 · metrics 09:05 |
 | backups | `amem-weekly-20260927T191351Z` (1203 items), `amem-weekly-20260927T202344Z` (1211), rollback binary `amem.rollback-deb7dd4-20260927T192832Z` |
 

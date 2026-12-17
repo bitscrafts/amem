@@ -1,5 +1,7 @@
 # G5, judged in BOTH orders — the order-averaged verdict (spec-17, 2026-09-29)
 
+> **Status: analysis (dated record).** Kept for provenance; it describes the state at its own date, not the current system — see `docs/INDEX.md` for the catalogue and `HANDOFF.md` for current state.
+
 ## Why this run exists
 
 The G5 verdict on record (+0.44 on the clean population, bar >= +0.50) came from `13-grade-via-claude.py`,

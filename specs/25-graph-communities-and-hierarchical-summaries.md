@@ -599,7 +599,7 @@ and `mean_graph_chars`. It then prints each R12 clause with its truth value and 
   - `/projects/_tmp/g5-rerun/*`, except via `g5-arm-run.sh`'s sha-verified move and restore
 - **G5 — the live store is READ-ONLY.** Every build runs on a copy under `/projects/_tmp/`:
   `/projects/_tmp/communities/store`, or a `mktemp -d` for `25c-incremental-cost.sh`. Never open
-  `~/.local/share/amem*` or the lnx store. Never write into `/projects/_tmp/c48-corpus` itself.
+  `~/.local/share/amem*` or the host store. Never write into `/projects/_tmp/c48-corpus` itself.
 - **G6 — report raw output, never summed totals.**
 - **G7 — do NOT touch the query path** (N1): no route, MCP, hook, `memory.rs` or `search.rs` change. Serving
   communities is a follow-up that R12 must first allow.
@@ -669,4 +669,4 @@ and `mean_graph_chars`. It then prints each R12 clause with its truth value and 
 - `specs/checks/17-order-parity.py`
 - the spec-26 scripts (used, not edited)
 - every `Cargo.toml`
-- `crates/orki/`
+- `crates/demo-repo/`

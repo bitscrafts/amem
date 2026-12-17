@@ -47,7 +47,7 @@ mod tests {
     #[test]
     fn a_call_in_a_match_guard_is_recorded() {
         // F9-next (2026-12-16): `Err(e) if is_cross_device(&e) => …` was invisible — the arm guard was
-        // never visited, so orki's callers of `is_cross_device` had a caller the amem graph did not know.
+        // never visited, so demo-repo's callers of `is_cross_device` had a caller the amem graph did not know.
         let f = parse_rust(
             "crates/x/src/gc.rs",
             "fn is_cross_device(e: i32) -> bool { e == 1 }\n\
@@ -73,7 +73,7 @@ mod tests {
         // which separates every token with a space (`run8 (run)`) — a call with arguments inside a macro
         // was never seen (F15 misses: post::cleanup -> post::run8, tests::mixed_t helpers).
         let f = parse_rust(
-            "crates/orki/src/post.rs",
+            "crates/demo-repo/src/post.rs",
             "pub fn run8(run: u32) -> String { run.to_string() }\n\
              pub fn cleanup(run: u32) -> String {\n\
                  format!(\"{}.patch\", run8(run))\n\
@@ -101,7 +101,7 @@ mod tests {
         // F9-next (2026-12-16): `Expr::Assign` was not handled, so the whole RHS of an assignment was
         // skipped — the last F15 miss (`loopstep::step -> loopstep::last_seq`).
         let f = parse_rust(
-            "crates/orki/src/loopstep.rs",
+            "crates/demo-repo/src/loopstep.rs",
             "fn last_seq(r: &[u32]) -> u32 { r.len() as u32 }\n\
              pub fn step(v: Vec<u32>, cur: u32) -> u32 {\n\
                  let mut s = cur;\n\

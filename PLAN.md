@@ -45,35 +45,35 @@
 | 2026-07-04 | Real embeddings — `FastEmbedEmbedder::new` (fastembed 4.x `TextEmbedding::try_new`, blocking constructor); `FastEmbedEmbedder::default_model` (AllMiniLML6V2, 384-dim, no fastembed dep required by callers); `FastEmbedEmbedder::embed` (`block_in_place` bridge for ONNX sync→async); `#[allow(clippy::result_large_err)]` on impl block; `fastembed-onnx` feature enabled in `crates/server/Cargo.toml` + `crates/mcp/Cargo.toml`; `construct_memory` updated in both binaries (`block_in_place` → `default_model()`); `#[ignore]` fastembed integration test in `embedder.rs` (determinism + 384-dim assertion) | done — 30 tests pass (31 with new #[ignore] fastembed test), clippy clean |
 | 2026-07-04 | MCP smoke tests — bearer auth in tool bodies: `exts: rmcp::model::Extensions` parameter added to `store_insight`, `search_memory`, `retrieve_by_tag`, `consolidate_memory`; bearer check via `exts.get::<axum::http::request::Parts>()` (None when called directly in tests → unauthorized when bearer_token is Some); `health_check` unchanged; `crates/mcp/src/lib.rs` + `[lib]` target added for integration test visibility; all 3 `mcp_smoke.rs` tests un-ignored and passing (`test_health_check_tool`, `test_store_and_search_roundtrip`, `test_bearer_token_rejects_unauthorized`) | done — 34 tests pass, 2 ignored (fastembed model download + bind-addr socket), clippy clean |
 | 2026-07-04 | REST bind-addr/port test — `test_bind_addr_and_port_from_env` un-ignored; binds `127.0.0.1:0` (OS-assigned ephemeral port), reads `local_addr()`, spawns `axum::serve`, sends raw HTTP GET to `/v1/health` via `tokio::net::TcpStream`, asserts `HTTP/1.1 200` status line | done — 35 tests pass, 1 ignored (fastembed ONNX model download only), clippy clean |
-| 2026-07-04 | Deployed to lnx — Containerfile: `rust:1.88-slim` builder (edition 2024 + transitive dep MSRVs), `g++` for ort/ONNX `libstdc++.so`, `curl` for healthcheck probes in runtime stage, `FASTEMBED_CACHE_DIR=/data/models`; stub lib.rs fix + `touch` for cargo fingerprint refresh after COPY; `depends_on qdrant` removed (podman-compose 1.3.0 doesn't support `required: false`); `CMD-SHELL` healthchecks (podman-compose double-wraps `CMD`); isolated data dirs (`/data/rest`, `/data/mcp`) to avoid redb lock contention; `start_period: 60s` for ONNX model download; both services `healthy` on lnx, end-to-end store+search verified | done — `agent-memory-rest` :7420 healthy, `agent-memory-mcp` :7421 healthy, semantic search returning correct results |
+| 2026-07-04 | Deployed to host — Containerfile: `rust:1.88-slim` builder (edition 2024 + transitive dep MSRVs), `g++` for ort/ONNX `libstdc++.so`, `curl` for healthcheck probes in runtime stage, `FASTEMBED_CACHE_DIR=/data/models`; stub lib.rs fix + `touch` for cargo fingerprint refresh after COPY; `depends_on qdrant` removed (podman-compose 1.3.0 doesn't support `required: false`); `CMD-SHELL` healthchecks (podman-compose double-wraps `CMD`); isolated data dirs (`/data/rest`, `/data/mcp`) to avoid redb lock contention; `start_period: 60s` for ONNX model download; both services `healthy` on host, end-to-end store+search verified | done — `agent-memory-rest` :7420 healthy, `agent-memory-mcp` :7421 healthy, semantic search returning correct results |
 | 2026-07-06 | `client` feature — `AgentMemoryClient` REST client (`client.rs`): all 5 methods (`store_insight`, `search`, `retrieve_by_tag`, `consolidate`, `health`) implemented with `reqwest` 0.11; `Error::Http(String)` variant added to `error.rs` gated on `#[cfg(feature = "client")]`; verified `cargo check --features crates/core/client` + clippy clean; 35 tests / 1 ignored unchanged | done |
-| 2026-07-06 | Fixed `sync-to-remote.sh` rsync `--delete` wipe bug — added `--exclude 'data/'` and `--exclude '_tmp/'` to protect runtime storage (tantivy index, redb files, FASTEMBED model cache) from deletion on sync; re-deployed and re-verified both services on lnx: all 5 REST routes confirmed working (health, store, search, tag, consolidate); MCP initialize handshake confirmed (protocolVersion 2024-11-05, rmcp 2.1.0) | done |
+| 2026-07-06 | Fixed `sync-to-remote.sh` rsync `--delete` wipe bug — added `--exclude 'data/'` and `--exclude '_tmp/'` to protect runtime storage (tantivy index, redb files, FASTEMBED model cache) from deletion on sync; re-deployed and re-verified both services on host: all 5 REST routes confirmed working (health, store, search, tag, consolidate); MCP initialize handshake confirmed (protocolVersion 2024-11-05, rmcp 2.1.0) | done |
 
 ## Goal
 
 Build a compact, self-contained, pure-Rust persistent memory service for
 agentic LLM implementations in this workspace. Reachable both as an embedded
-library and as a network service (REST + MCP), deployable to lnx, with a
+library and as a network service (REST + MCP), deployable to host, with a
 robust data lifecycle (hybrid search, decay-based forgetting, quantized
 storage).
 
 ## Hard Constraint
 
-**`crates/orki/` is never modified, imported, or depended upon.** Its memory
+**`crates/demo-repo/` is never modified, imported, or depended upon.** Its memory
 module (originally at
-`crates/orki/crates/orki/src/memory/{vector_index.rs,concept_graph.rs}`) was
+`crates/demo-repo/crates/demo-repo/src/memory/{vector_index.rs,concept_graph.rs}`) was
 read-only prior art for design inspiration — every algorithm here is
 independently reimplemented. Read-only reference **copies** (not symlinks,
 not path references) live at:
 
-- `docs/agent-memory/prior-art/orki-vector_index.rs.reference`
-- `docs/agent-memory/prior-art/orki-concept_graph.rs.reference`
+- `docs/agent-memory/prior-art/demo-repo-vector_index.rs.reference`
+- `docs/agent-memory/prior-art/demo-repo-concept_graph.rs.reference`
 
 These `.reference` files are never compiled and never imported — they exist
 purely so a human/LLM implementer can read the prior art without touching
-`crates/orki/`. `docs/agent-memory/background.md` documents this explicitly
+`crates/demo-repo/`. `docs/agent-memory/background.md` documents this explicitly
 (credits ideas, confirms no code/dependency sharing). Run `git status
-crates/orki/` at any checkpoint — it must always report clean.
+crates/demo-repo/` at any checkpoint — it must always report clean.
 
 ## Architecture Summary
 
@@ -87,9 +87,9 @@ crates/orki/` at any checkpoint — it must always report clean.
 | Embeddings | `fastembed-rs` (ONNX, fully local) | No network call, no API key — maximizes self-containment |
 | Retrieval fusion | Reciprocal Rank Fusion (BM25 + vector + graph-expanded vector) + temporal decay multiplier | Matches GraphRAG hybrid findings (+11% NDCG vs vector-only) |
 | Data lifecycle | `consolidate()`: importance / merge / decay / eviction, archive-before-hard-delete | Matches 2026 agent-memory consolidation consensus (SSGM, YantrikDB `think()`) |
-| REST API | `axum`, bound `0.0.0.0`, optional bearer token | Reachable from Mac + lnx, simple debugging via curl |
+| REST API | `axum`, bound `0.0.0.0`, optional bearer token | Reachable from Mac + host, simple debugging via curl |
 | LLM-agent API | MCP server (`rmcp`), **Streamable HTTP transport** (not stdio) | Native tool-calling for Claude Code / any MCP client; stdio is 1:1 only, unsuitable for a shared multi-agent service |
-| Deployment | Containerfile + podman-compose on lnx, via existing `sync-to-remote.sh` pattern | Reuses proven infra from `research-analyzer`, no new ops tooling |
+| Deployment | Containerfile + podman-compose on host, via existing `sync-to-remote.sh` pattern | Reuses proven infra from `research-analyzer`, no new ops tooling |
 
 **Why not gRPC**: no real throughput bottleneck exists here (redb/HNSW/tantivy
 calls dominate, not serialization), and gRPC's terse binary schemas are a poor
@@ -140,7 +140,7 @@ at a Qdrant cluster instead" a config-file change instead of a code change.
 ## Directory Structure
 
 ```
-crates/agent-memory/                          # own local Cargo workspace (like crates/orki), NOT a root-workspace member
+crates/agent-memory/                          # own local Cargo workspace (like crates/demo-repo), NOT a root-workspace member
 ├── Cargo.toml                                 # [workspace] members = [agent-memory-core, agent-memory-server, agent-memory-mcp]
 ├── CLAUDE.md                                   # agent instructions (this crate area)
 ├── PLAN.md                                     # this file
@@ -195,13 +195,13 @@ crates/agent-memory/                          # own local Cargo workspace (like 
 
 docs/agent-memory/
 ├── README.md            # SSOT hub
-├── background.md        # motivation + explicit "prior art, no code shared with orki" statement
+├── background.md        # motivation + explicit "prior art, no code shared with demo-repo" statement
 ├── references.md        # redb, hnsw_rs, tantivy, petgraph, fastembed-rs, qdrant-client, MCP spec, RRF paper
 ├── experiments.md        # benchmark log (insert throughput, recall@10 quantized vs f32, consolidation runtime)
 ├── findings.md            # populated as implementation proceeds
 ├── prior-art/             # read-only reference copies, see Hard Constraint above
-│   ├── orki-vector_index.rs.reference
-│   └── orki-concept_graph.rs.reference
+│   ├── demo-repo-vector_index.rs.reference
+│   └── demo-repo-concept_graph.rs.reference
 └── pipelines/
     └── smoke-test.json    # build -> start server+mcp -> curl/tool-call round trip -> teardown
 ```
@@ -306,11 +306,11 @@ Single `Containerfile` builds both binaries (`cargo build --release
 (`agent-memory-rest` on 7420, `agent-memory-mcp` on 7421), shared `./data`
 volume.
 
-lnx deployment reuses existing tooling, unmodified:
+host deployment reuses existing tooling, unmodified:
 
 ```bash
 ./.claude/skills/research-evolver/sync-to-remote.sh agent-memory
-ssh mvcorrea@lnx "cd podman/PROJECTS/on-research/experiments/agent-memory && podman-compose build && podman-compose up -d"
+ssh user@host "cd podman/PROJECTS/on-research/experiments/agent-memory && podman-compose build && podman-compose up -d"
 ```
 
 Both ports must be exposed on the tailnet/firewall for Mac reachability
@@ -331,7 +331,7 @@ Both ports must be exposed on the tailnet/firewall for Mac reachability
 5. Consolidation engine — `consolidate.rs`, `conflict.rs`
 6. REST server — `agent-memory-server` complete
 7. MCP server — `agent-memory-mcp` complete
-8. Containerization + lnx deployment — build, compose, sync, verify Mac
+8. Containerization + host deployment — build, compose, sync, verify Mac
    reachability on both ports
 9. Documentation — all crate READMEs + `docs/agent-memory/*` (module
    READMEs added as each module in step 1-7 lands, per workspace policy)
@@ -384,9 +384,9 @@ Both ports must be exposed on the tailnet/firewall for Mac reachability
    `localhost:7421` via an MCP client (e.g. Claude Code's MCP inspector) —
    confirms tool discovery + invocation works
 6. `curl localhost:7420/v1/health` and MCP `health_check` both report OK
-7. Sync to lnx, rebuild remotely, confirm both ports reachable from the Mac
+7. Sync to host, rebuild remotely, confirm both ports reachable from the Mac
    over the tailnet
-8. Confirm `crates/orki/` has zero diff (`git status crates/orki/` clean)
+8. Confirm `crates/demo-repo/` has zero diff (`git status crates/demo-repo/` clean)
    throughout
 9. (Qdrant-ready check) Build with `--features qdrant` on
    `agent-memory-core` and confirm `QdrantBackend` compiles against a

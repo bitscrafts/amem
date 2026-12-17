@@ -78,7 +78,7 @@ mod tests {
                 Parameters(StoreInsightInput {
                     key: "test-finding-key".into(),
                     content: "Process pooling gives 10x speedup".into(),
-                    topic: "orki".into(),
+                    topic: "demo-repo".into(),
                     tags: vec!["performance".into()],
                     scope: "topic".into(),
                     importance: 0.8,
@@ -124,7 +124,7 @@ mod tests {
                 Parameters(StoreInsightInput {
                     key: "finding-1".into(),
                     content: "Process pooling gives speedup".into(),
-                    topic: "orki".into(),
+                    topic: "demo-repo".into(),
                     tags: vec!["performance".into()],
                     scope: "topic".into(),
                     importance: 0.8,
@@ -139,7 +139,7 @@ mod tests {
                 Parameters(StoreInsightInput {
                     key: "paper-1".into(),
                     content: "Attention is all you need transformers".into(),
-                    topic: "orki".into(),
+                    topic: "demo-repo".into(),
                     tags: vec!["ml".into()],
                     scope: "topic".into(),
                     importance: 0.9,
@@ -156,7 +156,7 @@ mod tests {
                     Parameters(StoreInsightInput {
                         key: format!("finding-{i}"),
                         content: format!("Finding number {i}"),
-                        topic: "orki".into(),
+                        topic: "demo-repo".into(),
                         tags: vec![],
                         scope: "topic".into(),
                         importance: 0.5,
@@ -176,7 +176,7 @@ mod tests {
             .search_memory(
                 Parameters(SearchMemoryInput {
                     query: "speedup".into(),
-                    topic: Some("orki".into()),
+                    topic: Some("demo-repo".into()),
                     k: 10,
                     type_filter: Some("finding".into()),
                 }),

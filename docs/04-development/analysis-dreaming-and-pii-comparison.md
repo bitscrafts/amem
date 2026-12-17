@@ -1,5 +1,7 @@
 # amem — idle-time condensation, pii-memory comparison, and a dreaming benchmark
 
+> **Status: analysis (dated record).** Kept for provenance; it describes the state at its own date, not the current system — see `docs/INDEX.md` for the catalogue and `HANDOFF.md` for current state.
+
 Analysis-only note. Sources: `crates/core/src/{consolidate,conflict}.rs`, `crates/core/src/llm/mod.rs`, and `/projects/pi-improved/crates/pii-memory/src/{lib,decay,consolidate,rrf,doc}.rs`. Verified facts from `_PI-BRIEF.md` are taken as given.
 
 ---

@@ -159,7 +159,7 @@ async fn test_consolidate_merges_near_duplicate_items() {
         .await
         .unwrap();
 
-    let topic = "orki";
+    let topic = "demo-repo";
     let meta_a = Metadata {
         topic: topic.to_string(),
         related_topics: vec![],

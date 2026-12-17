@@ -113,7 +113,7 @@ Response:
       "content":  "Process pooling gives 10x speedup.",
       "score":    0.0164,
       "metadata": {
-        "topic":          "orki-orchestration",
+        "topic":          "demo-repo-orchestration",
         "related_topics": [],
         "tags":           ["performance"],
         "scope":          {"type": "topic"},

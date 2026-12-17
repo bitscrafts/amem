@@ -22,7 +22,7 @@ AMEM_AUTH=()
 # Exit: 0 all green · 1 something red · 2 cannot even reach the base URL
 set -uo pipefail
 
-BASE="${AMEM_URL:-http://10.10.10.217:7420}"
+BASE="${AMEM_URL:-http://127.0.0.1:7420}"
 TOPIC="${AMEM_TOPIC:-workspace}"
 QUIET=0
 [ "${1:-}" = "--quiet" ] && QUIET=1

@@ -22,7 +22,7 @@ Unit file in this directory:
 **Install to `~/.local/share/systemd/user/`, NOT `~/.config/systemd/user/`.**
 
 `systemd-analyze --user unit-paths` lists search paths in precedence order
-(earlier wins). Measured on lnx:
+(earlier wins). Measured on host:
 
 | # | path | note |
 |---|---|---|
@@ -47,7 +47,7 @@ Placing the units at `~/.local/share/systemd/user` (below the generator) means:
 ## Why a user unit can start at boot
 
 `systemd --user` units normally start only on login. Two things make boot-start
-work here, and **both are already true on lnx** (verified 2026-09-20):
+work here, and **both are already true on host** (verified 2026-09-20):
 
 1. **`Linger=yes`** for `mvcorrea` — `loginctl show-user mvcorrea` reports it.
    Linger starts the user's `default.target` at boot, with no login.
@@ -59,9 +59,9 @@ The container units rely on exactly this already.
 ## Install
 
 ```bash
-LNX=mvcorrea@10.10.10.217
-scp deploy/systemd/amem.service  $LNX:/tmp/
-ssh $LNX 'mkdir -p ~/.local/share/systemd/user && \
+HOST=user@host
+scp deploy/systemd/amem.service  $HOST:/tmp/
+ssh $HOST 'mkdir -p ~/.local/share/systemd/user && \
           cp /tmp/amem.service ~/.local/share/systemd/user/ && \
           systemctl --user daemon-reload'
 ```
@@ -70,7 +70,7 @@ ssh $LNX 'mkdir -p ~/.local/share/systemd/user && \
 the two phase-1 units and remove their files, then enable the single one —
 
 ```bash
-ssh $LNX 'systemctl --user stop agent-memory-rest.service agent-memory-mcp.service 2>/dev/null; \
+ssh $HOST 'systemctl --user stop agent-memory-rest.service agent-memory-mcp.service 2>/dev/null; \
           systemctl --user disable agent-memory-rest.service agent-memory-mcp.service 2>/dev/null; \
           rm -f ~/.local/share/systemd/user/agent-memory-rest.service \
                 ~/.local/share/systemd/user/agent-memory-mcp.service; \
@@ -83,7 +83,7 @@ Verify no shadowing occurred — this must print the **generator** path while th
 container is still the intended runtime:
 
 ```bash
-ssh $LNX 'systemctl --user show amem.service -p FragmentPath --value'
+ssh $HOST 'systemctl --user show amem.service -p FragmentPath --value'
 # expect: /run/user/1000/systemd/generator/...container unit... (or nothing
 # once the quadlet is gone) — i.e. NOT ~/.local/share/systemd/user/amem.service
 # until you deliberately remove the container unit.
@@ -92,8 +92,8 @@ ssh $LNX 'systemctl --user show amem.service -p FragmentPath --value'
 ## Enable and start (at cutover)
 
 ```bash
-ssh $LNX 'systemctl --user enable --now amem.service'
-ssh $LNX 'systemctl --user is-enabled amem.service'      # -> enabled
+ssh $HOST 'systemctl --user enable --now amem.service'
+ssh $HOST 'systemctl --user is-enabled amem.service'      # -> enabled
 ```
 
 **What `enable` actually does here — verified 2026-09-20.** Because the unit
@@ -119,7 +119,7 @@ it, the user manager would not start until someone logged in.
 ## Verify
 
 ```bash
-ssh $LNX 'systemctl --user is-active amem.service
+ssh $HOST 'systemctl --user is-active amem.service
           curl -sf http://localhost:7420/v1/health; echo
           systemctl --user show amem.service -p WantedBy,Restart,FragmentPath'
 ```
@@ -127,7 +127,7 @@ ssh $LNX 'systemctl --user is-active amem.service
 Also verify BOTH surfaces answer on the one port:
 
 ```bash
-ssh $LNX 'curl -sf http://localhost:7420/v1/health; echo          # REST liveness
+ssh $HOST 'curl -sf http://localhost:7420/v1/health; echo          # REST liveness
           curl -s -X POST http://localhost:7420/mcp \
                -H "content-type: application/json" \
                -H "accept: application/json, text/event-stream" \
@@ -135,7 +135,7 @@ ssh $LNX 'curl -sf http://localhost:7420/v1/health; echo          # REST livenes
 ```
 
 Nothing listens on 7421 any more — the MCP surface moved inside the 7420
-process (`POST http://10.10.10.217:7420/mcp`).
+process (`POST http://192.0.2.10:7420/mcp`).
 
 
 Expected: active, `{"status":"ok"}`, `WantedBy=default.target`,
@@ -148,18 +148,18 @@ The 90 s start timeout exists because the REST service loads a ~1.1 GB concept
 graph (plus the ONNX model cache on first use); the container used a 60 s health
 start period for the same reason.
 
-Paths use systemd's `%h` specifier rather than a hardcoded `/home/mvcorrea`, so
+Paths use systemd's `%h` specifier rather than a hardcoded `~`, so
 the units do not break if the account or home path ever changes.
 
 ## The port is load-bearing
 
 `AGENT_MEMORY_BIND_PORT=7420` must not change. The Hermes hook chain
 (`pre_llm_call`, `pre_tool_call` with `fail_closed: true`, `post_tool_call`,
-`on_session_end`) talks to `http://10.10.10.217:7420`, and the containers carry
-`AGENT_MEMORY_URL=http://10.10.10.217:7420` with a 30 s timeout. Change the port
+`on_session_end`) talks to `http://192.0.2.10:7420`, and the containers carry
+`AGENT_MEMORY_URL=http://192.0.2.10:7420` with a 30 s timeout. Change the port
 and every task starts failing closed.
 
-## Where amem keeps its things on lnx
+## Where amem keeps its things on host
 
 Everything amem-owned sits under `~/.local`, except the live data directory,
 which cannot move while the container bind-mounts it:

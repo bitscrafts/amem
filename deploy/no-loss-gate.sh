@@ -46,8 +46,8 @@
 # persisted item vectors (a `MockEmbedder` here would make the vector lane of
 # `retrieve_semantic` contribute noise, not signal — see the register's C63
 # note that the harness "effectively never exercises the vector lane" when
-# run with a mock model). lnx has no Rust toolchain (`~/.cargo` exists but is
-# empty — see docs/ops/lnx-native-migration-caveats.md), so this binary is
+# run with a mock model). host has no Rust toolchain (`~/.cargo` exists but is
+# empty — see docs/ops/host-native-migration-caveats.md), so this binary is
 # built on the same box that builds `amem` itself and shipped over, exactly
 # like `deploy/deploy-amem.sh` ships `amem`:
 #

@@ -5,7 +5,7 @@
 //!
 //! The lexical concept-extraction algorithm and co-occurrence graph
 //! structure are inspired by a read-only reference copy kept at
-//! `../../docs/agent-memory/prior-art/orki-concept_graph.rs.reference`
+//! `../../docs/agent-memory/prior-art/demo-repo-concept_graph.rs.reference`
 //! (relative to this crate's root, `crates/core/`). Per this
 //! workspace's hard constraint (see `CLAUDE.md`), that reference copy is
 //! never compiled or imported — everything below is an **independent

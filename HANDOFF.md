@@ -2,8 +2,7 @@
 
 **Current state (2026-12-16, commit `14bbb99`, gate green, deployed `0.1.0+14bbb99`).**
 The service is live and healthy: ≈43 500 live items, HNSW cache restored on boot in ≈1.3 s for
-40 531 vectors, search 5–8 ms, graph-context 6–10 ms, graph-lane 11–18 ms. 63 test binaries,
-579 tests; `cargo xtask gate` has 13 tasks, all falsified where applicable. Every `.rs` file
+40 531 vectors, search 5–8 ms, graph-context 6–10 ms, graph-lane 11–18 ms. 579 tests in 63 binaries (default features; 607 in 65 with `--all-features`); `cargo xtask gate` has 13 tasks, all falsified where applicable. Every `.rs` file
 under `crates/` is ≤450 lines (`docs/ops/LINE-LIMIT-BASELINE.tsv` is empty).
 
 ## What just landed (2026-12-16)

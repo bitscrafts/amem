@@ -203,7 +203,7 @@ mod tests {
                 ..Default::default()
             },
             EntityRecord {
-                name: "orki-ng:crates/orki/src/x.rs".into(),
+                name: "demo-repo:crates/demo-repo/src/x.rs".into(),
                 entity_type: "CODE_FILE".into(),
                 ..Default::default()
             },

@@ -1,16 +1,16 @@
-# amem on lnx — caveats, and the path off the container
+# amem on host — caveats, and the path off the container
 
-**Status**: **CUTOVER DONE — 2026-09-20.** amem runs natively on lnx under
+**Status**: **CUTOVER DONE — 2026-09-20.** amem runs natively on host under
 `~/.local`; the container is retired; no knowledge was lost (verified by
 full-tree checksum comparison).
 **Verified**: 2026-09-20, against the live host and the live service.
-**Owner decisions (2026-09-20, verbatim):** *"about running directly on lnx
-server, thats the way to go, use ~/.local/bin on lnx and slowly remove it from
+**Owner decisions (2026-09-20, verbatim):** *"about running directly on host
+server, thats the way to go, use ~/.local/bin on host and slowly remove it from
 the container (container is good when developing when the implementaion is
-stable, it could run directly on the lnx server! of course we need to make sure
+stable, it could run directly on the host server! of course we need to make sure
 the knowledge also comes) not to loose what we learned so far!"* · *"also add
 entry in systemd to always run amen as system starts!"* · *"we will do the
-development in the container and copy the binary to the lnx server"* · *"its
+development in the container and copy the binary to the host server"* · *"its
 mandatory not to loose any knowledge from the memory!"* · *"move everything to
 ~/.local premisses (65 GB is far than enough) and keep everything together"*
 
@@ -90,7 +90,7 @@ separate Python bridge (`/root/.hermes/hooks/agent-memory-mcp.py`, wired in
 
 ### C1. The knowledge must move, and most of it is not in redb
 
-The store is not one file. Measured on lnx:
+The store is not one file. Measured on host:
 
 | artifact | size | note |
 |---|---|---|
@@ -173,11 +173,11 @@ section starts at boot with no login. Verified with
 ### C3. Build in the container, copy the binary — settled policy
 
 **User directive (2026-09-20, verbatim):** *"we will do the development in the
-container and copy the binary to the lnx server"*.
+container and copy the binary to the host server"*.
 
 This is the chosen workflow, and it is proven to work:
 
-- lnx has **no** Rust toolchain — `~/.cargo` exists but is empty (no cargo, no
+- host has **no** Rust toolchain — `~/.cargo` exists but is empty (no cargo, no
   rustc, no `~/.rustup/toolchains`), and `cargo` is not on PATH.
 - `cc` and `gcc` **are** present (`/usr/bin/cc`, `/usr/bin/gcc`), so a toolchain
   *could* be installed there — but that is not the plan.
@@ -185,7 +185,7 @@ This is the chosen workflow, and it is proven to work:
   available), 32 CPUs, 68 GB free on `/`.
 
 **Rehearsed and confirmed 2026-09-20:** the container-built binary was copied to
-`~/.local/bin/` on lnx and ran natively against a copy of the data — health 200,
+`~/.local/bin/` on host and ran natively against a copy of the data — health 200,
 listening, 1.6 GB RSS with the concept graph loaded, and item parity with the
 container. See the C4 table for the compatibility numbers.
 
@@ -195,13 +195,13 @@ Three different glibcs are in play, and the direction matters:
 
 | system | glibc |
 |---|---|
-| lnx (host, Debian forky/sid) | **2.42** |
+| host (host, Debian forky/sid) | **2.42** |
 | this dev container (Debian 13 trixie) | **2.41** |
 | the *currently deployed* container image (Debian 12 bookworm) | **2.36** |
 
 glibc is backward-compatible: a binary linked against an **older** glibc runs on
 a **newer** one, never the reverse. Since 2.41 < 2.42, a release binary built in
-this container **will** run on lnx. No builder re-architecture is needed for the
+this container **will** run on host. No builder re-architecture is needed for the
 common case.
 
 **Verified on the real artifact (2026-09-20).** Built with
@@ -212,23 +212,23 @@ common case.
 | `target/release/agent-memory-server` | 44,194,720 bytes, ELF x86-64 PIE |
 | `target/release/agent-memory-mcp` | 46,312,768 bytes |
 | highest GLIBC symbol required | **GLIBC_2.34** |
-| lnx provides | **GLIBC_2.42** |
+| host provides | **GLIBC_2.42** |
 
 2.34 <= 2.42, so the artifacts are compatible. This is measured, not inferred.
 
 Two cautions that remain real:
 - Re-measure with `ldd --version | head -1` on both sides before shipping, and
   do not assume the relationship holds after either side is upgraded. If this
-  container ever moves *ahead* of lnx, the copied binary breaks with a
-  version-not-found error and must be built on lnx instead.
+  container ever moves *ahead* of host, the copied binary breaks with a
+  version-not-found error and must be built on host instead.
 - The deployed **2.36** image is the strictest of the three; a binary that runs
-  on lnx (2.42) would **not** necessarily run inside that older image. So
+  on host (2.42) would **not** necessarily run inside that older image. So
   native install and container image are not interchangeable artifacts.
 
 This workspace links **rustls, not OpenSSL** (a deliberate, load-bearing
 choice), so there is no libssl runtime dependency to satisfy on either side.
 
-### C5. `~/.local/bin` on lnx already has 24 entries — do not clobber
+### C5. `~/.local/bin` on host already has 24 entries — do not clobber
 
 It holds live tools (`herdr`, `espeak-ng`, `adafruit-nrfutil`, an `env` file).
 Install alongside, never overwrite an unrelated name.
@@ -279,7 +279,7 @@ their host locations, or the hooks will fail closed and block every task.
 ## Target shape
 
 ```
-lnx (~/.local/bin/agent-memory-server)
+host (~/.local/bin/agent-memory-server)
   ├─ ~/.local/bin/agent-memory-server      native binary
   ├─ ~/.local/bin/agent-memory-mcp         native binary
   ├─ <data dir>/rest/{agent-memory.redb, concept-graph.json, fulltext/}

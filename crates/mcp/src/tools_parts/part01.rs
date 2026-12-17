@@ -24,8 +24,8 @@ use agent_memory_core::MemoryService;
 /// ```json
 /// {
 ///   "key":       "my-insight-key",
-///   "content":   "Process pooling gives 10x speedup in Orki.",
-///   "topic":     "orki-orchestration",
+///   "content":   "Process pooling gives 10x speedup in demo-repo.",
+///   "topic":     "demo-repo-orchestration",
 ///   "tags":      ["performance", "process-pooling"],
 ///   "scope":     "topic",
 ///   "importance": 0.8,

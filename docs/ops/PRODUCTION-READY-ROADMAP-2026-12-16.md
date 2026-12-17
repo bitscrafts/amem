@@ -8,7 +8,7 @@ only when its acceptance commands pass on the gate and the evidence is in the re
 Order: WP-0 → WP-1 → WP-2 → WP-3 → WP-4 → WP-5 → WP-6 → WP-7 (crates refactor, after
 publication). WP-1 and WP-2 are independent and can swap; everything else follows.
 
-Current baseline: commit `14bbb99` + documentation overhaul; gate 13 tasks; 63 binaries / 579
+Current baseline: commit `14bbb99` + documentation overhaul; gate 13 tasks; 65 binaries / 579
 tests; live `0.1.0+14bbb99` on ≈43 500 items.
 
 ---
@@ -162,7 +162,7 @@ capability stays off with the evidence recorded.
 - **OPS-020**: `amem graph check` — count relations whose source/target is not an `ENTITY` key,
   per kind; must report 0 live; test plants a dangling relation.
 - **NEED-010**: `mentions` rebuilt on the local `amem index` path and after a corpus load.
-- **DEF-035**: `safe-remove.sh --selftest` expects `/projects/orki-ng/target` (targets moved to
+- **DEF-035**: `safe-remove.sh --selftest` expects `/projects/demo-repo/target` (targets moved to
   the shared `_cache`); make the self-test create its own fixture directory.
 - **DEF-004** decision recorded (see WP-3).
 

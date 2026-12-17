@@ -41,7 +41,7 @@ Item-level baseline (the API view): **613 unique keys** across all topics.
 ## Verified backup — where it is
 
 ```
-/home/mvcorrea/amem-backups/pre-native-20260920T110200Z
+~/amem-backups/pre-native-20260920T110200Z
   ├─ <the full data directory, minus consolidation.log>
   └─ SHA256SUMS      (49 entries)
 ```
@@ -55,22 +55,22 @@ backup checksum comparison **matched on all three knowledge artifacts**
 ### Before any change
 
 ```bash
-DATA=/home/mvcorrea/podman/PROJECTS/on-research/experiments/agent-memory/data
+DATA=~/podman/PROJECTS/on-research/experiments/agent-memory/data
 # 1. inventory — the number that must survive
-ssh mvcorrea@10.10.10.217 "find $DATA -type f | wc -l; du -sb $DATA | cut -f1"
+ssh user@host "find $DATA -type f | wc -l; du -sb $DATA | cut -f1"
 # 2. item count from the live API
-curl -s http://10.10.10.217:7420/v1/memory/workspace/catalog | \
+curl -s http://192.0.2.10:7420/v1/memory/workspace/catalog | \
   python3 -c "import sys,json;print('items:',len(json.load(sys.stdin)['entries']))"
 ```
 
 ### After the backup (mandatory — this is what makes it a backup)
 
 ```bash
-B=/home/mvcorrea/amem-backups/<the-backup-dir>
+B=~/amem-backups/<the-backup-dir>
 cd "$B" && sha256sum -c SHA256SUMS 2>&1 | grep -c ': OK$'      # expect 49
 # and the direct comparison that matters most:
-ssh mvcorrea@10.10.10.217 '
-  D=.../data; B=/home/mvcorrea/amem-backups/<dir>
+ssh user@host '
+  D=.../data; B=~/amem-backups/<dir>
   for f in rest/agent-memory.redb rest/concept-graph.json mcp/agent-memory.redb; do
     [ "$(sha256sum $D/$f|cut -d" " -f1)" = "$(sha256sum $B/$f|cut -d" " -f1)" ] \
       && echo "MATCH $f" || echo "MISMATCH $f"
@@ -111,7 +111,7 @@ restore.
 
 ## Why this file exists
 
-The migration plan (`lnx-native-migration-caveats.md`) removes the container.
+The migration plan (`host-native-migration-caveats.md`) removes the container.
 The riskiest moment in that plan is the backup step, because a partial copy
 **fails silently**: retrieval quality drops with no error, and the loss is only
 noticed later. Writing the rule down, with the verification commands, is what

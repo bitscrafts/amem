@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# HISTORICAL — one-shot write-path measurement for OPS-017 (2026-12-16); result recorded in docs/ops/OPS-017-WRITE-PATH-2026-12-16.md. Kept for provenance.
 """OPS-017 — reproduce the write-path timing: the hook's ledger row and an upsert.
 
 Sends the exact request shape the Hermes ledger hook sends (`~/.hermes/hooks/agent-memory-ledger.sh`)

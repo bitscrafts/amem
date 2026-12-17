@@ -27,7 +27,7 @@ impl RedbStore {
     /// Apply a code-graph DELTA in one transaction (spec-33).
     ///
     /// The first version scanned `ENTITY` and `RELATION` for code-owned rows and rewrote them all; measured on
-    /// `orki-ng` (316 files, 3 918 defs, 9 364 edges) that write cost **3.3 s** for a one-file edit, against a bar
+    /// `demo-repo` (316 files, 3 918 defs, 9 364 edges) that write cost **3.3 s** for a one-file edit, against a bar
     /// of 2 × 1 022 ms. This one deletes and inserts only the rows the caller says changed, so a one-file edit
     /// writes the delta and a no-file edit writes nothing (the caller skips the call entirely).
     ///

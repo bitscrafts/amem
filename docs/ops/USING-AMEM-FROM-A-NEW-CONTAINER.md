@@ -12,18 +12,18 @@ is reached over the network at `http://<host>:7420` — REST at `/v1/*`, MCP at
 ## 1. The one thing to get right
 
 ```
-MEMORY_URL=http://10.10.10.217:7420        # or http://lnx:7420, or http://host.containers.internal:7420
+MEMORY_URL=http://192.0.2.10:7420        # or http://host:7420, or http://host.containers.internal:7420
 ```
 
 All three resolve and answer today (verified 2026-09-20):
 
 | Hostname | Resolves to | Works |
 |---|---|---|
-| `10.10.10.217` | the lnx host directly | ✅ (recommended — no DNS dependency) |
-| `lnx` | `127.0.1.1 lnx.home.lan lnx` (per-container `/etc/hosts`) | ✅ |
+| `192.0.2.10` | the host host directly | ✅ (recommended — no DNS dependency) |
+| `host` | `127.0.1.1 host.home.lan host` (per-container `/etc/hosts`) | ✅ |
 | `host.containers.internal` | `10.10.10.219` | ✅ |
 
-**Prefer the IP.** `lnx` and `host.containers.internal` come from per-container
+**Prefer the IP.** `host` and `host.containers.internal` come from per-container
 name resolution that differs by runtime and network mode; the IP is the same
 everywhere and is what the deployed tooling uses.
 
@@ -32,7 +32,7 @@ everywhere and is what the deployed tooling uses.
 From inside the new container:
 
 ```bash
-MEMORY_URL=http://10.10.10.217:7420
+MEMORY_URL=http://192.0.2.10:7420
 
 curl -s -m 8 "$MEMORY_URL/v1/health" | python3 -m json.tool
 ```
@@ -55,7 +55,7 @@ curl -s "$MEMORY_URL/v1/memory/workspace/search" --get \
 
 ```yaml
 environment:
-  - AGENT_MEMORY_URL=http://10.10.10.217:7420
+  - AGENT_MEMORY_URL=http://192.0.2.10:7420
   - AGENT_MEMORY_TIMEOUT=30
 ```
 
@@ -68,12 +68,12 @@ hardcoded IP. Setting it is what makes a container's config portable across host
 **MCP client** (any runtime) — the server URL is:
 
 ```
-http://10.10.10.217:7420/mcp
+http://192.0.2.10:7420/mcp
 ```
 
 Stateless Streamable HTTP, no session, no auth. There is no separate MCP port.
 
-**REST client** — base `http://10.10.10.217:7420`, routes under `/v1/memory/...`.
+**REST client** — base `http://192.0.2.10:7420`, routes under `/v1/memory/...`.
 Full surface in [`USING-AMEM.md`](USING-AMEM.md) §6.
 
 ### Python
@@ -81,7 +81,7 @@ Full surface in [`USING-AMEM.md`](USING-AMEM.md) §6.
 ```python
 import json, urllib.request, urllib.parse, os
 
-BASE = os.environ.get("AGENT_MEMORY_URL", "http://10.10.10.217:7420")
+BASE = os.environ.get("AGENT_MEMORY_URL", "http://192.0.2.10:7420")
 
 def store(key, content, topic="workspace", importance=0.6):
     body = json.dumps({
@@ -122,10 +122,10 @@ def search(q, topic="workspace", k=5):
 ## 5. Checklist for a new container
 
 ```
-[ ] network: can reach 10.10.10.217:7420        (curl /v1/health → 200)
+[ ] network: can reach 192.0.2.10:7420        (curl /v1/health → 200)
 [ ] identity: health store.data_dir is the store you expect
 [ ] AGENT_MEMORY_URL exported (not just hardcoded)
-[ ] MCP clients point at http://10.10.10.217:7420/mcp  (NOT :7421)
+[ ] MCP clients point at http://192.0.2.10:7420/mcp  (NOT :7421)
 [ ] write one item and read it back, to prove it is not a read-only mirror
 ```
 

@@ -1,5 +1,7 @@
 # OPUS REVIEW — what is missing for the graph to be fully functional
 
+> **Status: review (dated record).** Kept for provenance; it describes the state at its own date, not the current system — see `docs/INDEX.md` for the catalogue and `HANDOFF.md` for current state.
+
 > **Provenance.** Model `claude-opus-5-5` (plan mode, read-only), dispatch 2026-12-15T21:02:13Z,
 > finished 21:10:37Z. Repo `/projects/amem` @ `621d4f0` plus the uncommitted spec-33 WIP at that moment.
 > Brief: `/projects/_tmp/amem-graph-review/brief-graph-functional.md`.
@@ -9,11 +11,11 @@
 > **Verified after the run** (by the orchestrator, 21:2xZ): concept graph OFF in the deployed unit and in
 > the `concept-graph.conf` drop-in (the brief's premise was wrong; the reviewer was right); topics sum
 > 1 184 items over 42 660 live items (2.8 %); graph-context 0.89 s, graph-lane 0.76 s, search 0.031 s,
-> node 0.22 s; `ls /projects` on lnx → No such file or directory; HANDOFF.md:187 records the last
+> node 0.22 s; `ls /projects` on host → No such file or directory; HANDOFF.md:187 records the last
 > extraction at coverage 1 184/1 211.
 
 
-*Analysis only. Repo `/projects/amem` @ `621d4f0` plus uncommitted spec-33 WIP. Live service `http://10.10.10.217:7420`. Measured 2026-12-15.*
+*Analysis only. Repo `/projects/amem` @ `621d4f0` plus uncommitted spec-33 WIP. Live service `http://192.0.2.10:7420`. Measured 2026-12-15.*
 
 ## Contents
 - 0. Verdict in one screen
@@ -38,9 +40,9 @@ amem has three graphs, and each one fails in a different way.
 
 | graph | maintained in prod? | has a production reader? | real state |
 |---|---|---|---|
-| **Concept graph** (`graph.rs`, lexical co-occurrence) | **No.** The deployed unit sets `AGENT_MEMORY_CONCEPT_GRAPH=false` (measured on lnx; set in the unit and again in a drop-in). | No. `retrieve_related` is its only reader, and no route reaches it. | **Dead weight.** It failed three pre-registered gates (`entity_graph.rs:15-18`). Retire it. |
+| **Concept graph** (`graph.rs`, lexical co-occurrence) | **No.** The deployed unit sets `AGENT_MEMORY_CONCEPT_GRAPH=false` (measured on host; set in the unit and again in a drop-in). | No. `retrieve_related` is its only reader, and no route reaches it. | **Dead weight.** It failed three pre-registered gates (`entity_graph.rs:15-18`). Retire it. |
 | **Entity graph** (`ENTITY`/`RELATION`, LLM-extracted) | **No.** It is a snapshot loaded offline by `amem entity-graph load`, and extraction exists only as an example binary. | **Yes.** It has 5 routes, 1 MCP tool and the Hermes hook. | Wired but **stale and slow**. It cites **1 184 of 42 613 live items (2.8 %)**. Each request re-reads the whole table: **0.67–0.79 s** for graph-context and **0.56–0.59 s** for graph-lane, against **0.025 s** for search. |
-| **Code graph** (spec-33 WIP) | Not yet | Not yet | **Does not compile** under the default `entity-graph` feature. It wipes other repos on every index run. Its design assumes the server can read `/projects`, which **it cannot** (lnx has no `/projects`). |
+| **Code graph** (spec-33 WIP) | Not yet | Not yet | **Does not compile** under the default `entity-graph` feature. It wipes other repos on every index run. Its design assumes the server can read `/projects`, which **it cannot** (host has no `/projects`). |
 
 The operator's reading is right: the connected graph is the entity graph and it has a reader; the concept graph is the disconnected one. The symptom "topics never analysed" does not contradict that reading. It comes from the other end of the same graph. The reader works, but the **writer has not run since the extraction over ~1 211 items** (`HANDOFF.md:187`, "coverage 1184/1211, 97.8 %"). The store has grown 35× since then, so new topics are by construction never analysed.
 
@@ -55,7 +57,7 @@ The operator's reading is right: the connected graph is the entity graph and it 
 
 | # | brief claim | verdict | evidence |
 |---|---|---|---|
-| P1 | "the concept graph is maintained but nothing reads it" | **Wrong for production.** It is maintained only when the flag is on. The flag defaults to `true` (`core/config.rs:127`, `server/config.rs:306-310`), but the deployed unit sets it `false`. | `systemctl --user cat amem.service` on lnx: `Environment=AGENT_MEMORY_CONCEPT_GRAPH=false`, twice |
+| P1 | "the concept graph is maintained but nothing reads it" | **Wrong for production.** It is maintained only when the flag is on. The flag defaults to `true` (`core/config.rs:127`, `server/config.rs:306-310`), but the deployed unit sets it `false`. | `systemctl --user cat amem.service` on host: `Environment=AGENT_MEMORY_CONCEPT_GRAPH=false`, twice |
 | P2 | `crates/server/src` only carries the flag (`config.rs:311`, `main.rs:234`) | **Confirmed.** No server or MCP source calls `retrieve_related`. | grep: no hits in `crates/server/src` or `crates/mcp/src` |
 | P3 | maintained in `index_item` ~748, `remove_item` ~1145, `rebuild_from_items` at startup | **Confirmed but incomplete.** Two more maintenance sites exist: enrich (`memory.rs:1794-1799`) and consolidation (`memory.rs:1928-1934` → `consolidate.rs:1209`). | read |
 | P4 | read only in `retrieve_related` (~1069) | **Confirmed for retrieval.** Consolidation also reads it, through `retire_hubs` degree checks, but only as maintenance. `core/config.rs:89` says "consolidation makes no graph calls at all", which is **false**. | `memory.rs:1931` |
@@ -161,11 +163,11 @@ The routes and MCP tool are listed in §1.4.
 
 | item | detail |
 |---|---|
-| Deploy | The user unit `amem.service` on lnx runs `~/.local/bin/amem`. Env: `AGENT_MEMORY_ENTITY_GRAPH=true`, `AGENT_MEMORY_CONCEPT_GRAPH=false`, `RAYON_NUM_THREADS=24`. RSS is **1.22 GB** (VmHWM 1.22 GB). |
+| Deploy | The user unit `amem.service` on host runs `~/.local/bin/amem`. Env: `AGENT_MEMORY_ENTITY_GRAPH=true`, `AGENT_MEMORY_CONCEPT_GRAPH=false`, `RAYON_NUM_THREADS=24`. RSS is **1.22 GB** (VmHWM 1.22 GB). |
 | Serving build | `0.1.0+ecfaeac.dirty`, built 10:26:17Z, active since 10:27:11 GMT |
 | Gate | `cargo xtask gate`: the last green run was 20:39:37Z (`_tmp/gate10-20261215.log`) |
 | Canary | HTTP against the deployed service, so the gate cannot be green before a deploy (OPS-012) |
-| Topology | The amem process runs on the **lnx host** and has **no `/projects`** (`ls` there: "No such file or directory"). The repos live in the `hermes` environment, which reaches the service over 10.10.10.217. This single fact decides where code extraction can run (F4). |
+| Topology | The amem process runs on the **host host** and has **no `/projects`** (`ls` there: "No such file or directory"). The repos live in the `hermes` environment, which reaches the service over 192.0.2.10. This single fact decides where code extraction can run (F4). |
 
 ---
 
@@ -221,18 +223,18 @@ The discriminating measurement already exists. Re-run `examples/graph_lane_harm_
 | id | where | what | why | sev | conf | fix |
 |---|---|---|---|---|---|---|
 | **F3** | `redb_store.rs:1513` (inside `impl RedbStore` :1402-1830), call at ~:1501 | `deserialize_relation` is an associated fn called without `Self::` | E0425 under `entity-graph`, the **default** feature (`xtask/features.rs`), so the workspace does not build. `rustfmt --check` also fails on it and on `graph_retrieval.rs:283`. | critical | high (Rust scoping rule; no build since 20:39, files edited 20:56/21:01). Settle: `cargo check -p agent-memory-core --features entity-graph` | Move it to module scope, then run `fmt` |
-| **F4** | `code_index.rs:55` (`index_repo(store: &RedbStore, root: &Path, …)`), spec R1 | The indexer needs both the store handle and the repo filesystem in one process | The service on lnx has no `/projects`. The CLI cannot open the live store (OPS-011). As specified, `amem index` runs in **neither** place. | critical | high (measured `ls` on lnx; OPS-011) | **Split the work.** `amem index <path>` runs codeidx **client-side** (in hermes, where the repos are): it `GET`s the server's per-file hashes and `POST`s only changed `FileFacts` plus the list of deleted paths. The server stores the facts and rebuilds the code graph. This also gives NEED-008 a cheap hook client. |
+| **F4** | `code_index.rs:55` (`index_repo(store: &RedbStore, root: &Path, …)`), spec R1 | The indexer needs both the store handle and the repo filesystem in one process | The service on host has no `/projects`. The CLI cannot open the live store (OPS-011). As specified, `amem index` runs in **neither** place. | critical | high (measured `ls` on host; OPS-011) | **Split the work.** `amem index <path>` runs codeidx **client-side** (in hermes, where the repos are): it `GET`s the server's per-file hashes and `POST`s only changed `FileFacts` plus the list of deleted paths. The server stores the facts and rebuilds the code graph. This also gives NEED-008 a cheap hook client. |
 | **F5** | `redb_store.rs` `replace_code_graph` (doomed scan of `CODE_*` / code kinds), `code_index.rs:62,74`, `schema.rs:138` | Replace is **not repo-scoped**, and `CODE_FILES` is keyed without the repo | Indexing repo B deletes repo A's code entities and relations. Equal paths (e.g. `crates/core/src/lib.rs`) share one `CODE_FILES` row across repos. Breaks "grafo no grafo" for more than one codebase. | high | high (read) | Key `repo\0path`. Ownership is by the item-key prefix `code/<repo>/`, which is what spec D2 already says. |
 | **F6** | `replace_code_graph` ITEMS/CODE_FILES blocks | A deleted file's `ITEMS` row and `CODE_FILES` row are never removed (insert only) | Violates the spec R5 exit criterion "a deleted file's nodes… disappear". Leaves ghost items in `live_items`. | high | high | Delete rows for paths absent from the walk, in the same transaction |
 | **F7** | `code_index.rs:178-189` + raw `ITEMS` insert | Code items are `Global`, `importance 0.5`, `timestamp now()` on **every** run, and written without `TOPIC_INDEX`/`TAG_INDEX`/`GLOBAL_KEYS`/`VECTORS`/fulltext | Breaks store invariants. Consolidation will decay, merge or evict them as memories. A Global item can surface in every topic's search: a **ranking change with no measurement**. | high | medium. Settle: index a fixture into a copy, then run the hook query battery and `consolidate --dry-run` before and after | v1: **no items**, because the graph and `CODE_FILES` carry everything. If items come later, use the normal upsert path, topic `code/<repo>`, non-Global, excluded from the hook. |
-| **F8** | Spec R3/D3 (same `ENTITY`/`RELATION` tables) × readers in §1.4 | Code rows flow into every corpus reader: graph-context lexical match, graph-lane `.items` union (returns code items to the hook), topics (`code` becomes a topic), and the per-request dump | (a) Ranking/injection change without measurement. (b) Per-request dump cost grows with the code: graphify counts orki-ng alone at 7 781 nodes / 16 487 edges, against a corpus of ~11 k entity slots. | high | medium. Settle: hook battery plus timing on a copy with orki-ng indexed | Separate tables (below), or at least every corpus reader filters `kind == related && !CODE_*` |
-| **F9** | `code_index.rs:142-152, 256-263` | Calls resolve by **globally unique final name**, with no scope | False positives: `x.insert()`, `.parse()`, `.load()` resolve to the one repo fn with that name. False negatives: `new`, `run`, `build` are dropped as ambiguous. Both corrupt "what does this change touch?". | medium | high (mechanism) / unmeasured (rate). Settle: callers precision/recall vs `orki graph callers` on 50 sampled symbols of orki-ng | Filter candidates by the caller file's `use` imports, then same module, then same crate, then unique-global. orki's `rust/scopes.rs:38-110` is the reference. |
+| **F8** | Spec R3/D3 (same `ENTITY`/`RELATION` tables) × readers in §1.4 | Code rows flow into every corpus reader: graph-context lexical match, graph-lane `.items` union (returns code items to the hook), topics (`code` becomes a topic), and the per-request dump | (a) Ranking/injection change without measurement. (b) Per-request dump cost grows with the code: graphify counts demo-repo alone at 7 781 nodes / 16 487 edges, against a corpus of ~11 k entity slots. | high | medium. Settle: hook battery plus timing on a copy with demo-repo indexed | Separate tables (below), or at least every corpus reader filters `kind == related && !CODE_*` |
+| **F9** | `code_index.rs:142-152, 256-263` | Calls resolve by **globally unique final name**, with no scope | False positives: `x.insert()`, `.parse()`, `.load()` resolve to the one repo fn with that name. False negatives: `new`, `run`, `build` are dropped as ambiguous. Both corrupt "what does this change touch?". | medium | high (mechanism) / unmeasured (rate). Settle: callers precision/recall vs `demo-repo graph callers` on 50 sampled symbols of demo-repo | Filter candidates by the caller file's `use` imports, then same module, then same crate, then unique-global. demo-repo's `rust/scopes.rs:38-110` is the reference. |
 | **F10** | `code_index.rs:156-160`, `:324-326` | The module map is global: `module_of` strips to `src/`, so every crate's `lib.rs`/`main.rs` is module `""`, and `core/config.rs` and `server/config.rs` are both `config`. First wins (BTreeMap order). Cross-crate `use agent_memory_core::…` is dropped as external. | `use crate::config` in the server resolves to the core's file. No cross-crate import edges, which are exactly the edges blast radius needs in a workspace. | medium | high | Key modules by (crate root, path). Map workspace package names to crate roots. |
 | **F11** | `entity_graph.rs:133` (`normalise` lowercases) used for code keys (`code_index.rs:168,207`) | `mod foo`/`struct Foo` and `const MAX`/`fn max` collapse into one node, and the `impl Type` node collides with `struct Type` | Violates D1 ("identity = qualified path"). Merges unrelated nodes and edges. | medium | high | Do not normalise code keys: use the exact path, with a namespace suffix for type vs value if needed |
 | **F12** | `replace_code_graph` `et.insert(normalise(name))` | No collision check against non-`CODE_` rows | A corpus entity with the same key is silently overwritten, then deleted on the next run | low | high (mechanism), low (likelihood, given the `repo:` prefix) | Refuse on collision |
 | **F13** | `entity_graph.rs` `RelationRecord` (`kind` mid-struct) + `redb_store.rs` `deserialize_relation` | Every legacy row is parsed twice (new fails, then legacy) **on every request**, through the per-request dump. A mis-parse that succeeds is practically excluded (it would need length-field coincidences), but the design is fragile. | Per-request CPU, and a silent-format trap for the next field | medium | high | One-shot migration at open, with the schema version in `META`. Or, preferred: do not change `RelationRecord` at all, using separate code tables. |
-| **F14** | `code_index.rs:94-96`, `replace_code_graph` | "Incremental" covers parsing only. Each run reads all `CODE_FILES` facts, re-resolves, and rewrites every code row in **one** write transaction that scans all `ENTITY`+`RELATION` rows, corpus included, under redb's single writer. | Correct (orki also rebuilds whole: `cache.rs:148`), but spec R5's wording ("its entities and relations are removed and re-added") describes something else. The write-lock hold blocks `store_insight`. | medium | medium. Settle: time the transaction on orki-ng, with hook p95 during the run | Amend the spec: *parse incremental, resolve global, graph derived*. See the design below. |
-| **F15** | Spec R7, NEED-006(e) | Count reconciliation vs orki (`defs 4052 / edges 11524`) | The definitions differ. orki's defs exclude mod/impl/type/trait-method and include variants. orki's edges are `(symbol, file, kind)` over Defines/Constructs/Consumes/…, with no `contains`. amem's edges are dominated by `contains`. Count parity can never hold and proves nothing. | medium | high (from orki source: `lib.rs:140-150`, `cache.rs:174-181`) | Q4 |
+| **F14** | `code_index.rs:94-96`, `replace_code_graph` | "Incremental" covers parsing only. Each run reads all `CODE_FILES` facts, re-resolves, and rewrites every code row in **one** write transaction that scans all `ENTITY`+`RELATION` rows, corpus included, under redb's single writer. | Correct (demo-repo also rebuilds whole: `cache.rs:148`), but spec R5's wording ("its entities and relations are removed and re-added") describes something else. The write-lock hold blocks `store_insight`. | medium | medium. Settle: time the transaction on demo-repo, with hook p95 during the run | Amend the spec: *parse incremental, resolve global, graph derived*. See the design below. |
+| **F15** | Spec R7, NEED-006(e) | Count reconciliation vs demo-repo (`defs 4052 / edges 11524`) | The definitions differ. demo-repo's defs exclude mod/impl/type/trait-method and include variants. demo-repo's edges are `(symbol, file, kind)` over Defines/Constructs/Consumes/…, with no `contains`. amem's edges are dominated by `contains`. Count parity can never hold and proves nothing. | medium | high (from demo-repo source: `lib.rs:140-150`, `cache.rs:174-181`) | Q4 |
 | **F16** | `code_index.rs:217,233,354,366`, `:339`, `:98-111` | `let _ = from_key` / `let _ = id` dead bindings. `#[allow(clippy::too_many_arguments)]` on a 7-arg fn (the lint fires above 7, so the allow suppresses nothing; this repo's rule is to never add allows). `reparsed: parsed` is set twice. | Hygiene against the zero-lint rule | low | high | Delete them |
 
 **Recommended design correction for D3** (it resolves F4, F5, F6, F8, F13 and F14 together):
@@ -249,25 +251,25 @@ The discriminating measurement already exists. Re-run `examples/graph_lane_harm_
 >
 > If materialised rows in `ENTITY`/`RELATION` are still wanted ("graph in the graph"), add **bridge edges only**: a corpus entity that names a code symbol, `kind = mentions`. That is a few hundred rows, not 16 k.
 
-## Q4. Duplication with orki-graph: keep two, vendor, or share?
+## Q4. Duplication with demo-repo-graph: keep two, vendor, or share?
 
 There are already **three** syn call graphs in reach:
-- orki-graph: 1 928 src LOC.
+- demo-repo-graph: 1 928 src LOC.
 - amem codeidx + code_index: 1 050.
 - `xtask/dead_code.rs`: 854.
 
-Depending on orki-graph directly is impractical:
+Depending on demo-repo-graph directly is impractical:
 - It pins `syn = "3"` and `sha2 = "0.10"`; amem uses syn 2 and sha2 0.11.
 - It reads `include_str!("../../../Cargo.lock")` (`cache.rs:16`).
 - It shells out to `git` (`files.rs:31`).
 - Its edge model is `(symbol, file, kind)`, not caller→callee pairs. `Graph.calls` is separate.
 - It would couple amem's gate and deploy to another repo's layout.
 
-**Recommendation:** keep amem's extractor, because it owns the stored `FileFacts` contract and the `contains`/`case_of`/`imports` model the operator asked for. **Port orki's scope resolution** (`rust/scopes.rs`, `visit.rs:320-347`) into amem's resolver; it is the part where orki is better. Later, `xtask/dead_code.rs` can consume codeidx facts, so two implementations of the same parse collapse into one inside amem.
+**Recommendation:** keep amem's extractor, because it owns the stored `FileFacts` contract and the `contains`/`case_of`/`imports` model the operator asked for. **Port demo-repo's scope resolution** (`rust/scopes.rs`, `visit.rs:320-347`) into amem's resolver; it is the part where demo-repo is better. Later, `xtask/dead_code.rs` can consume codeidx facts, so two implementations of the same parse collapse into one inside amem.
 
 **Acceptance is not count parity (F15).** Replace NEED-006(e) with three checks on the same tree, same day:
-1. **Defs parity on the common subset** {fn, method, struct, enum, variant, trait, const, static}, with each delta *named* (e.g. orki's `Ty::m` key merging across modules at `defs.rs:255`).
-2. **Callers agreement** with `orki graph callers` on 50 sampled symbols: report precision and recall. Suggested bar: recall ≥ 0.9 of orki's resolved calls, and precision measured, not assumed.
+1. **Defs parity on the common subset** {fn, method, struct, enum, variant, trait, const, static}, with each delta *named* (e.g. demo-repo's `Ty::m` key merging across modules at `defs.rs:255`).
+2. **Callers agreement** with `demo-repo graph callers` on 50 sampled symbols: report precision and recall. Suggested bar: recall ≥ 0.9 of demo-repo's resolved calls, and precision measured, not assumed.
 3. **Time:** a cold index of 575 files ≤ 2 × 1 022 ms (client-side parse plus server derive, reported separately). Warm run: `reparsed: 0`.
 
 ## Q5. Ranking the open register by value ÷ risk
@@ -304,7 +306,7 @@ Depending on orki-graph directly is impractical:
 | 2 | **Canary/identity**: probe graph-lane, node and path; red if `build.git_dirty` or `build_id ≠ HEAD`; a `pending-deploy` verdict (OPS-012). `amem graph --base-url` (OPS-011). | `falsify` proves each new probe can go red | 1 day |
 | 3 | **R-CG**: concept-graph default off and docs corrected | `integration_concept_graph_flag.rs` updated; boot log shows no rebuild | 0.5 day |
 | 4 | **Amend spec-33** (Opus): client-side extraction, repo-scoped `CODE_FILES`, derived in-memory code graph, no items in v1, no `RelationRecord` change, scope-aware resolution, acceptance per Q4. Fix or drop the WIP so the tree compiles (F3). | Spec review; `cargo check --features entity-graph` green | 1 day |
-| 5 | **Implement spec-33 (amended)**: `amem index` (client), `GET/POST /v1/code/:repo/files`, a derived `CodeGraph`, `/v1/code/:repo/{node,callers,touch}`, MCP `code_touch`. Tests: NEED-007 (a)–(f), with (e) parity structural. | orki-ng: defs parity on the common subset with named deltas; callers recall ≥ 0.9 on 50 symbols; cold ≤ 2 044 ms; warm `reparsed:0`; `touch` answers a real diff with graphify and node off PATH | 4–6 days |
+| 5 | **Implement spec-33 (amended)**: `amem index` (client), `GET/POST /v1/code/:repo/files`, a derived `CodeGraph`, `/v1/code/:repo/{node,callers,touch}`, MCP `code_touch`. Tests: NEED-007 (a)–(f), with (e) parity structural. | demo-repo: defs parity on the common subset with named deltas; callers recall ≥ 0.9 on 50 symbols; cold ≤ 2 044 ms; warm `reparsed:0`; `touch` answers a real diff with graphify and node off PATH | 4–6 days |
 | 6 | **Entity freshness**: a minimal NEED-003 runner (lease plus idle gate) draining `pending_items` through extraction into an incremental merge, with DEF-005 parity | `incremental == rebuild` parity test; coverage metric rises overnight; hook p95 unaffected | 1–2 weeks (LLM cost plus the DEF-004 decision first) |
 | 7 | **NEED-008**: git hooks enqueue paths, and the drain runs `amem index` | A hook run on a one-file commit adds < 50 ms; triple enqueue is a no-op | 1–2 days after 5 |
 
@@ -317,7 +319,7 @@ Items 1–4 take days and can be done this week. Items 5–6 are each about a we
 ## 3.1 What can be observed today (run on 2026-12-15)
 
 ```
-B=http://10.10.10.217:7420
+B=http://192.0.2.10:7420
 curl -s $B/v1/health | jq '.flags, .store.live_items, .build.build_id'
   → entity_graph_serving true · 42613 · "0.1.0+ecfaeac.dirty"
 curl -s $B/v1/graph/topics | jq '.count, ([.topics[].items]|add)'
@@ -361,7 +363,7 @@ The in-memory snapshot (Q7 #1). It is one curl loop before and after: graph-cont
 | Hook (injection + lane) | graph-context and graph-lane p50 < 50 ms; a fixed query battery returns ≥1 entity for every query; the canary is red otherwise |
 | Navigation (operator, sessions) | `node`/`path`/`topics` answer over HTTP **and** CLI (`--base-url`) against the live service; an entity extracted from an item written yesterday is findable today |
 | Coverage | coverage ≥ an agreed bar over the agreed denominator, rising overnight with no 5xx (NEED-003 acceptance) |
-| Code graph | `amem index` on orki-ng within 2× orki; warm `reparsed:0`; `touch <diff>` lists symbols, callers and files, with callers recall ≥ 0.9 vs orki; another repo's graph is unaffected by indexing this one |
+| Code graph | `amem index` on demo-repo within 2× demo-repo; warm `reparsed:0`; `touch <diff>` lists symbols, callers and files, with callers recall ≥ 0.9 vs demo-repo; another repo's graph is unaffected by indexing this one |
 | Freshness | a one-file commit is reflected in the code graph after the next drain; the last reconciliation time is visible |
 | Honesty | the serving `build_id` equals the gated commit and is not dirty |
 

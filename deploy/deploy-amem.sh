@@ -6,7 +6,7 @@
 # explicit path target/release/amem, and ALWAYS confirm through the running
 # service's /v1/health — never through the file that was uploaded.
 set -euo pipefail
-HOST="mvcorrea@10.10.10.217"
+HOST="user@host"
 cd /projects/amem
 export PATH="/usr/local/cargo/bin:$PATH"
 

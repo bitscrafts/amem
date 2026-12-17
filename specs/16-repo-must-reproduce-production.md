@@ -14,7 +14,7 @@
 CONFIRMED by reading on 2026-09-27 (HEAD `ad54c97`):
 
 - **CONFIRMED** `deploy/deploy-amem.sh:18` — `cargo build --release -p agent-memory-server --bin amem` with **no `--features`**, i.e. default features. Production `0.1.0+deb7dd4` was built by the orchestrator with `--features entity-graph,llm` (see `docs/ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md`), so **the repo's deploy does not reproduce the running artifact**.
-- **CONFIRMED** `deploy/systemd/amem.service` has **no** `AGENT_MEMORY_ENTITY_GRAPH` line, while the live unit on lnx has `Environment=AGENT_MEMORY_ENTITY_GRAPH=true` (verified on the host today; the change is recorded in the register as C117).
+- **CONFIRMED** `deploy/systemd/amem.service` has **no** `AGENT_MEMORY_ENTITY_GRAPH` line, while the live unit on host has `Environment=AGENT_MEMORY_ENTITY_GRAPH=true` (verified on the host today; the change is recorded in the register as C117).
 - **CONFIRMED** (report [V]) `HANDOFF.md:6-8` and `docs/INDEX.md:13` still describe the lane as OFF, contradicting the live service (`/v1/health` reports `flags.entity_graph_enabled: true`).
 - **CONFIRMED** the hook fails open, so the only symptom of the lane disappearing after a deploy would be `graph=0e/0r` in `~/.hermes/state/amem-access.log` — no error, no alert.
 
@@ -45,7 +45,7 @@ behaviour and performs no deploy.
   feature set, (b) builds that exact command into a temp path, (c) runs the built binary's
   `entity-graph status --data-dir <a COPY of a store>` and requires it to be a recognised subcommand (proving
   the lane is compiled in), (d) compares the entity-graph setting in `deploy/systemd/amem.service` with the
-  live unit when `ssh lnx` is available (skip with a clear message when it is not, never fail-open silently).
+  live unit when `ssh host` is available (skip with a clear message when it is not, never fail-open silently).
 
 ### Non-Functional
 
@@ -92,7 +92,7 @@ correct as of 2026-09-27), and the live host.
 | R4 | `specs/checks/16-deploy-reproduces-production.sh` case `build-line` | the repo at HEAD | exit 0 and prints the parsed build line containing `--bin amem --features entity-graph,llm` |
 | R4-CONTROL | case `build-line` with the pre-change script (`git stash`) | the original build line | **non-zero exit** naming the missing `--features` — the guard must fail on the drift it exists to catch |
 | R4 | case `lane-compiled-in` | a binary built by the parsed command | `entity-graph status` is recognised (not `unrecognized subcommand`) |
-| R4 | case `unit-env` | the repo unit vs the live unit (or, if lnx is unreachable, the repo unit vs the value recorded in `docs/ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md`) | the entity-graph settings agree, or the run reports SKIPPED with the reason (never a silent pass) |
+| R4 | case `unit-env` | the repo unit vs the live unit (or, if host is unreachable, the repo unit vs the value recorded in `docs/ops/DEPLOY-ENTITY-GRAPH-LANE-2026-09-27.md`) | the entity-graph settings agree, or the run reports SKIPPED with the reason (never a silent pass) |
 | R1 | `grep -n 'features' deploy/deploy-amem.sh` | the changed script | shows the `--features "$FEATURES"` argument (structural guard, not the acceptance test) |
 
 **R4's CONTROL case is the acceptance test.** A guard that passes on the *current* (broken) script is
@@ -121,7 +121,7 @@ does not exist).
 
 1. Paste the raw output of the guard run **before** your change (it must fail, naming the missing features) and
    **after** (it must pass) — this is the anti-vacuity evidence.
-2. If `ssh lnx` is unavailable, say so explicitly and report which case was skipped and why.
+2. If `ssh host` is unavailable, say so explicitly and report which case was skipped and why.
 
 ## Gate, frozen in advance
 

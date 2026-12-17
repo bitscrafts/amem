@@ -1,5 +1,7 @@
 # amem performance analysis — is a new engine the way?
 
+> **Status: reference (dated record).** Kept for provenance; it describes the state at its own date, not the current system — see `docs/INDEX.md` for the catalogue and `HANDOFF.md` for current state.
+
 **Date**: 2026-12-15. **Source of the question**: the operator pasted an option list (replace/evolve the redb
 layer with CozoDB, SurrealDB, Grafeo; or add usearch/hnsw_rs, a CSR adjacency, fjall) and asked whether any of
 it makes amem perform better. This document answers with measurements of the live service and of a copy of the

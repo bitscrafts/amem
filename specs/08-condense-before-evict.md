@@ -36,7 +36,7 @@
 - `eval::no_loss_probe` returns per-key `results` (`eval.rs:305-350`); `candidate_terms` = non-`type:` tags whole + key segments (`:208-243`).
 - `Embedder` is a public trait (`embedder.rs:14`) ⇒ a test can inject a switchable failing embedder. `MemoryItem` does **not** derive `PartialEq` (`types.rs:199`).
 - `[[example]] no_loss_gate` declares `required-features = ["fastembed-onnx"]` (`crates/core/Cargo.toml:72-78`).
-- **Measured on lnx, read-only, 2026-09-24** (`~/.local/state/amem/consolidation-summary.log*`): live `agent-memory.redb` = 17,379,328 B. Per-night counters:
+- **Measured on host, read-only, 2026-09-24** (`~/.local/state/amem/consolidation-summary.log*`): live `agent-memory.redb` = 17,379,328 B. Per-night counters:
 
   | night (UTC) | archived | merged | sem_merged | hard_deleted |
   |---|---|---|---|---|
@@ -246,7 +246,7 @@ Pure rows: `condense.rs` `mod tests` (plus one in `synthesis.rs` `mod tests`). I
 
 ## Evidence (Part B; raw output only)
 
-**Copy (mandatory):** a copy set of the live data dir `/home/mvcorrea/.local/share/amem/data/rest` on lnx, taken per `docs/ops/KNOWLEDGE-PRESERVATION.md` — `agent-memory.redb` ≥ **17,379,328** B (C62; the retired container path holds an 8,957,952-byte **different** corpus) + `fulltext/` + `llm-config.json`. `sha256sum` the source `.redb` before and after every run; it must not change (the probe and the gate both copy first — C73). Never open the live dir. **If no copy is obtainable, STOP and report — do not substitute a synthetic corpus.** lnx has no Rust toolchain: build and run here.
+**Copy (mandatory):** a copy set of the live data dir `~/.local/share/amem/data/rest` on host, taken per `docs/ops/KNOWLEDGE-PRESERVATION.md` — `agent-memory.redb` ≥ **17,379,328** B (C62; the retired container path holds an 8,957,952-byte **different** corpus) + `fulltext/` + `llm-config.json`. `sha256sum` the source `.redb` before and after every run; it must not change (the probe and the gate both copy first — C73). Never open the live dir. **If no copy is obtainable, STOP and report — do not substitute a synthetic corpus.** host has no Rust toolchain: build and run here.
 
 - **E0 — instrument + archive census.** (a) `AMEM_DATA_DIR=<copy> AMEM_NO_LOSS_PROBE_BIN=target/release/examples/no_loss_gate AMEM_GATE_LOG= AMEM_GATE_SUMMARY= bash deploy/no-loss-gate.sh` → `R0`. (b) `evict_probe <copy>` → `P_gate` must equal `R0` **exactly** (same code path, embedder, k, terms). If not, STOP: the instrument is not the gate. (c) Paste the census: `ARCHIVE` rows, per-date histogram, `ITEMS ∩ ARCHIVE` key count (corrected #4's lower bound), archived condensations (expect 0).
 - **E1 — protection on real data** (probe step 6): `memories_hard_deleted == 0` and the `ARCHIVE` row count after ≥ before (merges may add rows; nothing may leave).
@@ -289,7 +289,7 @@ Pure rows: `condense.rs` `mod tests` (plus one in `synthesis.rs` `mod tests`). I
 - [ ] `cargo clippy --workspace --all-targets 2>&1 | grep -cE "^warning|^error" | awk '$1 <= 27 {exit 0} {exit 1}'` — (N4)
 - [ ] `cargo fmt --all -- --check 2>&1 | grep -c "^Diff in" | awk '$1 <= 147 {exit 0} {exit 1}'` — (N4)
 - [ ] `git diff --quiet HEAD -- specs/ && [ -z "$(git status --short specs/ | grep -v '^?? specs/08-')" ]` — no spec edited
-- [ ] `! git diff --name-only HEAD | grep -qE "^crates/orki/"`
+- [ ] `! git diff --name-only HEAD | grep -qE "^crates/demo-repo/"`
 
 ## Exit Criteria — Part B
 
@@ -326,7 +326,7 @@ Pure rows: `condense.rs` `mod tests` (plus one in `synthesis.rs` `mod tests`). I
 - **G8 — no retrieval lane over `ARCHIVE`, no change to `retrieve_semantic` ranking; no LLM in condensation (N6).**
 - **G9 — do NOT change the cron `OPTS`.** The sweep stays off in production; enabling it is a human decision on E2.
 - **G10 — never open the live data dir, and never open the source path given to the probe;** evidence on copies. If no copy is obtainable, STOP.
-- **G11 — never modify, import or reference `crates/orki/`.**
+- **G11 — never modify, import or reference `crates/demo-repo/`.**
 - **G12 — do NOT fix** the `archive_item` overwrite (corrected #4), C75 at archive time (archival sites still leave ghosts — only eviction cleans them), the uncounted LLM-merge archivals in `memories_archived`, or the misplaced doc comment above `read_usage` (`redb_store.rs:554-557`, it belongs to `list_archived_older_than`). Report them.
 - **G13 — raw output, never summed totals.**
 - **G14 — test artefacts under `_tmp/`** via `test_support.rs`; no absolute paths.
@@ -367,4 +367,4 @@ Enabling the sweep in production; an LLM-written condensation (a later spec coul
 | `crates/core/examples/evict_probe.rs`, `crates/core/Cargo.toml` | B | new example + `[[example]]` block (R15) |
 | `docs/ops/MEASUREMENT-HARNESS.md` | B | record E0–E3 |
 
-**Not modified**: `types.rs`, `search.rs`, `eval.rs`, `store/schema.rs`, `crates/core/examples/no_loss_gate.rs`, `deploy/no-loss-gate.sh`, the cron `OPTS` line, `ConsolidationEnhancer`, existing specs, `HANDOFF.md`, `crates/orki/`.
+**Not modified**: `types.rs`, `search.rs`, `eval.rs`, `store/schema.rs`, `crates/core/examples/no_loss_gate.rs`, `deploy/no-loss-gate.sh`, the cron `OPTS` line, `ConsolidationEnhancer`, existing specs, `HANDOFF.md`, `crates/demo-repo/`.

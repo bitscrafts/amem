@@ -40,7 +40,7 @@
 )]
 pub struct ServerConfig {
     /// Address the HTTP listener binds to. Reachable from both the Mac
-    /// and lnx per `PLAN.md`'s deployment topology.
+    /// and host per `PLAN.md`'s deployment topology.
     #[arg(long, env = "AGENT_MEMORY_BIND_ADDR", default_value = "0.0.0.0")]
     pub bind_addr: String,
 

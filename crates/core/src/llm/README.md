@@ -36,7 +36,7 @@ does not exist, Layer 3 is inactive and `llm_calls_made` stays 0.
 
 ```json
 {
-  "base_url":       "http://lnx:11434",
+  "base_url":       "http://host:11434",
   "model":          "nemotron-3-nano:30b",
   "api_key":        null,
   "timeout_secs":   90,
@@ -164,8 +164,8 @@ REST: pass `"disable_llm": true` in the `POST /v1/memory/consolidate` body.
 
 | Endpoint | Model | Notes |
 |----------|-------|-------|
-| Local (`http://lnx:11434`) | `nemotron-3-nano:30b` | 7.26 tok/s, reliable tool-calling, no workarounds |
+| Local (`http://host:11434`) | `nemotron-3-nano:30b` | 7.26 tok/s, reliable tool-calling, no workarounds |
 | Cloud (`https://ollama.com`) | `glm-5.2:cloud` | GLM 5.2 (Z.ai), agentic tasks, 171K pulls |
 
 Avoid `qwen3.6:35b-a3b` as default — requires two Ollama bug workarounds
-(see `docs/hermes-lnx-optimization/` findings).
+(see `docs/hermes-host-optimization/` findings).

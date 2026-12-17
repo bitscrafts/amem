@@ -47,8 +47,8 @@ gate (`KNOWLEDGE-PRESERVATION.md`), not a code change.
 cargo build --release -p agent-memory-server     # produces target/release/amem
 
 # install + one unit (see deploy/systemd/README.md for the full sequence)
-scp deploy/systemd/amem.service mvcorrea@10.10.10.217:/tmp/
-ssh mvcorrea@10.10.10.217 '
+scp deploy/systemd/amem.service user@host:/tmp/
+ssh user@host '
   systemctl --user stop agent-memory-rest.service agent-memory-mcp.service 2>/dev/null;
   systemctl --user disable agent-memory-rest.service agent-memory-mcp.service 2>/dev/null;
   rm -f ~/.local/share/systemd/user/agent-memory-rest.service
@@ -62,12 +62,12 @@ ssh mvcorrea@10.10.10.217 '
 
 ```bash
 # both surfaces on the one port
-curl -sf http://10.10.10.217:7420/v1/health
-curl -s -X POST http://10.10.10.217:7420/mcp -H 'content-type: application/json' \
+curl -sf http://192.0.2.10:7420/v1/health
+curl -s -X POST http://192.0.2.10:7420/mcp -H 'content-type: application/json' \
   -H 'accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}'
 # exactly one listener; nothing on 7421
-ssh mvcorrea@10.10.10.217 'ss -ltnp | grep -E "7420|7421"'
+ssh user@host 'ss -ltnp | grep -E "7420|7421"'
 # expect: only 7420
 ```
 

@@ -1,18 +1,19 @@
-# Build artifacts — excluded to keep the Docker build context small.
-target/
-
-# Test workspaces — never needed inside the container.
-_tmp/
-
-# Data directories — bind-mounted at runtime, not baked into the image.
-data/
-qdrant-storage/
-
-# Development files
-.DS_Store
-*.sw?
-*.swp
-
-# Git history — not needed in the build context.
-.git/
-.gitignore
+# Build context excludes: VCS, build outputs, scratch, local store/caches, secrets, docs.
+.git
+.github
+target
+_tmp
+_trash
+*.bak*
+*.redb
+graphify-out
+.fastembed_cache
+hnsw-cache
+docs
+specs
+deploy
+xtask
+.env
+.env.*
+*.log
+*.gz

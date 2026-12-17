@@ -157,7 +157,7 @@ writes (`insert`, `remove`, `rebuild`) take a write lock.
 ### Prior art
 
 The incremental-insert-with-soft-delete design is inspired by a read-only reference
-copy at `../../docs/agent-memory/prior-art/orki-vector_index.rs.reference`
+copy at `../../docs/agent-memory/prior-art/demo-repo-vector_index.rs.reference`
 (relative to the workspace root). `HnswBackend` is an independent reimplementation
 that additionally integrates `QuantizationCodebook`. Per the workspace hard
 constraint (see `CLAUDE.md`), the reference copy is never compiled or imported.

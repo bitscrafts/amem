@@ -23,7 +23,7 @@ After=amem.service
 Type=oneshot
 # The scripts are already installed, self-logging, and idempotent; this unit
 # only supplies the clock. Do not duplicate their logging logic here.
-ExecStart=/home/mvcorrea/.local/bin/%i
+ExecStart=~/.local/bin/%i
 # A job that overlaps the next tick would race the consolidate (redb is
 # single-writer). Refuse rather than queue: a skipped run is visible, a
 # concurrent one is corruption.

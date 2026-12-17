@@ -73,7 +73,7 @@ skip_note() {  # skip_note <reason> <query>
   fi
 } 2>/dev/null || true
 
-MEMORY_URL="${AGENT_MEMORY_URL:-http://10.10.10.217:7420}"
+MEMORY_URL="${AGENT_MEMORY_URL:-http://127.0.0.1:7420}"
 PROBE_TIMEOUT_S=3   # per attempt
 # MAX_CTX is overridable ONLY so specs/checks/15-hook-injection-shape.sh (R2)
 # can drive the GRAPH_CHARS runtime clamp below without editing this file;
@@ -277,7 +277,7 @@ fi
 # so a query containing them makes the endpoint return HTTP 500 — not a
 # connection failure, a server-side error.
 #
-# Verified 2026-09-18 against http://10.10.10.217:7420:
+# Verified 2026-09-18 against http://192.0.2.10:7420:
 #     q=[IMPORTANT      -> 500        q=[IMPORTANT (stripped) -> 200
 #     q=---             -> 500        q=some text             -> 200
 #     q=por que (isso)? -> 500        q=por que isso          -> 200
@@ -337,7 +337,7 @@ done
 #     — DNS/TCP/connect timeout. Only here do we tell the agent to halt.
 if [ "$ATTEMPTED" = "1" ] && [ "$HTTP_CODE" = "000" ]; then
   note 0 0 0 0 0 0 "OUTAGE: no HTTP response"
-  printf '{"context": "<AGENT-MEMORY IS UNREACHABLE — %s gave no HTTP response after 3 attempts. DO NOT proceed as if working with memory. HALT and ask the user for consent to restart the agent-memory container on lnx (see ~/.hermes/hooks/agent-memory-restart.sh, which is consent-gated).>"}\n' "$MEMORY_URL"
+  printf '{"context": "<AGENT-MEMORY IS UNREACHABLE — %s gave no HTTP response after 3 attempts. DO NOT proceed as if working with memory. HALT and ask the user for consent to restart the agent-memory container on host (see ~/.hermes/hooks/agent-memory-restart.sh, which is consent-gated).>"}\n' "$MEMORY_URL"
   exit 0
 fi
 

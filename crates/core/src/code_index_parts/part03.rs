@@ -140,7 +140,7 @@ fn build_graph(repo: &str, facts: &BTreeMap<String, FileFacts>) -> BuiltGraph {
         } in &f.cases
         {
             // Same qualification trap: `enum_name` is the bare ident, the entity is `mp::Enum`.
-            // OPS-020 (measured on orki-ng's `graph.rs`): an enum declared INSIDE a function body has no
+            // OPS-020 (measured on demo-repo's `graph.rs`): an enum declared INSIDE a function body has no
             // entity in the graph (the extractor does not emit symbols for fn-local items) but its variants
             // did produce a case site — the edge pointed at a node that never exists. Only write it when
             // the enum entity is really there.
@@ -167,7 +167,7 @@ fn build_graph(repo: &str, facts: &BTreeMap<String, FileFacts>) -> BuiltGraph {
             }
             // A method call (`x.foo()`) resolves only against methods, a free call only against free
             // functions: `trash.join(..)` on a PathBuf used to resolve to the one repo `fn join` in another
-            // crate (F9, measured 2026-12-16 on orki-ng's `gc::retire`).
+            // crate (F9, measured 2026-12-16 on demo-repo's `gc::retire`).
             // A METHOD call (`x.foo()`) can only reach a method. A PATH call (`foo()` or `S::new()`) can reach
             // a free function OR an associated function — the extractor records no receiver, so a method in
             // `impl S` is a valid callee for `S::new()` (N4-review 3b: filtering it out dropped every

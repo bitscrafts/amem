@@ -1,6 +1,6 @@
 # Production readiness — detailed analysis (2026-12-16)
 
-Evidence base: commits up to `14bbb99`, gate green (#94), 63 test binaries / 579 tests, live
+Evidence base: commits up to `14bbb99`, gate green (#94), 579 tests in 63 binaries (default features) / 607 in 65 with `--all-features`, live
 service `0.1.0+14bbb99` (≈43 500 items, `dirty=false`), the two Opus reviews
 (`OPUS-REVIEW-codebase-2026-12-16.md`, `OPUS-REVIEW-rereview-2026-12-16.md`), the
 `QUEUE-MASTER.md` register, and the measurements below.
@@ -22,7 +22,7 @@ place, so each closure will be verified by a check that can go red.
 | Boot time | HNSW cache restored from `hnsw-cache/` in ≈1.3 s for 40 531 vectors (`graph restored from the dump and reconciled`) |
 | Latency (live) | search 5–8 ms; graph-context 6–10 ms; graph-lane 11–18 ms |
 | Write path | ledger write p50 44 ms / p95 55 ms end-to-end with a real embedder; inside it redb fsync p50 4.4 ms / p95 6.7–7.8 ms, other stages microseconds (`WRITE-STAGE-TIMERS-2026-12-16.md`) |
-| Contract tests | 579 tests in 63 binaries; anti-vacuity landmarks; all-feature and no-default compiles; every gate falsified (`cargo xtask falsify`) |
+| Contract tests | 579 tests in 63 binaries (default) and 607 in 65 (`--all-features`); anti-vacuity landmarks; all-feature and no-default compiles; every gate falsified (`cargo xtask falsify`) |
 | Surfaces | REST `/v1/*` and MCP `/mcp` on one port; 19 MCP tools mirror the REST surface; 401 without token; `AGENT_MEMORY_TELEMETRY` switch |
 | Ops quiet | 24 h journal: 0 errors; 2 benign `rmcp tool not found` warnings |
 | Cleanliness | 450-line rule absolute (baseline empty); clippy/fmt zero; deps DAG checked; doc-drift checked |

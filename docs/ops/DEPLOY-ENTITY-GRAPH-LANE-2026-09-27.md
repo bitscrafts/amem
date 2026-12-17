@@ -1,5 +1,7 @@
 # Deploying the opt-in entity-graph lane (2026-09-27)
 
+> **Status: reference (dated record).** Kept for provenance; it describes the state at its own date, not the current system — see `docs/INDEX.md` for the catalogue and `HANDOFF.md` for current state.
+
 **One sentence:** production now runs a binary that *contains* the entity-graph lane built in
 spec-12/spec-13 — with the lane **disabled** — and the deploy was verified through the service, on a
 production snapshot, and by the repo's own knowledge-preservation gate.

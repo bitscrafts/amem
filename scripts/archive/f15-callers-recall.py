@@ -1,27 +1,28 @@
 #!/usr/bin/env python3
-"""F15 — callers agreement between `orki graph callers` and amem's code graph (records hygiene).
+# HISTORICAL — one-shot measurement from the F15 code-graph reconciliation (2026-12-15); result recorded in docs/ops/F15-CODE-GRAPH-RECONCILIATION-2026-12-15.md. Kept for provenance.
+"""F15 — callers agreement between `demo-repo graph callers` and amem's code graph (records hygiene).
 
 The acceptance for the code graph (`docs/ops/F15-CODE-GRAPH-RECONCILIATION-2026-12-15.md`) is callers
-recall: for a sample of top-level `fn`s of orki-ng, the callers amem answers with (incoming `calls`
-edges, `amem graph node <repo>:<file>::<mod>::<fn>`) are compared with `orki graph callers`.
+recall: for a sample of top-level `fn`s of demo-repo, the callers amem answers with (incoming `calls`
+edges, `amem graph node <repo>:<file>::<mod>::<fn>`) are compared with `demo-repo graph callers`.
 
 For each symbol:
-    orki pair  = (file, caller path after the crate prefix)   e.g. ("crates/x/src/a.rs", "a::f")
+    demo-repo pair  = (file, caller path after the crate prefix)   e.g. ("crates/x/src/a.rs", "a::f")
     amem pair  = (file, symbol path after `repo:file::`)       e.g. ("crates/x/src/a.rs", "a::f")
-    hit        = |orki ∩ amem|;  recall = hits / orki callers
+    hit        = |demo-repo ∩ amem|;  recall = hits / demo-repo callers
 
 Two modes:
   --replay <json>    replay the exact 27 symbols of a previous run (the JSON it wrote) — reproduces a
                      quoted figure;
-  (default)          sample: every 8th .rs file (sorted), top-level fns per `orki graph skeleton`,
+  (default)          sample: every 8th .rs file (sorted), top-level fns per `demo-repo graph skeleton`,
                      up to --per-file with a non-empty caller set, until --n-symbols.
 
 Usage:
   scripts/f15-callers-recall.py --store /path/to/store-copy --replay docs/ops/F15-callers-f11-2026-12-16.json
   scripts/f15-callers-recall.py --store /path/to/store-copy --out /tmp/f15.json
 
-The store must be a COPY indexed from the same tree (`amem index <orki-src> --data-dir <copy>`); never
-point it at the live data dir. `orki` and `amem` come from PATH (or --orki-bin/--amem-bin).
+The store must be a COPY indexed from the same tree (`amem index <demo-repo-src> --data-dir <copy>`); never
+point it at the live data dir. `demo-repo` and `amem` come from PATH (or --demo-repo-bin/--amem-bin).
 """
 
 import argparse
@@ -31,7 +32,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ORIG = Path("/projects/orki-ng")
+ORIG = Path("/projects/demo-repo")
 
 
 def sh(cmd, cwd=None):
@@ -42,7 +43,7 @@ def sh(cmd, cwd=None):
 
 
 def crate_dirs(src: Path):
-    """crate name (underscores, as orki prints it) -> (crate root dir, src dir)."""
+    """crate name (underscores, as demo-repo prints it) -> (crate root dir, src dir)."""
     out = {}
     for cargo in sorted((src / "crates").glob("*/Cargo.toml")):
         text = cargo.read_text()
@@ -80,7 +81,7 @@ def orki_callers(orki_bin, orki_src, symbol):
         if c.get("how") != "calls":
             continue
         caller = c["caller"]
-        # orki prints `<crate>::<mod...>::<fn>`; amem's path is `<mod...>::<fn>` (no crate segment)
+        # demo-repo prints `<crate>::<mod...>::<fn>`; amem's path is `<mod...>::<fn>` (no crate segment)
         parts = caller.split("::")
         path = "::".join(parts[1:]) if len(parts) > 1 else caller
         pairs.add((c["file"], path))
@@ -150,10 +151,10 @@ def sample_symbols(orki_bin, orki_src, crates, n_symbols, per_file):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--orki-src", default=str(ORIG))
-    ap.add_argument("--repo-name", default="orki-ng")
-    ap.add_argument("--store", required=True, help="a COPY of the store indexed from --orki-src")
-    ap.add_argument("--orki-bin", default="orki")
+    ap.add_argument("--demo-repo-src", default=str(ORIG))
+    ap.add_argument("--repo-name", default="demo-repo")
+    ap.add_argument("--store", required=True, help="a COPY of the store indexed from --demo-repo-src")
+    ap.add_argument("--demo-repo-bin", default="demo-repo")
     ap.add_argument("--amem-bin", default="amem")
     ap.add_argument("--replay", help="JSON from a previous run: replay its exact symbol list")
     ap.add_argument("--n-symbols", type=int, default=27)

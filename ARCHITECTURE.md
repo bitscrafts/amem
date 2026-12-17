@@ -326,7 +326,7 @@ erDiagram
     }
 ```
 
-## 8. Deployment topology (lnx)
+## 8. Deployment topology (host)
 
 > **UPDATED 2026-09-20.** This section previously described **two podman
 > containers on ports 7420 and 7421, sharing a bind-mounted `./data`**. That is
@@ -341,9 +341,9 @@ graph TB
         DEVCODE --> BUILD
     end
 
-    BUILD -->|"copy the binary"| LNX
+    BUILD -->|"copy the binary"| HOST
 
-    subgraph LNX["lnx (native, no container)"]
+    subgraph HOST["host (native, no container)"]
         UNIT["systemd user unit<br/>amem.service<br/>(enable + Linger=yes)"]
         PROC["ONE process `amem`<br/>:7420"]
         UNIT --> PROC
@@ -356,9 +356,9 @@ graph TB
 
 Notes:
 
-- **Build in the dev container, run natively on lnx.** The build host supplies
-  the Rust toolchain; lnx has none. The binary needs at most `GLIBC_2.34` and
-  lnx provides 2.42.
+- **Build in the dev container, run natively on host.** The build host supplies
+  the Rust toolchain; host has none. The binary needs at most `GLIBC_2.34` and
+  host provides 2.42.
 - **Install**: `deploy/install.sh` (see `docs/ops/USING-AMEM.md`).
 - **One process, one port, one store.** `/v1/*` and `/mcp` are served by the same
   listener over the same `Arc<dyn MemoryService>`. `:7421` no longer exists.
