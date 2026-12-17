@@ -132,7 +132,15 @@ fn persist_inferred_types(
         // Append, never reorder: consolidation tags (#conflict) stay last.
         updated.metadata.tags.push(tag);
         // metadata.timestamp is deliberately untouched.
-        tokio::task::block_in_place(|| store.store_item(&updated))?;
+        // DEF-032e: CAS on that snapshot timestamp; a stale snapshot skips the rewrite.
+        let written = tokio::task::block_in_place(|| {
+            store.store_item_if_timestamp(&updated, item.metadata.timestamp)
+        })?;
+        if !written {
+            tracing::warn!(key = %key, "consolidation: stale snapshot — type inference skipped");
+            report.skipped_stale_snapshot += 1;
+            continue;
+        }
         // Register C71: `store_item` has no embedder, so the fulltext
         // `key_terms` field (which indexes tags) still reflects the
         // pre-backfill tag set. Collect the key so `AgentMemory::consolidate`

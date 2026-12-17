@@ -115,8 +115,21 @@ fn lexical_duplicate_merge(
                         metadata: merged_metadata,
                     };
 
-                    // Persist the merged winner record (overwrites existing).
-                    tokio::task::block_in_place(|| store.store_item(&merged_item))?;
+                    // Persist the merged winner record (overwrites existing) — DEF-032e:
+                    // compare-and-swap on the winner's snapshot timestamp, so a concurrent
+                    // store_insight since the snapshot is never overwritten. Stale -> skip the
+                    // whole merge (nothing archived, loser stays live, caller retries next pass).
+                    let written = tokio::task::block_in_place(|| {
+                        store.store_item_if_timestamp(&merged_item, winner.metadata.timestamp)
+                    })?;
+                    if !written {
+                        tracing::warn!(
+                            key = %winner.key,
+                            "consolidation: stale snapshot — lexical merge skipped (live item changed since snapshot)"
+                        );
+                        report.skipped_stale_snapshot += 1;
+                        continue;
+                    }
 
                     // spec-05 R6 / C44: the loser leaves the store, so it
                     // must leave the graph too. Its content is still in

@@ -264,7 +264,13 @@ impl RedbStore {
     /// first removed (read from the previous `ITEMS` value inside the same
     /// transaction) so indices never drift.
     pub fn store_item(&self, item: &MemoryItem) -> Result<()> {
-        self.store_item_impl(item, None)
+        self.store_item_impl(item, None, None).map(|_| ())
+    }
+
+    /// DEF-032e CAS: store `item` only when the live `metadata.timestamp` equals `expected`
+    /// (same write transaction; stale or absent -> `Ok(false)`, nothing written).
+    pub fn store_item_if_timestamp(&self, item: &MemoryItem, expected: DateTime<Utc>) -> Result<bool> {
+        self.store_item_impl(item, None, Some(expected))
     }
 
     /// Like [`store_item`][Self::store_item], but also writes the item's
@@ -278,25 +284,25 @@ impl RedbStore {
     /// (an item can no longer be durable while its vector write is lost to
     /// a crash between the two transactions).
     pub fn store_item_with_vector(&self, item: &MemoryItem, embedding: &[f32]) -> Result<()> {
-        self.store_item_impl(item, Some(embedding))
+        self.store_item_impl(item, Some(embedding), None).map(|_| ())
     }
 
-    fn store_item_impl(&self, item: &MemoryItem, embedding: Option<&[f32]>) -> Result<()> {
+    fn store_item_impl(&self, item: &MemoryItem, embedding: Option<&[f32]>, expected: Option<DateTime<Utc>>) -> Result<bool> {
         // Heal-retry wrapper (register A25): a transient storage failure
         // (ENOSPC during a parallel Rust build, then `PreviousIo`) must not
         // kill the service. First attempt; on a recoverable storage error,
         // heal (re-open the handle; wait for space on ENOSPC) and retry ONCE.
         // Non-transient errors pass through `heal` unchanged.
-        match self.store_item_impl_once(item, embedding) {
-            Ok(()) => Ok(()),
+        match self.store_item_impl_once(item, embedding, expected) {
+            Ok(written) => Ok(written),
             Err(error) => {
                 self.heal(error)?;
-                self.store_item_impl_once(item, embedding)
+                self.store_item_impl_once(item, embedding, expected)
             }
         }
     }
 
-    fn store_item_impl_once(&self, item: &MemoryItem, embedding: Option<&[f32]>) -> Result<()> {
+    fn store_item_impl_once(&self, item: &MemoryItem, embedding: Option<&[f32]>, expected: Option<DateTime<Utc>>) -> Result<bool> {
         // Register C67 — test-only fault injection, see the field doc. Must be
         // the FIRST thing this function does so a failing write cannot leave a
         // half-applied transaction behind.
@@ -312,10 +318,6 @@ impl RedbStore {
 
         let wtxn = self.db_handle().begin_write()?;
         {
-            if let Some(embedding) = embedding {
-                let mut vectors_table = wtxn.open_table(VECTORS)?;
-                vectors_table.insert(item.key.as_str(), encode_vector(embedding).as_slice())?;
-            }
             let mut items_table = wtxn.open_table(ITEMS)?;
             let mut topic_table = wtxn.open_multimap_table(TOPIC_INDEX)?;
             let mut global_table = wtxn.open_table(GLOBAL_KEYS)?;
@@ -329,6 +331,17 @@ impl RedbStore {
                 Some(guard) => Some(bincode::deserialize(guard.value())?),
                 None => None,
             };
+            if let Some(exp) = expected {
+                let live = maybe_old.as_ref().map(|o| o.metadata.timestamp);
+                if live != Some(exp) {
+                    // Stale snapshot: refuse the rewrite (the transaction is dropped uncommitted).
+                    return Ok(false);
+                }
+            }
+            if let Some(embedding) = embedding {
+                let mut vectors_table = wtxn.open_table(VECTORS)?;
+                vectors_table.insert(item.key.as_str(), encode_vector(embedding).as_slice())?;
+            }
             if let Some(old_item) = maybe_old {
                 remove_item_index_entries(
                     &old_item,
@@ -371,7 +384,7 @@ impl RedbStore {
             }
         }
         wtxn.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// Look up a single item by key in the `ITEMS` table. Returns `Ok(None)`

@@ -417,4 +417,11 @@ pub struct ConsolidationReport {
     /// this run silently replaced at least one earlier archived body.
     #[serde(default)]
     pub archive_overwrites: usize,
+
+    /// DEF-032e: number of snapshot-based rewrites (merge, rescore, type inference,
+    /// conflict tag, decay archive) REFUSED by the timestamp compare-and-swap because the
+    /// live item changed since the snapshot was taken. A refused rewrite leaves the live
+    /// item untouched; it is not counted as a merge/archive/rescored either.
+    #[serde(default)]
+    pub skipped_stale_snapshot: usize,
 }

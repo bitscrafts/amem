@@ -61,6 +61,13 @@ cargo xtask gate
 **Risk:** changing the write primitive touches consolidation, decay archive, type inference and
 conflict tagging; each call site needs its own test. **Estimate:** 1–2 days + 1 gate per step.
 
+**Update 2026-12-17 — implemented:** store CAS primitives `store_item_if_timestamp` /
+`archive_item_if_timestamp` plus guards at every snapshot rewrite site (lexical/semantic merge, LLM
+merge plan, rescore, type inference, #conflict tag, decay archive, archive plans); report counter
+`skipped_stale_snapshot` (REST DTO + job summary `skipped_stale`); tests in
+`crates/core/tests/integration_timestamp_cas/main.rs` (refusal + fresh body survives, equal-timestamp
+control, absent key, archive CAS).
+
 ---
 
 ## WP-2 — DEF-038: nightly consolidation has been failing (HTTP 000000)

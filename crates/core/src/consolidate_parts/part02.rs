@@ -98,6 +98,8 @@ struct ApplyPlansResult {
     /// proposed. `archived` in particular is the dangerous one — a failed
     /// `archive_a` leaves the memory live and un-counted.
     write_failures: usize,
+    /// DEF-032e: snapshot writes refused by the timestamp CAS (stale snapshot).
+    skipped_stale_snapshot: usize,
 }
 
 /// The action tokens [`apply_plans`] understands.
@@ -185,7 +187,7 @@ async fn apply_merge(
     a: &MemoryItem,
     b: &MemoryItem,
     merged: &MergedContent,
-) -> crate::error::Result<(String, bool)> {
+) -> crate::error::Result<(String, bool, bool)> {
     // Determine which key is canonical and which to absorb.
     let (canonical, absorbed) = if merged.canonical_key == a.key {
         (a, b)
@@ -223,7 +225,18 @@ async fn apply_merge(
         content: merged.merged_content.clone(),
         metadata,
     };
-    tokio::task::block_in_place(|| store.store_item(&merged_item))?;
+    // DEF-032e: CAS on the canonical snapshot timestamp. A stale snapshot skips the whole
+    // merge (nothing written, absorbed key NOT archived) and the caller counts it.
+    let written = tokio::task::block_in_place(|| {
+        store.store_item_if_timestamp(&merged_item, canonical.metadata.timestamp)
+    })?;
+    if !written {
+        tracing::warn!(
+            canonical = %canonical.key,
+            "consolidation: stale snapshot — merge plan skipped (live item changed since snapshot)"
+        );
+        return Ok((canonical.key.clone(), false, true));
+    }
 
     // Archive the absorbed key. F03b: a failure here is LOGGED and reported, never swallowed: the
     // canonical item has already been overwritten, so the caller must still re-index it.
@@ -241,7 +254,7 @@ async fn apply_merge(
         }
     };
 
-    Ok((merged_item.key, absorbed_archived))
+    Ok((merged_item.key, absorbed_archived, false))
 }
 
 /// Tag both items in a `tag_conflict` plan with the `#conflict` tag by
@@ -259,10 +272,11 @@ async fn tag_conflict_pair(
     store: &RedbStore,
     plan: &ConflictResolutionPlan,
     items_by_key: &HashMap<String, MemoryItem>,
-) -> (usize, Vec<String>, usize) {
+) -> (usize, Vec<String>, usize, usize) {
     let mut count = 0usize;
     let mut newly_tagged_keys = Vec::new();
     let mut failures = 0usize;
+    let mut stale = 0usize;
     for key in [&plan.key_a, &plan.key_b] {
         if let Some(item) = items_by_key.get(key.as_str()) {
             let mut updated = item.clone();
@@ -277,14 +291,23 @@ async fn tag_conflict_pair(
             // The error is reduced to a `String` so the per-call failure can be
             // counted here instead of propagating out of the closure.
             let res = tokio::task::block_in_place(|| {
-                store.store_item(&updated).map_err(|e| e.to_string())
+                store
+                    .store_item_if_timestamp(&updated, item.metadata.timestamp)
+                    .map_err(|e| e.to_string())
             });
             match res {
-                Ok(()) => {
+                Ok(true) => {
                     count += 1;
                     if newly_tagged {
                         newly_tagged_keys.push(updated.key.clone());
                     }
+                }
+                Ok(false) => {
+                    stale += 1;
+                    tracing::warn!(
+                        key = %updated.key,
+                        "consolidation: stale snapshot — conflict tag skipped (live item changed since snapshot)"
+                    );
                 }
                 Err(e) => {
                     failures += 1;
@@ -298,5 +321,5 @@ async fn tag_conflict_pair(
             }
         }
     }
-    (count, newly_tagged_keys, failures)
+    (count, newly_tagged_keys, failures, stale)
 }

@@ -181,6 +181,10 @@ path = "tests/integration_consolidate/main.rs"
 required-features = ["llm"]
 
 [[test]]
+name = "integration_timestamp_cas"
+path = "tests/integration_timestamp_cas/main.rs"
+
+[[test]]
 name = "integration_evict"
 path = "tests/integration_evict/main.rs"
 required-features = ["llm"]

@@ -138,6 +138,9 @@ pub struct ConsolidationReportDto {
     /// would-be data loss the run caused, not work it performed.
     #[serde(default)]
     pub archive_overwrites: usize,
+    /// DEF-032e: snapshot rewrites refused by the timestamp CAS.
+    #[serde(default)]
+    pub skipped_stale_snapshot: usize,
 }
 
 impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
@@ -183,6 +186,7 @@ impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
             eviction: report.eviction,
             condensations_excluded: report.condensations_excluded,
             archive_overwrites: report.archive_overwrites,
+            skipped_stale_snapshot: report.skipped_stale_snapshot,
         }
     }
 }

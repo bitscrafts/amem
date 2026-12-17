@@ -277,14 +277,14 @@ mod infer_type_tests {
         let p = plan("tag_conflict", &a.key, &b.key);
 
         // Sanity: with a healthy store the write succeeds and nothing is lost.
-        let (tagged, keys, failures) = tag_conflict_pair(&store, &p, &items).await;
+        let (tagged, keys, failures, _stale) = tag_conflict_pair(&store, &p, &items).await;
         assert_eq!(failures, 0, "healthy store must not report failures");
         assert_eq!(tagged, 2, "both items should carry `conflict`");
         assert_eq!(keys.len(), 2, "both new tags need a re-index");
 
         // Now arm the failure: both writes must fail, and BOTH must be counted.
         store.fail_next_store_item_calls(2);
-        let (tagged, keys, failures) = tag_conflict_pair(&store, &p, &items).await;
+        let (tagged, keys, failures, _stale) = tag_conflict_pair(&store, &p, &items).await;
         assert_eq!(
             failures, 2,
             "a lost tag write must be counted — before C67 it moved no counter"

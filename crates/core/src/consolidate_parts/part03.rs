@@ -67,10 +67,18 @@ async fn apply_plans(
                 // `AUTO_APPLICABLE_ACTIONS` — so this is defensive, not a live
                 // path. `map_err` renders the error as a `String` so the
                 // failure is counted per-call instead of propagating.
-                match tokio::task::block_in_place(|| {
-                    store.archive_item(&plan.key_a).map_err(|e| e.to_string())
-                }) {
-                    Ok(()) => result.archived += 1,
+                let res = tokio::task::block_in_place(|| match items_by_key.get(&plan.key_a) {
+                    Some(snap) => store
+                        .archive_item_if_timestamp(&plan.key_a, snap.metadata.timestamp)
+                        .map_err(|e| e.to_string()),
+                    None => store.archive_item(&plan.key_a).map(|_| true).map_err(|e| e.to_string()),
+                });
+                match res {
+                    Ok(true) => result.archived += 1,
+                    Ok(false) => {
+                        result.skipped_stale_snapshot += 1;
+                        tracing::warn!(key = %plan.key_a, action = %action, "consolidation: stale snapshot — archive plan skipped");
+                    }
                     Err(e) => {
                         result.write_failures += 1;
                         tracing::warn!(
@@ -81,13 +89,21 @@ async fn apply_plans(
                 }
             }
             "archive_b" | "deprecate_b" => {
-                match tokio::task::block_in_place(|| {
-                    store.archive_item(&plan.key_b).map_err(|e| e.to_string())
-                }) {
-                    Ok(()) => {
+                let res = tokio::task::block_in_place(|| match items_by_key.get(&plan.key_b) {
+                    Some(snap) => store
+                        .archive_item_if_timestamp(&plan.key_b, snap.metadata.timestamp)
+                        .map_err(|e| e.to_string()),
+                    None => store.archive_item(&plan.key_b).map(|_| true).map_err(|e| e.to_string()),
+                });
+                match res {
+                    Ok(true) => {
                         result.archived += 1;
                         consumed.insert(plan.key_b.clone());
                         consumed.insert(plan.key_a.clone());
+                    }
+                    Ok(false) => {
+                        result.skipped_stale_snapshot += 1;
+                        tracing::warn!(key = %plan.key_b, action = %action, "consolidation: stale snapshot — archive plan skipped");
                     }
                     Err(e) => {
                         result.write_failures += 1;
@@ -99,10 +115,11 @@ async fn apply_plans(
                 }
             }
             "tag_conflict" => {
-                let (tagged, newly_tagged_keys, failures) =
+                let (tagged, newly_tagged_keys, failures, stale) =
                     tag_conflict_pair(store, plan, items_by_key).await;
                 result.tagged_conflict += tagged;
                 result.write_failures += failures;
+                result.skipped_stale_snapshot += stale;
                 result.stale_tag_keys.extend(newly_tagged_keys);
             }
             "merge" => {
@@ -141,20 +158,24 @@ async fn apply_plans(
                         // half-applied merge used to be counted as a synthesis failure while the
                         // canonical body had ALREADY been overwritten and was never re-indexed.
                         match apply_merge(store, a, b, &merged).await {
-                            Ok((canonical_key, absorbed_archived)) => {
-                                result.merged += 1;
-                                if absorbed_archived {
-                                    result.archived += 1;
+                            Ok((canonical_key, absorbed_archived, skipped_stale)) => {
+                                if skipped_stale {
+                                    result.skipped_stale_snapshot += 1;
                                 } else {
-                                    result.write_failures += 1;
-                                }
-                                consumed.insert(plan.key_a.clone());
-                                consumed.insert(plan.key_b.clone());
+                                    result.merged += 1;
+                                    if absorbed_archived {
+                                        result.archived += 1;
+                                    } else {
+                                        result.write_failures += 1;
+                                    }
+                                    consumed.insert(plan.key_a.clone());
+                                    consumed.insert(plan.key_b.clone());
                                 // Register C68: apply_merge has no embedder, so the
                                 // rewritten key is not yet re-indexed — collect it so
                                 // AgentMemory::consolidate can re-index it via
                                 // store_insight after this function returns.
-                                result.merged_keys.push(canonical_key);
+                                    result.merged_keys.push(canonical_key);
+                                }
                             }
                             Err(error) => {
                                 tracing::error!(
@@ -375,7 +396,15 @@ fn persist_rescored(
             let mut updated = item.clone();
             updated.metadata.importance = new_importance;
             // metadata.timestamp is deliberately untouched (R4).
-            tokio::task::block_in_place(|| store.store_item(&updated))?;
+            // DEF-032e: CAS on that snapshot timestamp; a stale snapshot skips the rewrite.
+            let written = tokio::task::block_in_place(|| {
+                store.store_item_if_timestamp(&updated, item.metadata.timestamp)
+            })?;
+            if !written {
+                tracing::warn!(key = %key, "consolidation: stale snapshot — rescore skipped");
+                report.skipped_stale_snapshot += 1;
+                continue;
+            }
             resolved.insert(key, updated);
             report.memories_rescored += 1;
         }

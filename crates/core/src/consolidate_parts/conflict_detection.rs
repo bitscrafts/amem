@@ -92,6 +92,7 @@ async fn detect_and_validate_conflicts(
             report.plans_not_auto_applicable = apply_result.not_auto_applicable;
             report.plans_merge_synthesis_failed = apply_result.merge_synthesis_failed;
             report.write_failures += apply_result.write_failures;
+            report.skipped_stale_snapshot += apply_result.skipped_stale_snapshot;
             report.synthesis_merge_guarded += apply_result.synthesis_merge_guarded;
             // `.extend`, not `=`: Layer 1/2 duplicate merges (register
             // C71) already pushed their own winner keys into

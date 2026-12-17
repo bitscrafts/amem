@@ -9,11 +9,26 @@ impl RedbStore {
     /// (`AgentMemory::new` reading [`all_vectors`][Self::all_vectors])
     /// reflects deletions across restarts.
     pub fn archive_item(&self, key: &str) -> Result<()> {
-        match self.archive_item_once(key) {
-            Ok(()) => Ok(()),
+        self.archive_item_impl(key, None).map(|_| ())
+    }
+
+    /// Compare-and-swap archive (DEF-032e): archive `key` only when the live record's
+    /// `metadata.timestamp` still equals `expected`; returns `Ok(false)` (nothing archived)
+    /// when the live item is absent or changed since the snapshot.
+    pub fn archive_item_if_timestamp(
+        &self,
+        key: &str,
+        expected: DateTime<Utc>,
+    ) -> Result<bool> {
+        self.archive_item_impl(key, Some(expected))
+    }
+
+    fn archive_item_impl(&self, key: &str, expected: Option<DateTime<Utc>>) -> Result<bool> {
+        match self.archive_item_once(key, expected) {
+            Ok(ok) => Ok(ok),
             Err(error) => {
                 self.heal(error)?;
-                self.archive_item_once(key)
+                self.archive_item_once(key, expected)
             }
         }
     }
@@ -85,7 +100,7 @@ impl RedbStore {
         Ok(n)
     }
 
-    fn archive_item_once(&self, key: &str) -> Result<()> {
+    fn archive_item_once(&self, key: &str, expected: Option<DateTime<Utc>>) -> Result<bool> {
         let wtxn = self.db_handle().begin_write()?;
         {
             let mut items_table = wtxn.open_table(ITEMS)?;
@@ -101,8 +116,15 @@ impl RedbStore {
             // call `remove` without a conflicting mutable borrow on `items_table`.
             let item: MemoryItem = match items_table.get(key)? {
                 Some(guard) => bincode::deserialize(guard.value())?,
-                None => return Ok(()), // Already absent, nothing to archive.
+                // Already absent, nothing to archive.
+                None => return Ok(expected.is_none()),
             };
+            if let Some(exp) = expected
+                && item.metadata.timestamp != exp
+            {
+                // Stale snapshot: leave the fresh item live (transaction dropped uncommitted).
+                return Ok(false);
+            }
 
             // Remove from ITEMS.
             items_table.remove(key)?;
@@ -154,7 +176,7 @@ impl RedbStore {
             archive_table.insert(key, bytes.as_slice())?;
         }
         wtxn.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// Hard delete: permanently remove `key` from `ARCHIVE` (and,

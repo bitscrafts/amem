@@ -243,7 +243,15 @@ pub async fn consolidate(
                             metadata: merged_metadata,
                         };
 
-                        tokio::task::block_in_place(|| store.store_item(&merged_item))?;
+                        // DEF-032e CAS on the winner's snapshot timestamp; stale -> skip the merge.
+                        let written = tokio::task::block_in_place(|| {
+                            store.store_item_if_timestamp(&merged_item, winner.metadata.timestamp)
+                        })?;
+                        if !written {
+                            tracing::warn!(key = %winner.key, "consolidation: stale snapshot — semantic merge skipped");
+                            report.skipped_stale_snapshot += 1;
+                            continue;
+                        }
                         // spec-05 R6 / C44: drop the loser from the graph before
                         // it is archived (content still available here).
                         if let Some(g) = graph
@@ -391,13 +399,6 @@ pub async fn consolidate(
                     report.memories_pinned_skipped += 1;
                     continue;
                 }
-                // spec-05 R6 / C44: an item archived by decay must leave the
-                // graph too — `item` is in scope here, so this is free.
-                if let Some(g) = graph
-                    && !crate::telemetry::is_telemetry_key(&item.key)
-                {
-                    g.remove_item(&item.content, &item.metadata.tags);
-                }
                 if decay_archived >= decay_budget {
                     tracing::warn!(
                         budget = decay_budget,
@@ -407,7 +408,22 @@ pub async fn consolidate(
                     );
                     break;
                 }
-                tokio::task::block_in_place(|| store.archive_item(&item.key))?;
+                // DEF-032e: archive only if the live timestamp still matches this snapshot.
+                let archived = tokio::task::block_in_place(|| {
+                    store.archive_item_if_timestamp(&item.key, item.metadata.timestamp)
+                })?;
+                if !archived {
+                    tracing::warn!(key = %item.key, "consolidation: stale snapshot — decay archive skipped");
+                    report.skipped_stale_snapshot += 1;
+                    continue;
+                }
+                // spec-05 R6 / C44: an item archived by decay must leave the
+                // graph too — `item` is in scope here, so this is free.
+                if let Some(g) = graph
+                    && !crate::telemetry::is_telemetry_key(&item.key)
+                {
+                    g.remove_item(&item.content, &item.metadata.tags);
+                }
                 // Remove from vector index (best-effort; ignore errors for missing entries).
                 let _ = vector.remove(&item.key);
                 report.memories_archived += 1;
