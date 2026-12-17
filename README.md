@@ -152,6 +152,10 @@ reads `AMEM_URL` (default `http://127.0.0.1:7420`), `AMEM_STATE_DIR`, `AMEM_CONS
 other scheduled subcommand; `amem entity-graph`, `amem graph`, `amem index` are the
 operator CLIs. See `docs/ops/INSTALL-AND-SYSTEMD.md` for the timers.
 
+`amem job canary` is the binary-side live check (health identity + graph serving, graph-context with real
+entities, graph-lane, graph topics; exit 1 with RED rows on any failure; env `AMEM_URL`, `AMEM_TOPIC`,
+`AGENT_MEMORY_TOKEN`).
+
 ### Surfaces
 
 REST (port 7420): `GET /v1/health`, `POST /v1/memory/:topic/insights`,

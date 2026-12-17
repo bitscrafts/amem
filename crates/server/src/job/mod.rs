@@ -6,6 +6,7 @@
 //! codes and state files so the timers and downstream readers do not change
 //! meaning.
 
+pub mod canary;
 pub mod consolidate;
 
 use clap::Subcommand;
@@ -29,5 +30,15 @@ pub enum JobAction {
         /// `$AMEM_STATE_DIR` or `~/.local/state/amem`).
         #[arg(long, env = "AMEM_STATE_DIR")]
         state_dir: Option<std::path::PathBuf>,
+    },
+    /// Live-service canary (the binary-side twin of `cargo xtask canary`): health identity and
+    /// graph capability, graph-context with real entities, graph-lane, graph topics.
+    Canary {
+        #[arg(long, env = "AMEM_URL", default_value = "http://127.0.0.1:7420")]
+        url: String,
+        #[arg(long, env = "AGENT_MEMORY_TOKEN")]
+        token: Option<String>,
+        #[arg(long, env = "AMEM_TOPIC", default_value = "workspace")]
+        topic: String,
     },
 }

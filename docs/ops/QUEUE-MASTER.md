@@ -658,3 +658,10 @@ session 8001466e resumed, claude-opus-5-5, 8 turns, $12.76). Brief premise stale
 | id | title | state | verify | doc |
 |---|---|---|---|---|
 | **NEED-019** | `amem.json` config file (all env vars; flag > env > file > default; unknown keys/relative data_dir refused; secrets inline or env; redacted), `amem config show|check`, global overrides for allowed_hosts/telemetry/llm key (env still wins), `deploy/amem.json.example`; docs `CONFIG.md` + `AGENT-INTEGRATION.md` (any MCP HTTP client/REST caller; hooks remain Hermes scripts) | done | 7 config_file tests + gate | CONFIG.md / AGENT-INTEGRATION.md |
+
+### 2026-12-17 (jobs in the binary: canary; config live)
+
+| id | title | state | verify | doc |
+|---|---|---|---|---|
+| **OPS-024 (canary)** | `amem job canary` added to the binary (health identity + graph capability, graph-context with entities, graph-lane, graph topics; `ok`/`RED` rows; exit 0/1; env AMEM_URL/AMEM_TOPIC/AGENT_MEMORY_TOKEN); live run green (5 entities, 3 graph-lane items, 170 topics). Remaining jobs to port: backup, no-loss-gate, consolidate-health. | in progress | `amem job canary` green on the deployed service | README |
+| **NEED-019 (host)** | Host `amem.service` migrated to `ExecStart=... --config %h/.config/amem/amem.json` (secrets in the 0600 file; FASTEMBED_CACHE_DIR stays an env line; unit backup amem.service.bak-20261217T154408Z); verified: config check OK, health ok, graph serving, graph-context 200 with token, 401 without. | done | live checks | CONFIG.md |

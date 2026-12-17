@@ -15,6 +15,9 @@ a recurring operation belongs in `deploy/` (systemd units, cron scripts, Hermes 
 `vector_index.phase`, graph topics, no-token request returns 401); otherwise it refuses loudly.
 `--dry-run` does everything except the swap, restart and live checks.
 
+The live canary also exists in the binary as `amem job canary` (for hosts without the deploy
+scripts); `deploy/canary.sh` remains the deploy-time probe.
+
 ## Archive (`scripts/archive/`)
 
 | script | why archived |
