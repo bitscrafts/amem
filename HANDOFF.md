@@ -1,10 +1,10 @@
 # HANDOFF — agent-memory (`amem`)
 
 **Current state (2026-12-18, commit `f1a56b3`, gate green, deployed `0.1.0+f1a56b3`).**
-The service is live and healthy: ≈43 900 live items, entity graph serving (13 347 entities /
-27 554 relations / 170 topics), knowledge coverage 35.7 % (1 446 of 4 047; telemetry excluded by
-design), search 5–8 ms, graph-context 6–10 ms, graph-lane 11–18 ms. 66 test binaries / 624 tests
-with `--all-features`. Every source file under `crates/` is ≤450 lines
+The service is live and healthy: ≈42 950 live items, entity graph serving **159 548 entities / 483 700
+relations** (code-graph indexing 2026-12-18; was 13 347 / 27 554), knowledge coverage 27.8 %
+(1 120 of 4 033; telemetry excluded), search 5–8 ms, graph-context 6–10 ms, graph-lane 11–18 ms.
+68 test binaries / 635 tests with `--all-features`. Live build `0.1.0+f1a56b3`. Every source file under `crates/` is ≤450 lines
 (`docs/ops/LINE-LIMIT-BASELINE.tsv` is empty).
 
 The host runs the unit from `~/.config/amem/amem.json` (`--config`; secrets inline, 0600); all
@@ -54,6 +54,20 @@ post-edit code-impact note once, and log `qclass`/`tel_slots`/`keys`.
   2.6.3 compact() returns true but does NOT shrink this store (closed file 4.7 → 8.9 MB on the
   integration workload; repeat compact false). Do NOT run compact on production; reclaiming
   space is **DEF-054b** (rebuild path) in QUEUE-MASTER.
+
+## Opus production-readiness review 2026-12-18 — verdict: NOT production ready
+
+`docs/ops/OPUS-REVIEW-production-readiness-2026-12-18.md` (+ amem `amem/review/prodready-2026-12-18/`).
+New facts that change the picture: consolidation has failed **49 consecutive nights** (last ok
+2026-10-30) because Steps 1-1b scan O(n^2) pairs over `workspace` (39,966 items, 38,913 telemetry) with
+no await until Step 2 — the LLM budget of spec-35 is beside the point; spec-36 makes the no-loss gate's
+GLOBAL rate fail by construction (~0.89-0.95) because its probe now excludes telemetry while the global
+population keeps 38.9k telemetry rows; 49 red mornings never alerted anyone; the redb growth is allocator
+doubling coincident with code-graph indexing (entities 159,548 / relations 483,700 — the numbers in the
+old section below are stale), and the live file is sparse (2.3 GB allocated vs 4.29 GB apparent); backups
+copy a hot file at full size each night against 43 GB free. Ranked blockers B1-B6 and the ordered actions
+A1-A7 (spec-39/40 = DEF-055/056; alerting DEF-057; backups DEF-058; rebuild DEF-054b; residual DEF-059..062)
+are in `docs/ops/QUEUE-MASTER.md`. Predictions for the 2026-12-19 night are recorded there (A1).
 
 ## Open work (ranked; register: `docs/ops/QUEUE-MASTER.md`)
 

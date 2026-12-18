@@ -151,4 +151,6 @@ One fact lives in one place — link, don't restate.
 - **Current state**: `HANDOFF.md` · **Open work**: `docs/ops/QUEUE-MASTER.md` · **Readiness analysis**: `docs/ops/PRODUCTION-READINESS-2026-12-16.md` · **Gate**: `docs/ops/XTASK-AND-GATE.md`.
 
 | [`docs/ops/OPUS-REVIEW-context-quality-paper-2026-12-17.md`](ops/OPUS-REVIEW-context-quality-paper-2026-12-17.md) | Review report (OPUS-REVIEW-context-quality-paper-2026-12-17) |
+| [`docs/ops/OPUS-REVIEW-production-readiness-2026-12-18.md`](ops/OPUS-REVIEW-production-readiness-2026-12-18.md) | Review report (OPUS-REVIEW-production-readiness-2026-12-18) |
 | [`ops/PAPER-PROTOCOLS-2026-12-17.md`](ops/PAPER-PROTOCOLS-2026-12-17.md) | Paper protocols P1 (deployed push-memory A/B) and P2 (order-balanced judged gates) — pre-registered designs (OPS-028/OPS-029) |
+| [`ops/DEF-054b-TABLE-STATS-2026-12-18.md`](ops/DEF-054b-TABLE-STATS-2026-12-18.md) | DEF-054b per-table measurement: code graph is 84.2 % of stored bytes; rebuild projection | measurement |
