@@ -38,8 +38,12 @@ impl AgentMemory {
         use crate::search::{reciprocal_rank_fusion, temporal_decay_multiplier};
 
         // Excluding telemetry shrinks the candidate pool for a given k, so over-fetch more from
-        // the fused lanes (still bounded: k is caller-bounded).
-        let over_fetch = if include_telemetry { (k * 3).max(20) } else { (k * 10).max(50) };
+        // the fused lanes (still bounded: k is caller-bounded). DEF-066: telemetry is ~90-95 % of
+        // the store and exclusion happens AFTER fusion — a k*10 window left almost only telemetry
+        // candidates and starved knowledge results (21.6 % of knowledge probes unreachable with
+        // their own terms). k*50 with a floor of 500 keeps >= k knowledge candidates even at 98 %
+        // telemetry, and a topic filter no longer starves a small topic.
+        let over_fetch = if include_telemetry { (k * 3).max(20) } else { (k * 50).max(500) };
 
         // 1. Embed the query (async).
         let embedding = self.embedder.embed(query).await?;

@@ -12,8 +12,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use redb::{
-    Database, MultimapTableDefinition, MultimapTableHandle, ReadableMultimapTable, ReadableTable,
-    TableDefinition, TableHandle,
+    Database, MultimapTableDefinition, MultimapTableHandle, ReadTransaction, ReadableMultimapTable,
+    ReadableTable, TableDefinition, TableHandle,
 };
 
 use super::schema;
@@ -23,7 +23,7 @@ use super::table_digest::{RedbTableDigester, TableDigester};
 pub const DEFAULT_BATCH_ROWS: usize = 10_000;
 
 /// Per-table copy summary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct TableCopy {
     pub name: String,
     pub rows: u64,
@@ -42,6 +42,17 @@ pub struct RebuildReport {
 pub struct IntegrityReport {
     pub tables_compared: usize,
     pub rows: u64,
+}
+
+/// spec-47 (DEF-058): result of an online snapshot export (consistent across tables: one read
+/// transaction pins every table for the whole copy).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ExportSummary {
+    pub tables: Vec<TableCopy>,
+    pub total_rows: u64,
+    /// Rows of `items` in the snapshot — the snapshot's own live count, independent of later writes.
+    pub items_rows: u64,
+    pub dst_bytes: u64,
 }
 
 pub trait IntegrityGate {
@@ -105,19 +116,18 @@ impl Default for RedbRebuilder {
     }
 }
 
-fn err<E: std::fmt::Display>(ctx: &str, e: E) -> String {
+pub(crate) fn err<E: std::fmt::Display>(ctx: &str, e: E) -> String {
     format!("{ctx}: {e}")
 }
 
 /// Plain `&str -> &[u8]` table copy in key order, committing every `batch` rows.
 fn copy_kv_bytes(
-    src: &Database,
+    rtxn: &ReadTransaction,
     dst: &Database,
     def: TableDefinition<&str, &[u8]>,
     batch: usize,
 ) -> Result<u64, String> {
     let name = def.name().to_string();
-    let rtxn = src.begin_read().map_err(|e| err("begin_read", e))?;
     let st = rtxn.open_table(def).map_err(|e| err(&name, e))?;
     let mut rows = 0u64;
     let mut pending: Vec<(String, Vec<u8>)> = Vec::with_capacity(batch);
@@ -149,13 +159,12 @@ fn copy_kv_bytes(
 
 /// Plain `&str -> ()` table (`global_keys`).
 fn copy_kv_unit(
-    src: &Database,
+    rtxn: &ReadTransaction,
     dst: &Database,
     def: TableDefinition<&str, ()>,
     batch: usize,
 ) -> Result<u64, String> {
     let name = def.name().to_string();
-    let rtxn = src.begin_read().map_err(|e| err("begin_read", e))?;
     let st = rtxn.open_table(def).map_err(|e| err(&name, e))?;
     let mut rows = 0u64;
     let mut pending: Vec<String> = Vec::with_capacity(batch);
@@ -186,13 +195,12 @@ fn copy_kv_unit(
 
 /// Multimap `&str -> &str` table copy; counted in values (rows).
 fn copy_mm(
-    src: &Database,
+    rtxn: &ReadTransaction,
     dst: &Database,
     def: MultimapTableDefinition<&str, &str>,
     batch: usize,
 ) -> Result<u64, String> {
     let name = def.name().to_string();
-    let rtxn = src.begin_read().map_err(|e| err("begin_read", e))?;
     let st = rtxn.open_multimap_table(def).map_err(|e| err(&name, e))?;
     let mut rows = 0u64;
     let mut pending: Vec<(String, Vec<String>)> = Vec::new();
@@ -233,30 +241,79 @@ fn copy_mm(
     Ok(rows)
 }
 
+/// The schema table names the copier knows: a name present in a file but missing here is an
+/// error that names it (a table can never be silently left out of a rebuild or an export).
+pub(crate) fn validate_tables(
+    plain: &BTreeSet<String>,
+    mm: &BTreeSet<String>,
+) -> Result<(), String> {
+    let known_plain: BTreeSet<&str> = [
+        "items",
+        "vectors",
+        "pending_vectors",
+        "archive",
+        "archive_versions",
+        "meta",
+        "usage",
+        "entity",
+        "relation",
+        "code_files",
+        "global_keys",
+    ]
+    .into_iter()
+    .collect();
+    let known_mm: BTreeSet<&str> = [
+        "topic_index",
+        "shared_index",
+        "tag_index",
+        "entity_by_item",
+        "relation_by_entity",
+    ]
+    .into_iter()
+    .collect();
+    let unknown: Vec<&str> = plain
+        .iter()
+        .filter(|n| !known_plain.contains(n.as_str()))
+        .map(|s| s.as_str())
+        .chain(
+            mm.iter()
+                .filter(|n| !known_mm.contains(n.as_str()))
+                .map(|s| s.as_str()),
+        )
+        .collect();
+    if !unknown.is_empty() {
+        return Err(format!(
+            "unknown table(s) in the source file, refusing to copy a partial store: {}",
+            unknown.join(", ")
+        ));
+    }
+    Ok(())
+}
+
 /// Copy one known table by name; an unknown name is an error that names it.
-fn copy_named_table(
-    src: &Database,
+pub(crate) fn copy_named_table(
+    rtxn: &ReadTransaction,
     dst: &Database,
     name: &str,
     batch: usize,
 ) -> Result<u64, String> {
     match name {
-        "items" => copy_kv_bytes(src, dst, schema::ITEMS, batch),
-        "vectors" => copy_kv_bytes(src, dst, schema::VECTORS, batch),
-        "pending_vectors" => copy_kv_bytes(src, dst, schema::PENDING_VECTORS, batch),
-        "archive" => copy_kv_bytes(src, dst, schema::ARCHIVE, batch),
-        "archive_versions" => copy_kv_bytes(src, dst, schema::ARCHIVE_VERSIONS, batch),
-        "meta" => copy_kv_bytes(src, dst, schema::META, batch),
-        "usage" => copy_kv_bytes(src, dst, schema::USAGE, batch),
-        "entity" => copy_kv_bytes(src, dst, schema::ENTITY, batch),
-        "relation" => copy_kv_bytes(src, dst, schema::RELATION, batch),
-        "code_files" => copy_kv_bytes(src, dst, schema::CODE_FILES, batch),
-        "global_keys" => copy_kv_unit(src, dst, schema::GLOBAL_KEYS, batch),
-        "topic_index" => copy_mm(src, dst, schema::TOPIC_INDEX, batch),
-        "shared_index" => copy_mm(src, dst, schema::SHARED_INDEX, batch),
-        "tag_index" => copy_mm(src, dst, schema::TAG_INDEX, batch),
-        "entity_by_item" => copy_mm(src, dst, schema::ENTITY_BY_ITEM, batch),
-        "relation_by_entity" => copy_mm(src, dst, schema::RELATION_BY_ENTITY, batch),
+        "items" => copy_kv_bytes(rtxn, dst, schema::ITEMS, batch),
+        "vectors" => copy_kv_bytes(rtxn, dst, schema::VECTORS, batch),
+        "pending_vectors" => copy_kv_bytes(rtxn, dst, schema::PENDING_VECTORS, batch),
+        "archive" => copy_kv_bytes(rtxn, dst, schema::ARCHIVE, batch),
+        "archive_versions" => copy_kv_bytes(rtxn, dst, schema::ARCHIVE_VERSIONS, batch),
+        "meta" => copy_kv_bytes(rtxn, dst, schema::META, batch),
+        "usage" => copy_kv_bytes(rtxn, dst, schema::USAGE, batch),
+        "entity" => copy_kv_bytes(rtxn, dst, schema::ENTITY, batch),
+        "relation" => copy_kv_bytes(rtxn, dst, schema::RELATION, batch),
+        "code_files" => copy_kv_bytes(rtxn, dst, schema::CODE_FILES, batch),
+        "global_keys" => copy_kv_unit(rtxn, dst, schema::GLOBAL_KEYS, batch),
+        "topic_index" => copy_mm(rtxn, dst, schema::TOPIC_INDEX, batch),
+        "shared_index" => copy_mm(rtxn, dst, schema::SHARED_INDEX, batch),
+        "tag_index" => copy_mm(rtxn, dst, schema::TAG_INDEX, batch),
+        "entity_by_item" => copy_mm(rtxn, dst, schema::ENTITY_BY_ITEM, batch),
+        "relation_by_entity" => copy_mm(rtxn, dst, schema::RELATION_BY_ENTITY, batch),
         other => Err(format!(
             "unknown table `{other}` in the source file — refusing to leave it out of the rebuild"
         )),
@@ -264,8 +321,9 @@ fn copy_named_table(
 }
 
 /// The table names present in `src`, plain and multimap, from redb's own listing.
-fn listed_tables(db: &Database) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
-    let rtxn = db.begin_read().map_err(|e| err("begin_read", e))?;
+pub(crate) fn listed_tables(
+    rtxn: &ReadTransaction,
+) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
     let plain: BTreeSet<String> = rtxn
         .list_tables()
         .map_err(|e| err("list_tables", e))?
@@ -306,59 +364,22 @@ impl StoreRefactoring for RedbRebuilder {
                 src.display()
             )
         })?;
-        let (plain, mm) = listed_tables(&src_db)?;
+        let rtxn = src_db.begin_read().map_err(|e| err("begin_read", e))?;
+        let (plain, mm) = listed_tables(&rtxn)?;
         // Validate the table set BEFORE creating the destination.
-        let known_plain: BTreeSet<&str> = [
-            "items",
-            "vectors",
-            "pending_vectors",
-            "archive",
-            "archive_versions",
-            "meta",
-            "usage",
-            "entity",
-            "relation",
-            "code_files",
-            "global_keys",
-        ]
-        .into_iter()
-        .collect();
-        let known_mm: BTreeSet<&str> = [
-            "topic_index",
-            "shared_index",
-            "tag_index",
-            "entity_by_item",
-            "relation_by_entity",
-        ]
-        .into_iter()
-        .collect();
-        let unknown: Vec<&str> = plain
-            .iter()
-            .filter(|n| !known_plain.contains(n.as_str()))
-            .map(|s| s.as_str())
-            .chain(
-                mm.iter()
-                    .filter(|n| !known_mm.contains(n.as_str()))
-                    .map(|s| s.as_str()),
-            )
-            .collect();
-        if !unknown.is_empty() {
-            return Err(format!(
-                "unknown table(s) in the source file, refusing to leave them out of the rebuild: {}",
-                unknown.join(", ")
-            ));
-        }
+        validate_tables(&plain, &mm)?;
         let dst_db = Database::create(dst).map_err(|e| err("create destination", e))?;
         let mut tables = Vec::new();
         let mut total_rows = 0u64;
         for name in plain.iter().chain(mm.iter()) {
-            let rows = copy_named_table(&src_db, &dst_db, name, self.batch_rows)?;
+            let rows = copy_named_table(&rtxn, &dst_db, name, self.batch_rows)?;
             total_rows += rows;
             tables.push(TableCopy {
                 name: name.clone(),
                 rows,
             });
         }
+        drop(rtxn);
         drop(dst_db);
         drop(src_db);
         let integrity = gate.check(src, dst)?;

@@ -4,6 +4,7 @@
 //! atomicity contract.
 
 pub mod rebuild;
+pub mod rebuild_export;
 pub mod redb_store;
 pub mod schema;
 pub mod table_digest;

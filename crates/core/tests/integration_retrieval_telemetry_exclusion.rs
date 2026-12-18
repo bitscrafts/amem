@@ -147,3 +147,37 @@ async fn retrieve_for_topic_and_by_tag_still_see_telemetry() {
         .unwrap();
     assert!(direct.is_some(), "exact-key read unchanged");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn knowledge_is_not_starved_by_a_telemetry_heavy_candidate_window() {
+    // DEF-066: 150 fresh telemetry rows sharing the query terms fill the old k*10 window; the one
+    // knowledge item must still be returned by the default path (k=1 -> over-fetch 500).
+    let dir = tempfile::tempdir().unwrap();
+    let mem = make_memory(dir.path()).await;
+    for i in 0..150 {
+        mem.store_insight(
+            &format!("workspace/activity/ledger/20261218/st_{i}"),
+            "cobalt turbine calibration ledger",
+            meta("workspace", &["ledger"], 0),
+        )
+        .await
+        .unwrap();
+    }
+    mem.store_insight(
+        "amem/finding-cobalt",
+        "cobalt turbine calibration manual",
+        meta("amem", &["type:finding"], 120),
+    )
+    .await
+    .unwrap();
+    mem.flush().await.unwrap();
+    let hits = mem
+        .retrieve_semantic(None, "cobalt turbine calibration", 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        hits.first().map(|(i, _)| i.key.as_str()),
+        Some("amem/finding-cobalt"),
+        "the knowledge item must not be starved by telemetry candidates"
+    );
+}

@@ -138,3 +138,9 @@ deletions). With no `--path` it refreshes every repo listed in `code.repos` of `
 (`[{"name": "pi-improved", "path": "/podman/_projects/pi-improved"}, …]`). The host timer
 `amem-code-refresh.timer` runs it every 2 minutes, and per-repo git hooks (`post-commit`, `post-merge`,
 `post-checkout`, installed by `scripts/install-code-hooks.sh <repo>…`) call it right after each commit.
+
+**Consistent backup export (spec-47):** `POST /v1/store/export {"dst":"<abs new file>"}` (bearer)
+writes a point-in-time snapshot of the live store under one read transaction into `dst`, allowed only
+inside `AMEM_EXPORT_DIR` (service env; 503 when unset). `amem job backup` uses it for every generation
+(manifest `snapshot=service-export`, `live_items` = the snapshot's own items rows); a failed export
+refuses the backup (exit 2) — there is no hot-file fallback.

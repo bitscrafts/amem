@@ -189,18 +189,24 @@ pub trait MemoryService: Send + Sync {
         Err("compact_store is not supported by this service implementation".to_string())
     }
 
+    /// spec-47: consistent online snapshot of the live store into a new file.
+    async fn export_snapshot(
+        &self,
+        _dst: &std::path::Path,
+        _batch_rows: usize,
+    ) -> std::result::Result<crate::store::rebuild::ExportSummary, String> {
+        Err("export_snapshot is not supported by this service implementation".to_string())
+    }
+
     /// Live-store identity and content snapshot for observability
     /// (spec-01 Phase 2, R13b/R13d): `GET /v1/health` reports store
     /// identity **derived from the live store** — the item count read from
     /// the live `ITEMS` table and the directory from the handle that was
     /// actually opened, canonicalised — never config echoed back.
     ///
-    /// The default implementation reports
-    /// [`crate::error::Error::Unsupported`] so implementors without a
-    /// local store (proxies, test doubles) are not forced to fake one; the
-    /// health handler renders that as data (`store.available == false`)
-    /// and keeps the endpoint at 200 — health is structurally unable to
-    /// fail on storage unavailability.
+    /// The default reports [`crate::error::Error::Unsupported`] so implementors without a local
+    /// store (proxies, test doubles) are not forced to fake one; the health handler renders that
+    /// as `store.available == false` and keeps the endpoint at 200.
     /// Phase of the semantic index. Defaults to `Ready`: an implementation that does not build an index has nothing
     /// to wait for, and every test double stays valid without a line of change.
     fn index_phase(&self) -> IndexPhase {

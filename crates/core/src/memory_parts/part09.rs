@@ -165,6 +165,19 @@ impl MemoryService for AgentMemory {
         }
     }
 
+    async fn export_snapshot(
+        &self,
+        dst: &std::path::Path,
+        batch_rows: usize,
+    ) -> std::result::Result<crate::store::rebuild::ExportSummary, String> {
+        let store = self.store.clone();
+        let dst = dst.to_path_buf();
+        match tokio::task::spawn_blocking(move || store.export_snapshot(&dst, batch_rows)).await {
+            Ok(result) => result,
+            Err(e) => Err(format!("export task failed: {e}")),
+        }
+    }
+
     async fn store_stats(&self) -> Result<StoreStats> {
         AgentMemory::store_stats(self).await
     }

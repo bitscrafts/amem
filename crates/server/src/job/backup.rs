@@ -12,6 +12,7 @@ use crate::job::backup_io::{
     FileCopier, SpaceProbe, StdSparseCopier, UnixStatvfsProbe, copy_dir, dir_size, human_size,
     manifest_value, set_mode, sha256_file, space_guard,
 };
+use crate::job::backup_snapshot::{HttpSnapshotSource, SnapshotSource};
 use agent_memory_core::store::table_digest::RedbTableDigester;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -31,18 +32,26 @@ pub struct Deps<'a> {
     pub space: &'a dyn SpaceProbe,
     pub copier: &'a dyn FileCopier,
     pub digester: &'a dyn agent_memory_core::store::table_digest::TableDigester,
+    /// spec-47: where the generation's agent-memory.redb comes from (service export).
+    pub snapshot: &'a dyn SnapshotSource,
 }
 
 pub async fn run(args: Args) -> i32 {
     let space = UnixStatvfsProbe;
     let copier = StdSparseCopier::default();
     let digester = RedbTableDigester;
+    let token = crate::job::consolidate::resolve_token(args.token.as_deref());
+    let snapshot = HttpSnapshotSource {
+        url: args.url.clone(),
+        token,
+    };
     run_with(
         args,
         &Deps {
             space: &space,
             copier: &copier,
             digester: &digester,
+            snapshot: &snapshot,
         },
     )
     .await
@@ -245,16 +254,19 @@ pub async fn run_with(args: Args, deps: &Deps<'_>) -> i32 {
     }
     set_mode(&root, 0o700);
     set_mode(&dest, 0o700);
-    let copy_report = match deps
-        .copier
-        .copy_sparse(&store, &dest.join("agent-memory.redb"))
-    {
-        Ok(r) => r,
+    // spec-47 (DEF-058): the store file comes from a consistent online export (one read
+    // transaction inside the service), never from copying the live file while it is written.
+    let snapshot_info = match deps.snapshot.snapshot(&dest.join("agent-memory.redb")) {
+        Ok(i) => i,
         Err(e) => {
-            log_to(&log, &format!("ERROR: copy of store failed: {e}"));
+            log_to(
+                &log,
+                &format!("ERROR: consistent snapshot export failed: {e}"),
+            );
             return 2;
         }
     };
+    let _ = &deps.copier; // kept in Deps for the trait seam; backup no longer raw-copies the store
     let digests = match deps.digester.digests(&dest.join("agent-memory.redb")) {
         Ok(d) => d,
         Err(e) => {
@@ -283,7 +295,11 @@ pub async fn run_with(args: Args, deps: &Deps<'_>) -> i32 {
         }
         set_mode(&dest.join("llm-config.json"), 0o600);
     }
-    let (items, build_id) = health_fields(&args.url, token.as_deref()).await;
+    let (_health_items, build_id) = health_fields(&args.url, token.as_deref()).await;
+    // The snapshot's own items count is the manifest's live_items: it is the count INSIDE the
+    // exported file, so verify compares like with like even when the service keeps writing.
+    let items = snapshot_info.items_rows.to_string();
+    let export_bytes = snapshot_info.dst_bytes;
     // DEF-054: record the redb file size so a generation's growth is visible without du.
     let redb_bytes = std::fs::metadata(data_dir.join("agent-memory.redb"))
         .map(|m| m.len())
@@ -295,10 +311,8 @@ pub async fn run_with(args: Args, deps: &Deps<'_>) -> i32 {
     manifest.push_str(&format!("live_items={items}\n"));
     manifest.push_str(&format!("redb_bytes={redb_bytes}\n"));
     manifest.push_str(&format!("redb_allocated_bytes={allocated}\n"));
-    manifest.push_str(&format!(
-        "redb_copy_written_bytes={}\n",
-        copy_report.written_bytes
-    ));
+    manifest.push_str(&format!("redb_copy_written_bytes={export_bytes}\n"));
+    manifest.push_str("snapshot=service-export\n");
     for line in crate::job::backup_io::digest_lines(&digests) {
         manifest.push_str(&line);
         manifest.push('\n');

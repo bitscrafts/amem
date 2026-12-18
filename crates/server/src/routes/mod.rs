@@ -127,7 +127,8 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/memory/consolidate",
             post(consolidate::trigger_consolidate),
         )
-        .route("/v1/store/compact", post(store::store_compact));
+        .route("/v1/store/compact", post(store::store_compact))
+        .route("/v1/store/export", post(store::store_export));
 
     // spec-12: registered BEFORE the auth layer below, same as every other
     // protected route — a no-op in a build without the `entity-graph`

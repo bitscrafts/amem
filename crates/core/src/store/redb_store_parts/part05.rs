@@ -108,3 +108,16 @@ impl RedbStore {
         }
     }
 }
+
+impl RedbStore {
+    /// spec-47 (DEF-058): copy the live store into a fresh file under ONE read transaction —
+    /// point-in-time consistent across every table while the service keeps writing.
+    pub fn export_snapshot(
+        &self,
+        dst: &std::path::Path,
+        batch_rows: usize,
+    ) -> std::result::Result<crate::store::rebuild::ExportSummary, String> {
+        let db = self.db_handle();
+        crate::store::rebuild_export::export_snapshot(&db, dst, batch_rows)
+    }
+}

@@ -70,6 +70,21 @@ fn main() {
     println!(
         "live_items knowledge_with_vector={k_yes} knowledge_without_vector={k_no} telemetry_with_vector={t_yes} telemetry_without_vector={t_no}"
     );
+    for want in std::env::args().skip(2) {
+        match items.get(want.as_str()).expect("get") {
+            Some(g) => {
+                let item: MemoryItem = bincode::deserialize(g.value()).expect("decode");
+                let has_vec = vectors.get(want.as_str()).expect("vec").is_some();
+                println!(
+                    "KEY {want} exists topic={} has_vector={has_vec} tags={:?} content={:?}",
+                    item.metadata.topic,
+                    item.metadata.tags,
+                    item.content.chars().take(90).collect::<String>()
+                );
+            }
+            None => println!("KEY {want} MISSING from items"),
+        }
+    }
     println!("hold_inbox amem-hold: with_vector={h_yes} without_vector={h_no}");
     println!("knowledge_non_hold: with_vector={nk_yes} without_vector={nk_no}");
     println!("non-hold knowledge missing vectors (sample): {nk_missing:?}");

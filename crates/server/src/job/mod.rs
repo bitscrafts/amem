@@ -8,6 +8,7 @@
 
 pub mod backup;
 pub mod backup_io;
+pub mod backup_snapshot;
 pub mod canary;
 #[cfg(feature = "code-index")]
 pub mod code_refresh;

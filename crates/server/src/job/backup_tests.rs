@@ -2,6 +2,8 @@
 //! snapshot write path (without a running service the health fields are "unknown").
 
 use super::*;
+use crate::job::backup_snapshot::{SnapshotInfo, SnapshotSource};
+use agent_memory_core::store::table_digest::{RedbTableDigester, TableDigester};
 
 struct FakeSpace {
     free: u64,
@@ -10,6 +12,23 @@ struct FakeSpace {
 impl SpaceProbe for FakeSpace {
     fn free_and_total(&self, _dir: &Path) -> std::io::Result<(u64, u64)> {
         Ok((self.free, self.total))
+    }
+}
+
+/// Test snapshot source: copies the (closed, consistent in tests) store file and reports the
+/// items rows from its digests.
+struct LocalSnapshot {
+    src: std::path::PathBuf,
+}
+impl SnapshotSource for LocalSnapshot {
+    fn snapshot(&self, dst: &Path) -> Result<SnapshotInfo, String> {
+        std::fs::copy(&self.src, dst).map_err(|e| format!("copy: {e}"))?;
+        let d = RedbTableDigester.digests(dst)?;
+        Ok(SnapshotInfo {
+            items_rows: d.get("items").map(|t| t.rows).unwrap_or(0),
+            total_rows: d.values().map(|t| t.rows).sum(),
+            dst_bytes: std::fs::metadata(dst).map(|m| m.len()).unwrap_or(0),
+        })
     }
 }
 
@@ -96,10 +115,14 @@ async fn snapshot_writes_store_manifest_and_refuses_missing_store() {
     };
     let copier = StdSparseCopier::default();
     let digester = RedbTableDigester;
+    let snapshot = LocalSnapshot {
+        src: data.path().join("agent-memory.redb"),
+    };
     let deps = Deps {
         space: &space,
         copier: &copier,
         digester: &digester,
+        snapshot: &snapshot,
     };
     let code = run_with(args(data.path().to_path_buf()), &deps).await;
     assert_eq!(code, 0);
@@ -116,7 +139,11 @@ async fn snapshot_writes_store_manifest_and_refuses_missing_store() {
     assert!(g.join("llm-config.json").is_file());
     let manifest = std::fs::read_to_string(g.join("MANIFEST.sha256")).unwrap();
     assert!(manifest.contains("agent-memory.redb"), "{manifest}");
-    assert!(manifest.contains("live_items=unknown"), "{manifest}");
+    assert!(
+        manifest.contains("live_items=0"),
+        "live_items is the snapshot's own items rows (empty seeded store): {manifest}"
+    );
+    assert!(manifest.contains("snapshot=service-export"), "{manifest}");
     assert!(manifest.contains("build_id=unknown"), "{manifest}");
     // spec-41: sparse copy + per-table digests recorded on the copy.
     assert!(manifest.contains("redb_allocated_bytes="), "{manifest}");
@@ -178,10 +205,14 @@ async fn run_with_refuses_low_free_space_without_creating_a_generation() {
     };
     let copier = StdSparseCopier::default();
     let digester = RedbTableDigester;
+    let snapshot = LocalSnapshot {
+        src: data.path().join("agent-memory.redb"),
+    };
     let deps = Deps {
         space: &space,
         copier: &copier,
         digester: &digester,
+        snapshot: &snapshot,
     };
     let code = run_with(args, &deps).await;
     assert_eq!(code, 2, "guard refuses with exit 2");
