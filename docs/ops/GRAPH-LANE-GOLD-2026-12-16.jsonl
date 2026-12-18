@@ -38,3 +38,43 @@
 {"gold_key": "synthesis/workspace/d1/gateway_status", "question": "novamente Hermes Gateway disconnected turn outcome is unknown Resume t", "drawn": "traffic"}
 {"gold_key": "synthesis/workspace/d1/classes_competicoes", "question": "Estou intervindo no amem mesmo agora aguarde", "drawn": "traffic"}
 {"gold_key": "research/thread-tweed-subghz-ip-mesh-2026", "question": "Thread goes long range with Tweed but what does it mean for Matter Mat", "drawn": "traffic"}
+{"gold_key": "synthesis/workspace/d1/echo_docs", "question": "telemetria importante podemos te opção de usala ou nao prossiga anal", "drawn": "traffic"}
+{"gold_key": "workspace/probe/teste-2026-12-04", "question": "nao corra segunda analise agora estamos 90 ja janela", "drawn": "traffic"}
+{"gold_key": "analise-inferencial-ta/project/reformulacao-2026-07-10", "question": "normalmente em uma segunda analise fornecenmos esta sesssao anterior c", "drawn": "traffic"}
+{"gold_key": "research/opus-review/instrument-and-measurement-2026-12-12", "question": "que vai acontecer que quota de 5h vai expirar sem nenhuma analise fina", "drawn": "traffic"}
+{"gold_key": "b3-swing-trading/decision/stock-sim-permanent-companion", "question": "temos sim de correr nos pendentes pode avançar", "drawn": "traffic"}
+{"gold_key": "t-dongle-c5/decision/p5-unconfirmed-running-refusal-2026-10-09", "question": "quanto 02 opçao 01 vamos opção deixe escrito opção para futuramen", "drawn": "traffic"}
+{"gold_key": "research/impl-test-final-corrected-2026-12-10", "question": "vamos fechar lista no final pomos questoes novamente", "drawn": "traffic"}
+{"gold_key": "workspace/decisions/spec110-model-and-tokens-landed-20261212", "question": "quais as vantagens nivel de rapidez uso de tokens amem ja production r", "drawn": "traffic"}
+{"gold_key": "workspace/decisions/orki-blast-radius-is-a-feature-20261202", "question": "perfeito uma situação para pesquisa analise em projetos rust ou no f", "drawn": "traffic"}
+{"gold_key": "workspace/tasks/orki-ng-pausa-20261202", "question": "porque tenho processos com sleep", "drawn": "traffic"}
+{"gold_key": "decisions/hermes-kanban-usage-2026-11-20", "question": "penso que script tem possibilidade de evitar tocar em um projecto unic", "drawn": "traffic"}
+{"gold_key": "decisions/methodologies-opus-review-2026-11-20", "question": "normalmente me mostrada analise do opus antes de ser aplicada alguama", "drawn": "traffic"}
+{"gold_key": "efr32/hal/roadmap-order-a1a4-b1b3-2026-11-30", "question": "vamos retornar para implementação do HAL no efr32mg24 rs", "drawn": "traffic"}
+{"gold_key": "hermes/ops/queue-steer-fifo-and-kanban-as-the-real-priority-queue-2026-11-19", "question": "prossiga autonomamanete se perciso ponha em uma queue vamos finalizae", "drawn": "traffic"}
+{"gold_key": "workspace/decisions/local-worker-flow-proposal-20261212", "question": "remova item nao devemos por nomes de modelos que podem ser atualizados", "drawn": "traffic"}
+{"gold_key": "pidag/spec-format", "question": "vaoms incrementalmente release debug deploy de todas as features resta", "drawn": "traffic"}
+{"gold_key": "workspace/decisions/new-implementation-infrastructure-proposal-20261211", "question": "pergunta quais features do graphify nos dao jeito como desenvolvedores", "drawn": "traffic"}
+{"gold_key": "workspace/decisions/how-to-wait-on-an-orki-run-20261206", "question": "nada de orki enquanto todos esses assuntos do amem ainda estejam abert", "drawn": "traffic"}
+{"gold_key": "workspace/decisions/brief-as-graph-implemented-20261212", "question": "entendi que vi pouco as minhas opções minhas sugestoes de por exempl", "drawn": "traffic"}
+{"gold_key": "workspace/asr/final-counts-2026-12-04", "question": "mostre suposta sumarização nos 90d gostaria de ver conteudo", "drawn": "traffic"}
+{"gold_key": "workspace/tasks/orki-ng-pausa-20261201", "question": "interessantissimo pipeline isso pode virar uma skill", "drawn": "traffic"}
+{"gold_key": "t-dongle-c5/decision/pv-app-prefix-check-and-the-validator-that-locked-the-board-2026-10-09", "question": "ha alguma summarização das mensagens antes de serem apagadas pelo pr", "drawn": "traffic"}
+{"gold_key": "workspace/decisions/spec99-help-per-command-landed-20261206", "question": "explique que realmente guardado nas mensagens output de comandos", "drawn": "traffic"}
+{"gold_key": "research/python-scripts-llm-tool-calling", "question": "volte fazer que tal um script em python chamando um llm pra te alguma", "drawn": "traffic"}
+{"gold_key": "redox-os/overview/daily-driver-feasibility-2026", "question": "perfeito pode correr volto daqui uma hora para er os resultados", "drawn": "traffic"}
+{"gold_key": "hermes/rules/git-commits-no-ai-mentions", "question": "obviamente no hermes evitando perder conteudo importante", "drawn": "traffic"}
+{"gold_key": "workspace/probe/teste-2026-12-16", "question": "perfeito paramos uma vez hermes fica sempre saudavel", "drawn": "traffic"}
+{"gold_key": "efr32/probe-store-20261209", "question": "que mais pode ser feito nessa janela de manutenção do hermes", "drawn": "traffic"}
+{"gold_key": "decisions/night-step-cron-2026-11-21", "question": "ou ponha em um script cronjob que sobe gateway apos compactação", "drawn": "traffic"}
+{"gold_key": "lnx/setup/redox-os-vm-and-herdr-multiplexer", "question": "ponha todos os comandos aqui faço eu mao volto subit gateway", "drawn": "traffic"}
+{"gold_key": "global/agents/dispatch-heavy-blocks-to-opusplan", "question": "mais um log esse do ultimo crash resultado da analise continua mesmo 2", "drawn": "traffic"}
+{"gold_key": "hermes/rules/cron-jobs-inherit-the-global-default-model-and-fail-silently-when-it-times-out-2026-09-27", "question": "nothing running but you do the cleaning", "drawn": "traffic"}
+{"gold_key": "research/local-model-rust-experiment-20261213-unmeasured", "question": "nao toque nas sessoes correr planifique conserte os problemas", "drawn": "traffic"}
+{"gold_key": "workspace/specs/pidag-28-container-diagnostics-and-gate", "question": "apos gate verde faça deploy testes", "drawn": "traffic"}
+{"gold_key": "hermes/rules/resume-first-default-all-agents-all-models-2026-09-21", "question": "save your session we will continue after the reload", "drawn": "traffic"}
+{"gold_key": "decisions/hermes-kanban-tests-2026-11-21", "question": "temos um problema maior para alem da latencia estar enorme gateway do", "drawn": "traffic"}
+{"gold_key": "amem/findings/graph-rag-intervention-2026-09-29-to-10-03", "question": "so lets finish the ameme intervention", "drawn": "traffic"}
+{"gold_key": "workspace/decisions/spec98-landed-and-workspace-language-ratchet-20261206", "question": "eu quero essas situações resolvidas testadas", "drawn": "traffic"}
+{"gold_key": "synthesis/workspace/d1/gateway_restart", "question": "algo matou gateway hermes analise se realmente esta correndo", "drawn": "traffic"}
+{"gold_key": "research/pcb-pmod-xiao/source-to-gnd-answer-2026-11-06", "question": "perfeito agora temos que atacar ftdi esta ligado vamos prosseguir", "drawn": "traffic"}
