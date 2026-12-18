@@ -241,6 +241,17 @@ async fn main() -> anyhow::Result<()> {
                 };
                 std::process::exit(code);
             }
+            agent_memory_server::config::Command::Store { action } => {
+                let code = match action {
+                    agent_memory_server::config::StoreAction::Rebuild {
+                        src,
+                        dst,
+                        batch_rows,
+                        json,
+                    } => agent_memory_server::store_cli::run_rebuild(src, dst, *batch_rows, *json),
+                };
+                std::process::exit(code);
+            }
         }
     }
 

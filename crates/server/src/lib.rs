@@ -30,3 +30,4 @@ pub mod metrics_append;
 pub mod metrics_backfill;
 pub mod routes;
 pub mod state;
+pub mod store_cli;

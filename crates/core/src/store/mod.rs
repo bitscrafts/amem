@@ -3,6 +3,7 @@
 //! them. See `PLAN.md`'s "redb Schema" table for the full table list and
 //! atomicity contract.
 
+pub mod rebuild;
 pub mod redb_store;
 pub mod schema;
 pub mod table_digest;

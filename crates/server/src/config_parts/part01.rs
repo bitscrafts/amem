@@ -146,6 +146,32 @@ pub enum Command {
         #[command(subcommand)]
         action: crate::job::JobAction,
     },
+    /// Offline store maintenance against a store FILE (the service must be stopped).
+    Store {
+        #[command(subcommand)]
+        action: StoreAction,
+    },
+}
+
+/// Subcommands under `amem store` (spec-42).
+#[derive(Debug, Clone, Subcommand)]
+pub enum StoreAction {
+    /// Rebuild a store file into a fresh one: copy every table in key order, then prove equality
+    /// with the per-table digest gate (spec-41). Never overwrites --dst and never swaps files.
+    Rebuild {
+        /// Absolute path of the existing source store file (e.g. the live agent-memory.redb).
+        #[arg(long)]
+        src: PathBuf,
+        /// Absolute path of the NEW file to write (must not exist).
+        #[arg(long)]
+        dst: PathBuf,
+        /// Rows per write transaction (default 10000).
+        #[arg(long)]
+        batch_rows: Option<usize>,
+        /// Emit one JSON object instead of the tab-separated report.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Subcommands under `amem config`.

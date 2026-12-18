@@ -124,3 +124,10 @@ fresh telemetry displace older knowledge. REST `GET /v1/memory/<topic>/search` a
 `amem index <path> --base-url … --repo <name> [--purge] [--exclude <dir>]...` walks only the
 repo's own source: `.gitignore` (and `.git/info/exclude`) is honoured, and each `--exclude` skips a
 directory name or repo-relative prefix. Use `--purge` to drop every row of the repo before indexing.
+
+**Offline store rebuild (spec-42):** `amem store rebuild --src <ABS store file> --dst <ABS new file>
+[--batch-rows N] [--json]` copies every table of a stopped store into a fresh file in key order and
+proves equality with the per-table digest gate (table set, row counts, sha256). It refuses a locked
+source, an existing `--dst`, and any unknown table (named in the error). It never swaps files: stop the
+service, take a backup, `mv` the old file to `agent-memory.redb.pre-rebuild-<ts>`, `mv` the new one into
+place, start the service, then check `live_items`, `/v1/graph/stats`, code file counts and `amem job canary`.
