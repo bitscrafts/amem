@@ -98,10 +98,6 @@ impl Drop for Scratch {
 /// tool-call ledger (Opus context-quality review 2026-12-17: the live gate population is ~91 %
 /// telemetry). The gate keeps its whole-corpus criterion and ALSO fails when the knowledge-only
 /// rate exceeds the threshold (stricter, never looser).
-pub fn is_knowledge(key: &str) -> bool {
-    !key.starts_with("workspace/activity/")
-}
-
 /// Knowledge-only (total, unreachable, rate) from the probe results; pure so it is testable.
 pub fn knowledge_stats(results: &[(String, String, bool)]) -> (usize, usize, f64) {
     let (mut total, mut unreachable) = (0usize, 0usize);
@@ -122,6 +118,7 @@ pub fn knowledge_stats(results: &[(String, String, bool)]) -> (usize, usize, f64
 }
 
 include!("no_loss_gate_parts/outcome.rs");
+include!("no_loss_gate_parts/probe_path.rs");
 
 /// Regression decision kept pure for tests: true when rate strictly exceeds the threshold.
 pub fn is_regression(rate: f64, threshold: f64) -> bool {
@@ -355,7 +352,7 @@ async fn probe_copy(dir: &Path, k: usize, terms_per_query: usize) -> Result<Prob
     use agent_memory_core::config::{MemoryConfig, VectorBackendKind};
     use agent_memory_core::embedder::{Embedder, FastEmbedEmbedder};
     use agent_memory_core::eval::{
-        ProbeOutcome, document_frequencies, no_loss_probe, rarest_terms,
+        ProbeOutcome, document_frequencies, no_loss_probe_with_df, rarest_terms,
     };
     use agent_memory_core::graph_lane::load_corpus;
     use agent_memory_core::memory::AgentMemory;
@@ -382,27 +379,32 @@ async fn probe_copy(dir: &Path, k: usize, terms_per_query: usize) -> Result<Prob
         .await
         .map_err(|e| format!("open copy: {e}"))?;
     let df = document_frequencies(&items);
-    let mut cache: HashMap<String, Vec<String>> = HashMap::new();
+    let mut cache: HashMap<(String, bool), Vec<String>> = HashMap::new();
     for item in &items {
         let terms = rarest_terms(item, &df, terms_per_query);
         if terms.is_empty() {
             continue;
         }
         let query = terms.join(" ");
-        if cache.contains_key(&query) {
+        let cache_key = probe_cache_key(&query, &item.key);
+        if cache.contains_key(&cache_key) {
             continue;
         }
+        let include_telemetry = cache_key.1;
         let got = mem
-            .retrieve_semantic(None, &query, k)
+            .retrieve_semantic_with(None, &query, k, include_telemetry)
             .await
             .map_err(|e| format!("retrieve: {e}"))?
             .into_iter()
             .map(|(i, _)| i.key)
             .collect::<Vec<_>>();
-        cache.insert(query, got);
+        cache.insert(cache_key, got);
     }
-    let report = no_loss_probe(&items, k, terms_per_query, |q, _k| {
-        cache.get(q).cloned().unwrap_or_default()
+    let report = no_loss_probe_with_df(&items, &df, k, terms_per_query, |item, q, _k| {
+        cache
+            .get(&probe_cache_key(q, &item.key))
+            .cloned()
+            .unwrap_or_default()
     });
     let details: Vec<String> = report
         .results

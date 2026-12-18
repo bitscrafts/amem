@@ -146,3 +146,152 @@ fn failed_message_names_the_rate_that_failed() {
     assert!(h3.contains("knowledge_rate=0.900000"), "{h3}");
     assert!(h3.contains("unreachable_rate=0.300000"), "{h3}");
 }
+
+// --- spec-40 (DEF-056): each population probed by the path that serves it ---
+
+#[test]
+fn include_telemetry_for_probe_is_exact_on_the_telemetry_prefix() {
+    assert!(include_telemetry_for_probe(
+        "workspace/activity/ledger/20261218/call_x"
+    ));
+    assert!(include_telemetry_for_probe(
+        "workspace/activity/gate/20261218/abc"
+    ));
+    // near-misses: the prefix is `workspace/activity/` exactly
+    assert!(!include_telemetry_for_probe("workspace/activity"));
+    assert!(!include_telemetry_for_probe("workspace/notes/activity/1"));
+    assert!(!include_telemetry_for_probe("docs/activity/20261218/x"));
+    assert!(!is_knowledge("workspace/activity/20261218/x"));
+    assert!(is_knowledge("workspace/decisions/x"));
+}
+
+#[test]
+fn probe_cache_key_separates_the_two_populations_for_the_same_query() {
+    let k = probe_cache_key("alpha beta", "workspace/decisions/x");
+    let t = probe_cache_key("alpha beta", "workspace/activity/20261218/x");
+    assert_eq!(k, ("alpha beta".to_string(), false));
+    assert_eq!(t, ("alpha beta".to_string(), true));
+    assert_ne!(
+        k, t,
+        "same query, different serving path => different cache slot"
+    );
+}
+
+fn probe_item(key: &str, content: &str) -> agent_memory_core::types::MemoryItem {
+    use agent_memory_core::types::{MemoryItem, MemoryScope, Metadata};
+    MemoryItem {
+        key: key.to_string(),
+        content: content.to_string(),
+        metadata: Metadata {
+            topic: "workspace".to_string(),
+            related_topics: vec![],
+            tags: vec!["probe".to_string()],
+            scope: MemoryScope::Topic("workspace".to_string()),
+            timestamp: chrono::Utc::now(),
+            importance: 0.5,
+        },
+    }
+}
+
+#[test]
+fn per_item_path_makes_both_populations_reachable_and_default_path_does_not() {
+    use agent_memory_core::eval::{ProbeOutcome, document_frequencies, no_loss_probe_with_df};
+    let knowledge = probe_item("workspace/decisions/marker", "alpha beta gamma delta");
+    let telemetry = probe_item(
+        "workspace/activity/20261218/marker",
+        "alpha beta gamma delta",
+    );
+    let items = vec![knowledge.clone(), telemetry.clone()];
+    let df = document_frequencies(&items);
+    // Simulated serving: the default path can only return knowledge keys; the telemetry path can
+    // only return telemetry keys. Choosing the path per item (what probe_copy now does) reaches
+    // both; using one path for both fails the other population.
+    let default_set = vec![knowledge.key.clone()];
+    let telemetry_set = vec![telemetry.key.clone()];
+    let per_item = |item: &agent_memory_core::types::MemoryItem, _q: &str, _k: usize| {
+        if include_telemetry_for_probe(&item.key) {
+            telemetry_set.clone()
+        } else {
+            default_set.clone()
+        }
+    };
+    let rep = no_loss_probe_with_df(&items, &df, 3, 3, per_item);
+    assert_eq!(
+        rep.unreachable, 0,
+        "both populations reachable on their own path"
+    );
+    assert_eq!(rep.hit, 2);
+    // control: ignoring the population and always using the default path leaves telemetry unreachable
+    let rep_default = no_loss_probe_with_df(&items, &df, 3, 3, |_item, _q, _k| default_set.clone());
+    assert_eq!(rep_default.hit, 1, "knowledge still reachable");
+    assert_eq!(
+        rep_default.unreachable, 1,
+        "telemetry unreachable on the default path"
+    );
+    let tele = rep_default
+        .results
+        .iter()
+        .find(|r| r.key == telemetry.key)
+        .unwrap();
+    assert_eq!(tele.outcome, ProbeOutcome::Unreachable);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_store_switch_default_excludes_telemetry_and_flag_includes_it() {
+    use agent_memory_core::config::{MemoryConfig, VectorBackendKind};
+    use agent_memory_core::embedder::MockEmbedder;
+    use agent_memory_core::memory::AgentMemory;
+    use agent_memory_core::types::{MemoryScope, Metadata};
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = MemoryConfig {
+        data_dir: dir.path().to_path_buf(),
+        embedding_dim: 8,
+        calibration_sample_size: 4,
+        vector_backend: VectorBackendKind::Hnsw,
+        concept_graph_enabled: false,
+    };
+    let mem = AgentMemory::new(cfg, Box::new(MockEmbedder::new(8)))
+        .await
+        .expect("memory");
+    let md = || Metadata {
+        topic: "workspace".to_string(),
+        related_topics: vec![],
+        tags: vec!["probe".to_string()],
+        scope: MemoryScope::Topic("workspace".to_string()),
+        timestamp: chrono::Utc::now(),
+        importance: 0.5,
+    };
+    let kkey = "workspace/decisions/quantization-marker";
+    let tkey = "workspace/activity/ledger/20261218/call_quantization";
+    mem.store_insight(kkey, "quantization embeddings compression marker", md())
+        .await
+        .expect("store knowledge");
+    mem.store_insight(tkey, "quantization embeddings compression marker", md())
+        .await
+        .expect("store telemetry");
+    mem.flush().await.expect("flush");
+    let q = "quantization embeddings compression";
+    let default_keys: Vec<String> = mem
+        .retrieve_semantic(None, q, 5)
+        .await
+        .expect("default retrieve")
+        .into_iter()
+        .map(|(i, _)| i.key)
+        .collect();
+    assert!(default_keys.iter().any(|k| k == kkey), "{default_keys:?}");
+    assert!(
+        !default_keys.iter().any(|k| k == tkey),
+        "default path excludes telemetry: {default_keys:?}"
+    );
+    let inc_keys: Vec<String> = mem
+        .retrieve_semantic_with(None, q, 5, true)
+        .await
+        .expect("include retrieve")
+        .into_iter()
+        .map(|(i, _)| i.key)
+        .collect();
+    assert!(
+        inc_keys.iter().any(|k| k == tkey),
+        "include_telemetry=true reaches the telemetry row: {inc_keys:?}"
+    );
+}

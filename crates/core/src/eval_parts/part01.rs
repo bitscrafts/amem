@@ -259,11 +259,28 @@ where
     F: Fn(&str, usize) -> Vec<String>,
 {
     let df = document_frequencies(items);
+    no_loss_probe_with_df(items, &df, k, terms_per_query, |_item, q, k| retrieve(q, k))
+}
+
+/// spec-40: the same probe with the corpus-wide document frequencies supplied by the caller and a
+/// retrieval closure that also sees the probed item — so each population can be served by its own
+/// path (knowledge on the default path, telemetry via `include_telemetry=true`) while `df` stays
+/// that of the whole corpus.
+pub fn no_loss_probe_with_df<F>(
+    items: &[MemoryItem],
+    df: &HashMap<String, u32>,
+    k: usize,
+    terms_per_query: usize,
+    retrieve: F,
+) -> NoLossReport
+where
+    F: Fn(&MemoryItem, &str, usize) -> Vec<String>,
+{
     let mut rep = NoLossReport::default();
     let mut rank_sum: usize = 0;
 
     for item in items {
-        let terms = rarest_terms(item, &df, terms_per_query);
+        let terms = rarest_terms(item, df, terms_per_query);
         if terms.is_empty() {
             // Reported, never silently dropped: a skip could otherwise hide a
             // systematic class of unreachable items.
@@ -271,7 +288,7 @@ where
             continue;
         }
         let query = terms.join(" ");
-        let returned = retrieve(&query, k);
+        let returned = retrieve(item, &query, k);
         let outcome = if let Some(pos) = returned.iter().position(|r| r == &item.key) {
             rank_sum += pos + 1;
             ProbeOutcome::Hit(pos + 1)
