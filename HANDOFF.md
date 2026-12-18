@@ -1,11 +1,11 @@
 # HANDOFF — agent-memory (`amem`)
 
-**Current state (2026-12-18 evening, commit `8a42aaf`, gate #174 green, deployed `0.1.0+8a42aaf`).**
+**Current state (2026-12-18 night, commit `f216404`, gate #177 green, deployed `0.1.0+f216404`).**
 The service is live: 43 5xx live items (1 890 knowledge, 39 4xx telemetry, 2 157 review-inbox rows
 excluded from the knowledge population), entity graph 31 233 entities / 76 156 relations over 4 code
 repos (pi-improved, amem, orki-ng, laya-rs), refreshed by commit hooks + a 2-min timer; graph
 coverage 46.1 % of the true knowledge population (871 of 1 890; denominator fixed in spec-46).
-Search 40–55 ms on `_all` (k=10). 75 test binaries / 684 tests with `--all-features`. Every source
+Search 40–55 ms on `_all` (k=10). 76 test binaries / 686 tests with `--all-features`. Every source
 file under `crates/` is ≤450 lines. `/v1/health` status is `degraded` RIGHT NOW because the
 scheduled jobs report honestly: consolidation 05:30 ERROR (B1 still open), consolidate-health 07:00
 ERROR (cascade), backup 17:29 manually verified but its log entry is 12-17 (unit now sets
@@ -67,9 +67,16 @@ post-edit code-impact note once, and log `qclass`/`tel_slots`/`keys`.
 - **spec-50 (B3)**: `/v1/health` `maintenance` block from the job state logs (`AMEM_STATE_DIR`),
   `status: degraded` when a job failed/stale; `amem-alert.service` + `OnFailure=` on 5 job units
   (host installed, `.bak-20261218T1818Z`); `amem-backup.service` now sets `AMEM_BACKUP_LOG`.
-- Open after this batch: clean nightly consolidation run (needs the 05:00 run; B1), `code.redb`
-  split (DEF-067B), rebuild cutover stop window (operator), A7 minors (compact behind a flag,
-  DEP-048 hook latency, flakes DEF-064/065), off-device backup copy + retention policy decision.
+- **spec-51 (DEF-067B, 2026-12-18 night)**: the code graph moved into its own **`code.redb`**
+  opened alongside the main store (`CodeRedbStore` + `CodeGraphStore` seam; one-time migration
+  copies byte-exact, verifies, then deletes from main; `mentions` stay in main; ONE merged
+  snapshot). Live: 22 734 code entities / 60 812 relations / 1 614 code_files moved; graph totals
+  unchanged 31 361 / 76 388; backup exports both files and verify passes 16+16 digests
+  (`code_digest.entity=22734`, main `digest.entity=8627`).
+- Open after this batch: clean nightly consolidation run (needs the 05:00 run; B1), rebuild cutover
+  stop window (operator; main export 515M + code 258M already compact), A7 minors (compact behind
+  a flag, DEF-048 hook latency, flakes DEF-064/065), off-device backup copy + retention policy
+  decision.
 
 ## Production-ready batch 2026-12-18 (specs 35-38, all landed, gates #140-#147)
 

@@ -1,6 +1,6 @@
 # amem — spec-51: the code graph in its own `code.redb`, opened alongside the main store (DEF-067 part B)
 
-#: depends=spec-42,spec-45,spec-47 status=ready block=-
+#: depends=spec-42,spec-45,spec-47 status=done block=-
 
 - **Project**: `/projects/amem`
 - **Authored**: 2026-12-18 (operator: two databases — one code-only, the service opens both).
@@ -83,3 +83,21 @@
   `crates/server/src/{routes/store.rs, code_cli.rs, job/{backup.rs, backup_io.rs,
   backup_snapshot.rs, backup_parts/verify.rs, backup_tests.rs}}`,
   `docs/ops/{MCP.md, QUEUE-MASTER.md}`, `HANDOFF.md`.
+
+## Live verification 2026-12-18T19:06Z (deploy `0.1.0+f216404`)
+
+- Boot migration ran on the live store: `code graph split out of the main store into code.redb
+  (spec-51) entities=22734 relations=...`; the next line: `entity graph snapshot loaded at boot
+  entities=31361 relations=76388 ms=77` — exactly the pre-split totals measured at 19:04Z
+  (31 361 / 76 388). `code.redb` exists beside `agent-memory.redb` (258M apparent; the backup
+  generation's on-disk `du` grew 481M -> 485M total because the exported redb is sparse).
+- `/v1/graph/stats` after deploy: entities 31 361, relations 76 388, knowledge_items 1 890
+  (identical); `GET /v1/code/pi-improved/impact?file=crates/pii-abi/src/cap.rs&depth=1` answers
+  with `matched=4` from the merged snapshot.
+- `amem job backup --verify`: `backup ok: amem-20261218T190649Z (798.0M, items=43703, build=
+  0.1.0+f216404)`, `verify ok: restored and served (live_items=43703, manifest=43703,
+  table_digests_matched=16, code_table_digests_matched=16)`, exit 0, 19 s.
+- Manifest proves the split row-for-row: main `digest.entity=8627` + `code_digest.entity=22734` =
+  31 361; main `digest.relation=15576` + `code_digest.relation=60812` = 76 388; main `digest.
+  code_files=0` + `code_digest.code_files=1614`; `relation_by_entity` 31 152 + 121 624 = 2 x 76 388;
+  `code_snapshot=service-export`.
