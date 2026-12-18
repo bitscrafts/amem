@@ -40,7 +40,7 @@
 
 ## Exit criteria
 
-- [ ] `cargo test -p agent-memory-core --lib coverage_split 2>&1 | grep -q 'coverage_split_counts_only_live_knowledge_keys'`
+- [ ] `cargo test -p agent-memory-core --features entity-graph --test integration_graph_coverage 2>&1 | grep -q 'test result: ok. 1 passed'`
 - [ ] `cargo test -p agent-memory-server --lib no_loss_gate::tests::summary_line_reports_knowledge_rate 2>&1 | grep -q 'test result: ok. 1 passed'`
 - [ ] `cargo test -p agent-memory-server --lib no_loss_gate::tests::failed_message_names_the_rate_that_failed 2>&1 | grep -q 'test result: ok. 1 passed'`
 - [ ] `cargo xtask gate` rc 0

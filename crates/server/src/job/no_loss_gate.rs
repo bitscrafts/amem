@@ -120,6 +120,8 @@ pub fn knowledge_stats(results: &[(String, String, bool)]) -> (usize, usize, f64
     (total, unreachable, rate)
 }
 
+include!("no_loss_gate_parts/outcome.rs");
+
 /// Regression decision kept pure for tests: true when rate strictly exceeds the threshold.
 pub fn is_regression(rate: f64, threshold: f64) -> bool {
     rate > threshold
@@ -279,13 +281,18 @@ pub async fn run(args: Args) -> i32 {
             &format!(
                 "REGRESSION: unreachable_rate={rate:.6} knowledge_rate={k_rate:.6} > threshold={threshold} (total={total} hit={hit} sibling={sibling} unreachable={unreachable} skipped={skipped} knowledge_total={k_total} knowledge_unreachable={k_unreachable})"
             ),
-            Some(&format!(
-                "REGRESSION rate={rate:.6} threshold={threshold} total={total} unreachable={unreachable}"
-            )),
+            Some(&outcome_summary(&OutcomeSummary {
+                kind: "REGRESSION",
+                rate,
+                k_rate,
+                threshold,
+                total,
+                unreachable,
+                k_total,
+                k_unreachable,
+            })),
         );
-        eprintln!(
-            "!! NO-LOSS GATE FAILED: unreachable_rate={rate:.6} exceeds threshold={threshold} !!"
-        );
+        eprintln!("{}", failure_headline(rate, k_rate, threshold));
         eprintln!(
             "   total={total} hit={hit} sibling={sibling} unreachable={unreachable} skipped={skipped}"
         );
@@ -301,9 +308,16 @@ pub async fn run(args: Args) -> i32 {
             &format!(
                 "ok: unreachable_rate={rate:.6} knowledge_rate={k_rate:.6} <= threshold={threshold} (total={total} hit={hit} sibling={sibling} unreachable={unreachable} skipped={skipped} knowledge_total={k_total} knowledge_unreachable={k_unreachable})"
             ),
-            Some(&format!(
-                "ok rate={rate:.6} threshold={threshold} total={total} unreachable={unreachable}"
-            )),
+            Some(&outcome_summary(&OutcomeSummary {
+                kind: "ok",
+                rate,
+                k_rate,
+                threshold,
+                total,
+                unreachable,
+                k_total,
+                k_unreachable,
+            })),
         );
         println!(
             "no-loss gate PASSED: unreachable_rate={rate:.6} knowledge_rate={k_rate:.6} <= threshold={threshold}"

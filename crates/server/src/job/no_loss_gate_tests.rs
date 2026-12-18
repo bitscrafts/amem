@@ -101,3 +101,48 @@ fn knowledge_excludes_only_activity_telemetry() {
     assert_eq!((total, unr), (2, 1));
     assert!((rate - 0.5).abs() < 1e-12);
 }
+
+#[test]
+fn summary_line_reports_knowledge_rate() {
+    let line = outcome_summary(&OutcomeSummary {
+        kind: "REGRESSION",
+        rate: 0.06,
+        k_rate: 0.7,
+        threshold: 0.17,
+        total: 100,
+        unreachable: 6,
+        k_total: 10,
+        k_unreachable: 7,
+    });
+    assert!(line.starts_with("REGRESSION "), "{line}");
+    assert!(line.contains("knowledge_rate=0.700000"), "{line}");
+    assert!(line.contains("rate=0.060000"), "{line}");
+    assert!(line.contains("knowledge_total=10"), "{line}");
+    let ok = outcome_summary(&OutcomeSummary {
+        kind: "ok",
+        rate: 0.06,
+        k_rate: 0.05,
+        threshold: 0.17,
+        total: 100,
+        unreachable: 6,
+        k_total: 10,
+        k_unreachable: 1,
+    });
+    assert!(ok.starts_with("ok "), "{ok}");
+    assert!(ok.contains("knowledge_rate=0.050000"), "{ok}");
+}
+
+#[test]
+fn failed_message_names_the_rate_that_failed() {
+    // knowledge over, global ok -> the headline must name knowledge_rate, not claim the global is over
+    let h = failure_headline(0.06, 0.7, 0.17);
+    assert!(h.contains("knowledge_rate=0.700000"), "{h}");
+    assert!(!h.contains("unreachable_rate=0.060000 exceeds"), "{h}");
+    // global over -> names unreachable_rate
+    let h2 = failure_headline(0.3, 0.1, 0.17);
+    assert!(h2.contains("unreachable_rate=0.300000 exceeds"), "{h2}");
+    // both over -> knowledge is checked first but both numbers appear
+    let h3 = failure_headline(0.3, 0.9, 0.17);
+    assert!(h3.contains("knowledge_rate=0.900000"), "{h3}");
+    assert!(h3.contains("unreachable_rate=0.300000"), "{h3}");
+}

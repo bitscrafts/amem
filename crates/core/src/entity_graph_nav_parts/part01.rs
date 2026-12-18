@@ -38,7 +38,15 @@ pub fn coverage_split(
 ) -> (usize, usize, usize) {
     let telemetry = all_keys.iter().filter(|k| is_telemetry_key(k)).count();
     let knowledge = all_keys.len() - telemetry;
-    let covered_knowledge = covered.iter().filter(|k| !is_telemetry_key(k)).count();
+    // Numerator: covered keys that are LIVE knowledge keys. Entity records keep item references
+    // after an item is archived/removed (ghost keys), and counting them made covered exceed
+    // knowledge (ratio 1.357 on 2026-12-18, DEF-051). Invariant: covered_knowledge <= knowledge.
+    let knowledge_keys: std::collections::HashSet<&String> =
+        all_keys.iter().filter(|k| !is_telemetry_key(k)).collect();
+    let covered_knowledge = covered
+        .iter()
+        .filter(|k| knowledge_keys.contains(k))
+        .count();
     (knowledge, telemetry, covered_knowledge)
 }
 
