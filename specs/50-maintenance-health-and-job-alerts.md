@@ -1,6 +1,6 @@
 # amem — spec-50: a red scheduled job reaches a human — /v1/health maintenance block + OnFailure alert (B3)
 
-#: depends=spec-39,spec-41,spec-47 status=ready block=-
+#: depends=spec-39,spec-41,spec-47 status=done block=-
 
 - **Project**: `/projects/amem`
 - **Authored**: 2026-12-18 from the Opus production-readiness queue (B3: "red never reaches a
@@ -62,3 +62,19 @@
   `deploy/systemd/user/{amem-alert.service, amem-backup.service, amem-consolidate.service,
   amem-no-loss-gate.service, amem-consolidate-health.service, amem-metrics-append.service}`,
   `docs/ops/{QUEUE-MASTER.md, MCP.md}`, `HANDOFF.md`.
+
+## Live verification 2026-12-18T18:20Z (deploy `0.1.0+8a42aaf`)
+
+- Units installed (host copies backed up under `.bak-20261218T1818Z`): `systemctl --user show
+  amem-consolidate.service -p OnFailure` / backup / no-loss-gate all report
+  `OnFailure=amem-alert.service`; `amem-alert.service` started manually and appended a UTC
+  snapshot of `systemctl --user --failed` to `~/.local/state/amem/ALERTS.log`.
+- `GET /v1/health` on the host: `status: degraded`, `maintenance.available=true`, `ok=false`,
+  issues naming `consolidate: last run failed — 2026-12-18T05:30:02Z ERROR: consolidate HTTP 000`
+  and `consolidate_health` (07:00 ERROR, unreadable summary); checks report ages (consolidate
+  46 064 s failed, no_loss_gate 1 045 s ok, backup 132 463 s stale, consolidate_health 40 652 s
+  failed, code_refresh 56 s ok). The backup staleness is the honest state: the 17:29 manual verify
+  printed to stdout because the binary only logs when `AMEM_BACKUP_LOG` is set — the unit now sets
+  it explicitly (`Environment=AMEM_BACKUP_LOG=%h/.local/state/amem/backup.log`, same default the
+  archived script had), so the 05:30 run will log and clear the check.
+- The old 12-17 backup entry is what `backup: stale` reports; no check was adjusted.

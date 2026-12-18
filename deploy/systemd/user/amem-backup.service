@@ -7,6 +7,7 @@ After=amem.service
 
 [Service]
 Type=oneshot
+Environment=AMEM_BACKUP_LOG=%h/.local/state/amem/backup.log
 ExecStart=%h/.local/bin/amem job backup --verify
 TimeoutStartSec=3600
 Nice=10

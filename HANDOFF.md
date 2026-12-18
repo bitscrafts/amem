@@ -1,11 +1,15 @@
 # HANDOFF — agent-memory (`amem`)
 
-**Current state (2026-12-18, commit `f1a56b3`, gate green, deployed `0.1.0+f1a56b3`).**
-The service is live and healthy: ≈42 950 live items, entity graph serving **159 548 entities / 483 700
-relations** (code-graph indexing 2026-12-18; was 13 347 / 27 554), knowledge coverage 27.8 %
-(1 120 of 4 033; telemetry excluded), search 5–8 ms, graph-context 6–10 ms, graph-lane 11–18 ms.
-68 test binaries / 635 tests with `--all-features`. Live build `0.1.0+f1a56b3`. Every source file under `crates/` is ≤450 lines
-(`docs/ops/LINE-LIMIT-BASELINE.tsv` is empty).
+**Current state (2026-12-18 evening, commit `8a42aaf`, gate #174 green, deployed `0.1.0+8a42aaf`).**
+The service is live: 43 5xx live items (1 890 knowledge, 39 4xx telemetry, 2 157 review-inbox rows
+excluded from the knowledge population), entity graph 31 233 entities / 76 156 relations over 4 code
+repos (pi-improved, amem, orki-ng, laya-rs), refreshed by commit hooks + a 2-min timer; graph
+coverage 46.1 % of the true knowledge population (871 of 1 890; denominator fixed in spec-46).
+Search 40–55 ms on `_all` (k=10). 75 test binaries / 684 tests with `--all-features`. Every source
+file under `crates/` is ≤450 lines. `/v1/health` status is `degraded` RIGHT NOW because the
+scheduled jobs report honestly: consolidation 05:30 ERROR (B1 still open), consolidate-health 07:00
+ERROR (cascade), backup 17:29 manually verified but its log entry is 12-17 (unit now sets
+AMEM_BACKUP_LOG; 05:30 will log).
 
 The host runs the unit from `~/.config/amem/amem.json` (`--config`; secrets inline, 0600); all
 scheduled jobs are binary subcommands: consolidate 05:00, backup --verify 05:30, no-loss-gate
@@ -35,6 +39,37 @@ post-edit code-impact note once, and log `qclass`/`tel_slots`/`keys`.
 - Paper protocols authored: `docs/ops/PAPER-PROTOCOLS-2026-12-17.md` (P1 deployed push-memory
   A/B; P2 order-balanced judged gates).
 
+
+## Production-ready batch 2026-12-18 evening (specs 39-50)
+
+- **spec-39/40 (B1/B2)**: consolidation lanes/timing/cancel + honest summary; no-loss probe
+  telemetry path. Consolidation pass without LLM measured 213 s on a copy (a clean 05:00 run is
+  still to be observed).
+- **spec-41 (DEF-058 prep)**: sparse copy + space guard + per-table digests + `backup --verify`.
+- **spec-42 (DEF-054b)**: `amem store rebuild` engine (copy live rows/vectors into a fresh redb,
+  count + digest gate) — ready; the cutover is a scheduled stop window (operator decision).
+- **spec-43 (DEF-063)**: indexer respects `.gitignore` + `--exclude` (ignore crate); pi-improved
+  869 files (was 3 644 from `_repos/`), graph 30 951/75 557 at the time.
+- **spec-45 (DEF-067A)**: `amem job code-refresh` (HTTP ingest), `code.repos` config, post-commit/
+  merge/checkout hooks (`scripts/install-code-hooks.sh`), systemd timer 2 min.
+- **spec-44/46/47**: deploy-history retention; **DEF-066 fixed** — knowledge population excludes the
+  2 157 `amem-hold/*` review-inbox rows (no vector/fulltext/graph by spec-02 R5) and coverage
+  denominator follows; **backup now takes a consistent online snapshot** via
+  `POST /v1/store/export` (one read transaction inside the service; `AMEM_EXPORT_DIR` policy; the
+  job refuses on export failure, manifest `live_items` = snapshot's own count, `snapshot=service-
+  export`). Live 17:29Z: backup 540.5M items=43513; verify ok restored+served 43513==manifest,
+  16/16 digests, 17 s. The export is compact vs the 3.2 GB live file — the rebuild will shrink it.
+- **spec-48/49 (DEF-066 part 2/3)**: wider candidate window when telemetry excluded (no effect on
+  the metric; kept for starvation) and **identity-term evidence beats recency decay**
+  (`query_term_evidence` over key+tags only; `effective_decay = decay.max(evidence)`; spec-06
+  used>5x-unused still holds). Live 18:00Z: no-loss gate **PASSED** — rate=0.004420
+  knowledge_rate=0.046561 threshold=0.17 total=41399 knowledge_total=1890 unreachable=88.
+- **spec-50 (B3)**: `/v1/health` `maintenance` block from the job state logs (`AMEM_STATE_DIR`),
+  `status: degraded` when a job failed/stale; `amem-alert.service` + `OnFailure=` on 5 job units
+  (host installed, `.bak-20261218T1818Z`); `amem-backup.service` now sets `AMEM_BACKUP_LOG`.
+- Open after this batch: clean nightly consolidation run (needs the 05:00 run; B1), `code.redb`
+  split (DEF-067B), rebuild cutover stop window (operator), A7 minors (compact behind a flag,
+  DEP-048 hook latency, flakes DEF-064/065), off-device backup copy + retention policy decision.
 
 ## Production-ready batch 2026-12-18 (specs 35-38, all landed, gates #140-#147)
 
