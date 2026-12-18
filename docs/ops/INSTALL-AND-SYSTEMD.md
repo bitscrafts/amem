@@ -153,3 +153,8 @@ file growth; `amem job backup` records `redb_bytes=` in its manifest. `amem job 
 sizes — measured 2026-12-18 with redb 2.6.3 it does NOT shrink this store (the closed file grew 4.7 MB →
 8.9 MB in the integration test; a repeat compact returns false without shrinking). Do not run it on production until DEF-054b
 (store rebuild) exists.
+
+**Deploy tracking (spec-44):** every `scripts/deploy-amem.sh` run appends a row to
+`~/.local/share/amem/deploy-history.tsv` (timestamp, sha256, size, backup name) and keeps the newest
+`DEPLOY_KEEP_BAKS` (default 3) `amem.bak-*` backups beside the binary; older ones are moved (never
+deleted) to `~/.local/share/amem/retired-bin/` with a `MANIFEST.tsv` (name, size, sha256, mtime).

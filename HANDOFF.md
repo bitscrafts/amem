@@ -82,7 +82,11 @@ are in `docs/ops/QUEUE-MASTER.md`. Predictions for the 2026-12-19 night are reco
   copy same, traits `FileCopier`/`SpaceProbe`/`TableDigester` injected (`Deps`/`run_with`).
   Live: guard refused (free 31.2 GB vs required 67.3 GB on /podman, exit 2, no generation);
   verify-only on the 12-17 legacy generation ok (0 digests compared).
-- **Disk emergency for the operator**: `/podman` free fell 40 -> 31 GB in ~40 min (non-amem
+- **Disk resolved 2026-12-18**: shared target stale variants pruned (187 GB), `~/.local/bin` tidied
+  (116 archives / 5.79 GB moved to `/var/tmp/lnx-local-bin-retired-20261218` with MANIFEST.tsv),
+  `_trash` >15 d emptied via safe-remove. `/podman` 96 % -> 67 % (201 GB free); the backup guard
+  now passes and the 05:30 timer can run again. Deploy tracking/retention: spec-44.
+- **Disk emergency (history)**: `/podman` free fell 40 -> 31 GB in ~40 min (non-amem
   consumers: pi-improved 61 GB, cargo target). While free stays below 67.3 GB the nightly 05:30
   backup REFUSES by design (fail-safe). Existing backups remain; a decision is needed — free
   space on /podman or change the reserve policy.

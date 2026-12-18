@@ -129,4 +129,15 @@ code=$(ssh -o ConnectTimeout=10 "$HOST" 'curl -s -o /dev/null -m 8 -w "%{http_co
 [ "$code" = "401" ] || refuse "a protected route answered $code with no token — auth is NOT in force"
 say "    health ok, graph serving (with token), topics present, no-token request = 401"
 
+# spec-44: track the deploy (history + sha256) and keep only the newest DEPLOY_KEEP_BAKS backups
+# next to the binary; older ones move to ~/.local/share/amem/retired-bin with a manifest.
+KEEP_BAKS="${DEPLOY_KEEP_BAKS:-3}"
+ssh -o ConnectTimeout=10 "$HOST" "mkdir -p \$HOME/.local/share/amem" >/dev/null 2>&1 || true
+if scp -q "$(dirname "$0")/deploy-retention.py" "$HOST:$REMOTE_HOME/.local/share/amem/deploy-retention.py" 2>/dev/null; then
+    retention=$(ssh -o ConnectTimeout=10 "$HOST" "python3 \$HOME/.local/share/amem/deploy-retention.py --bin $REMOTE_BIN --new-backup amem.bak-$stamp --keep $KEEP_BAKS" 2>&1 | tail -2 | tr '\n' ' ')
+    say "    retention: ${retention:-skipped}"
+else
+    say "    retention: WARNING could not copy deploy-retention.py (deploy itself succeeded)"
+fi
+
 say "DEPLOYED: $BIN → $HOST:$REMOTE_BIN (backup .bak-$stamp)"
