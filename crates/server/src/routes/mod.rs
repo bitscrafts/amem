@@ -13,6 +13,7 @@ pub mod graph_lane;
 #[cfg(feature = "entity-graph")]
 mod graph_navigation;
 pub mod health;
+pub mod health_maintenance;
 pub mod insights;
 pub mod items;
 pub mod related;

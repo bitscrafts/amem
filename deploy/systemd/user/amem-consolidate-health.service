@@ -1,4 +1,5 @@
 [Unit]
+OnFailure=amem-alert.service
 # amem consolidation counter watcher — runs inside the binary (`amem job consolidate-health`),
 # replacing the deployed script consolidate-health.sh (archived).
 Description=amem consolidation health watcher (amem job consolidate-health)

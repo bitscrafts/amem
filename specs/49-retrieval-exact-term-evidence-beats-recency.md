@@ -1,6 +1,6 @@
 # amem — spec-49: exact query-term evidence beats the recency prior (DEF-066 part 3)
 
-#: depends=spec-48 status=ready block=-
+#: depends=spec-48 status=done block=-
 
 - **Project**: `/projects/amem`
 - **Authored**: 2026-12-18 after the live no-loss gate on `0.1.0+14e5f6e` (spec-48 in):
@@ -60,3 +60,14 @@
   `crates/core/src/search/tests/part1.rs`,
   `crates/core/tests/integration_retrieval_old_exact_evidence.rs`,
   `docs/ops/QUEUE-MASTER.md`, `HANDOFF.md`.
+
+## Live verification 2026-12-18T18:00Z (deploy `0.1.0+f562986`)
+
+- `amem job no-loss-gate`: **`ok rate=0.004420 knowledge_rate=0.046561 threshold=0.17
+  total=41399 unreachable=183 knowledge_total=1890 knowledge_unreachable=88`**, exit 0 (~232 s).
+  Before (same day, spec-48): `knowledge_rate=0.224868`; after spec-46: 0.216402; before: 0.590752.
+  Threshold (0.17), k (10), terms (2) and the populations (telemetry excluded + review inbox
+  excluded) are unchanged. DEF-066 is closed by the two fixes (spec-46 inbox population, spec-49
+  identity-evidence decay) — not by a check edit.
+- Search latency measured on the live service after the wider window: 40-55 ms per `/v1/memory/
+  _all/search` (k=10), well inside the hook budget.

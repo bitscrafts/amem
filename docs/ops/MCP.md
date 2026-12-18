@@ -144,3 +144,9 @@ writes a point-in-time snapshot of the live store under one read transaction int
 inside `AMEM_EXPORT_DIR` (service env; 503 when unset). `amem job backup` uses it for every generation
 (manifest `snapshot=service-export`, `live_items` = the snapshot's own items rows); a failed export
 refuses the backup (exit 2) — there is no hot-file fallback.
+
+**Health and maintenance (spec-50):** `/v1/health` carries a `maintenance` block
+(`available`, `ok`, `issues[]`, per-job `checks[]` with `ok`/`stale`/`age_seconds`) read from the
+job state logs in `AMEM_STATE_DIR` (default `$HOME/.local/state/amem`); `status` is `degraded` when
+a scheduled job failed or is stale. Job units declare `OnFailure=amem-alert.service`, which appends
+the failed-unit snapshot to `ALERTS.log` in the same state dir.

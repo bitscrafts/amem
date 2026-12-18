@@ -1,4 +1,5 @@
 [Unit]
+OnFailure=amem-alert.service
 # amem nightly consolidation — the job runs inside the binary (`amem job consolidate`),
 # replacing the deployed shell script `amem-consolidate-cron.sh` (now archived).
 # The service is the single writer of the store; the job only POSTs to it over loopback.

@@ -1,0 +1,7 @@
+[Unit]
+Description=amem job failure alert — append the failed unit snapshot to ALERTS.log
+Documentation=file:///projects/amem/docs/ops/QUEUE-MASTER.md
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'ts=$$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ); mkdir -p %h/.local/state/amem; { echo "$$ts ALERT failed units:"; systemctl --user --failed --no-legend --plain | sed "s/^/  /"; } >> %h/.local/state/amem/ALERTS.log'

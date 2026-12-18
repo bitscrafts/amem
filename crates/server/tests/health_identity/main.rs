@@ -36,6 +36,14 @@ fn workspace_tmp(subdir: &str) -> PathBuf {
 /// HNSW) at `data_dir`; the directory is cleaned and recreated first so
 /// tests are hermetic.
 async fn make_state_at(data_dir: PathBuf) -> AppState {
+    // The /v1/health maintenance block reads the JOB state logs from AMEM_STATE_DIR (default
+    // $HOME/.local/state/amem). Point it at a path that does not exist so this test binary never
+    // depends on the machine's own job state (a real red job would flip `status` to degraded).
+    // SAFETY (edition 2024): set_var is unsafe; every value written here is a nonexistent path
+    // under this test binary's own data dir, so concurrent tests all observe available=false.
+    unsafe {
+        std::env::set_var("AMEM_STATE_DIR", data_dir.join("no-job-state"));
+    }
     if data_dir.exists() {
         let _ = std::fs::remove_dir_all(&data_dir);
     }

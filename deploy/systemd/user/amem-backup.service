@@ -1,4 +1,5 @@
 [Unit]
+OnFailure=amem-alert.service
 # amem nightly backup — runs inside the binary (`amem job backup --verify`), replacing the
 # deployed script amem-backup.sh (archived).
 Description=amem nightly backup (amem job backup --verify)

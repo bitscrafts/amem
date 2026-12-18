@@ -1,4 +1,5 @@
 [Unit]
+OnFailure=amem-alert.service
 # amem metrics append — the nightly writer of the metrics series.
 #
 # WHY THIS IS NOT `amem-job@amem-metrics-append.sh.service` ANY MORE

@@ -140,9 +140,19 @@ pub async fn health(State(state): State<AppState>) -> Json<Value> {
         json!({ "available": false, "reason": "entity graph not serving" })
     };
 
+    // OPS-039 (B3): scheduled-job health right beside store health — a red job names itself here.
+    let maintenance = crate::routes::health_maintenance::maintenance_report();
+    let maintenance_json = json!(maintenance);
+    let status = if maintenance.available && !maintenance.ok {
+        "degraded"
+    } else {
+        "ok"
+    };
+
     Json(json!({
-        "status": "ok",
+        "status": status,
         "service": "amem",
+        "maintenance": maintenance_json,
         "mounts": { "rest": "/v1/*", "mcp": "/mcp" },
         "build": crate::identity::identity_json(),
         "store": store,
