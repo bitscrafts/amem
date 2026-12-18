@@ -1,6 +1,6 @@
 # amem — spec-39: consolidation skips telemetry in the pair lanes, logs per-step time, and stops when dropped
 
-#: depends=spec-35,spec-36 status=ready block=-
+#: depends=spec-35,spec-36 status=done block=-
 
 - **Project**: `/projects/amem`
 - **Authored**: 2026-12-18 from the production-readiness review (B1, findings 1.1/1.4/1.6) and the
@@ -87,3 +87,16 @@
   `crates/server/src/routes/consolidate.rs`, `crates/server/src/job/consolidate_health.rs`,
   `crates/server/src/job/consolidate.rs` (summary counters), `deploy/systemd/user/amem-consolidate.service`,
   `docs/ops/QUEUE-MASTER.md`, `HANDOFF.md`.
+
+## Live verification 2026-12-18T15:31Z (deploy `0.1.0+2ca5adc`)
+
+- **Before (A2, old binary)**: no-LLM pass on the 12-18 copy ran **> 66 min** (stopped at 01:06:44
+  elapsed while still running, 100 % of one core) and never logged a step.
+- **After (new binary)**: same copy (`/var/tmp/a2b-20261218`, sparse copy of `amem-20261218T053000Z`):
+  HTTP 200, `total_elapsed_s=213.405` (3.6 min), `step_elapsed_s={lint:0.021, lexical:8.215,
+  cosine:0.017, conflict:180.566, decay:20.921, evict:0.093}`, `pair_lanes_skipped_telemetry=119787`
+  (= 3 lanes x 39,929 telemetry rows), `duplicates_merged=3`, `memories_archived=134`,
+  `llm_calls_made=0`, `cancelled=false`. Journal shows one `consolidate: step=<x> elapsed_s=<f>`
+  line per step and `consolidate: done total_elapsed_s=213.405`.
+- Conflict scan over the 4,043 knowledge rows is still 180 s (O(n²) knowledge pairs); under the
+  600 s criterion, noted for a later pass.

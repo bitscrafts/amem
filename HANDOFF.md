@@ -107,6 +107,10 @@ are in `docs/ops/QUEUE-MASTER.md`. Predictions for the 2026-12-19 night are reco
   `unreachable_rate=0.0609` (was predicted 0.89–0.95), but `knowledge_rate=0.5908` → REGRESSION,
   now the informative number. Tracked **DEF-066** (real knowledge retrieval defect and/or HNSW
   rebuild race before probing); threshold unchanged.
+- **spec-39 live 15:31Z (deploy `0.1.0+2ca5adc`)**: same copy pass now 213.4 s total
+  (lint 0.02, lexical 8.2, cosine 0.02, conflict 180.6, decay 20.9, evict 0.09),
+  pair_lanes_skipped_telemetry=119,787 (3 x 39,929), merged 3, archived 134, 0 LLM calls;
+  old binary >66 min. Conflict scan still 180 s on 4,043 knowledge rows.
 - **spec-39 (DEF-055) implemented in tree**: telemetry excluded from lexical/cosine/conflict pair
   lanes (`pair_lanes_skipped_telemetry`), per-step `elapsed_s` logs + `step_elapsed_s` /
   `total_elapsed_s` in the report/DTO, cancellation flag + dropped-client/error logging,
