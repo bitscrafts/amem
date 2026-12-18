@@ -123,6 +123,63 @@ pub fn query_decay_floor(item: &crate::types::MemoryItem) -> f64 {
     if is_rule { 0.3 } else { 0.1 }
 }
 
+/// DEF-066 part 3: strength of the query's exact-term evidence for an item's IDENTITY, in `[0, 1]`.
+///
+/// Identity = the item's key and tags (never its content): the no-loss probe and the hook build
+/// queries from those identity terms, so recency decay must be a prior — not an eraser — when a
+/// query's distinct terms literally appear in the item's own name/tags. Content-only matches keep
+/// their plain decay, which preserves the usage-retention ordering of old items (spec-06).
+/// Returns the fraction of distinct query terms found (empty query -> 0.0).
+pub fn query_term_evidence(query: &str, item: &crate::types::MemoryItem) -> f64 {
+    let terms: Vec<String> = query
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| c == '"' || c == '\'').to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if terms.is_empty() {
+        return 0.0;
+    }
+    let mut hay = String::new();
+    hay.push_str(&item.key.to_lowercase());
+    hay.push(' ');
+    for t in &item.metadata.tags {
+        hay.push_str(&t.to_lowercase());
+        hay.push(' ');
+    }
+    let hit = terms
+        .iter()
+        .filter(|t| term_at_boundary(&hay, t))
+        .count();
+    hit as f64 / terms.len() as f64
+}
+
+/// True when `term` occurs in `hay` with non-alphanumeric (or string edge) on both sides, so
+/// `state` does not match inside `stateless` while `rest-api-queries` still matches a segment.
+fn term_at_boundary(hay: &str, term: &str) -> bool {
+    let mut from = 0;
+    while let Some(pos) = hay[from..].find(term) {
+        let start = from + pos;
+        let end = start + term.len();
+        let before_ok = start == 0
+            || !hay[..start]
+                .chars()
+                .next_back()
+                .map(|c| c.is_alphanumeric())
+                .unwrap_or(false);
+        let after_ok = end == hay.len()
+            || !hay[end..]
+                .chars()
+                .next()
+                .map(|c| c.is_alphanumeric())
+                .unwrap_or(false);
+        if before_ok && after_ok {
+            return true;
+        }
+        from = start + term.len().max(1);
+    }
+    false
+}
+
 /// spec-06 R5: weight of one `surfaced` increment toward the use score —
 /// hard-capped (see [`SURFACED_WEIGHT_CAP`]) because surfacing is the ranker
 /// grading its own homework: an item ranked highly gets surfaced more, which

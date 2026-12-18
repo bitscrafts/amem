@@ -1,6 +1,6 @@
 # amem — spec-48: the default retrieval must not starve knowledge behind telemetry candidates (DEF-066 part 2)
 
-#: depends=spec-36,spec-40,spec-46 status=ready block=-
+#: depends=spec-36,spec-40,spec-46 status=partial block=-
 
 - **Project**: `/projects/amem`
 - **Authored**: 2026-12-18 after the live no-loss gate on `0.1.0+028b23c` (`knowledge_rate=0.216402`,
@@ -52,3 +52,13 @@
 - `crates/core/src/memory_parts/part04.rs`,
   `crates/core/tests/integration_retrieval_telemetry_exclusion.rs`,
   `docs/ops/QUEUE-MASTER.md`, `HANDOFF.md`.
+
+## Live outcome 2026-12-18T17:35Z (deploy `0.1.0+14e5f6e`) — no effect; superseded by spec-49
+
+- `amem job no-loss-gate`: `REGRESSION rate=0.014193 knowledge_rate=0.224868 threshold=0.17
+  total=41358 unreachable=587 knowledge_total=1890 knowledge_unreachable=425` (was 0.216402).
+  The wider window was not the limiting factor: live `/v1/memory/_all/search` puts the sample
+  unreachable items at global ranks 16/18 (topic-scoped 4-10), i.e. the candidates ARE fetched but
+  the recency decay demotes them below fresh partial matches. Recorded as DEF-066 part 3 (spec-49).
+- The window change is kept: it is required whenever exclusion filters a telemetry-heavy index
+  (the falsifiable test proves the starvation case with 150 telemetry rows) and it does no harm.

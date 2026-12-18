@@ -1,6 +1,6 @@
 # amem — spec-47: a consistent online backup — the service exports the snapshot, the job never copies a hot file
 
-#: depends=spec-41,spec-42 status=ready block=-
+#: depends=spec-41,spec-42 status=done block=-
 
 - **Project**: `/projects/amem`
 - **Authored**: 2026-12-18 from DEF-058 after the live `--verify` failure
@@ -66,3 +66,17 @@
   `crates/server/src/routes/{store.rs, mod.rs}`, `crates/server/src/job/{backup.rs, backup_io.rs,
   backup_snapshot.rs, backup_tests.rs, mod.rs}`, host unit env `AMEM_EXPORT_DIR`,
   `docs/ops/{MCP.md, QUEUE-MASTER.md}`, `HANDOFF.md`.
+
+## Live verification 2026-12-18T17:29Z (deploy `0.1.0+14e5f6e`)
+
+- Host: `amem.service` drop-in `export-dir.conf` sets `AMEM_EXPORT_DIR=%h/.local/share/amem/backups`
+  (the first attempt with `%h/.local/share/amem` was refused 400 because the backups dir is a
+  symlink to `/podman/amem-backups/live` — the canonical parent was outside the canonical root;
+  the narrower root is correct and the policy caught the mistake).
+- `amem job backup --verify`: `backup ok: amem-20261218T172922Z (540.5M, items=43513,
+  build=0.1.0+14e5f6e)` then `verify ok: restored and served (live_items=43513, manifest=43513,
+  table_digests_matched=16)`, exit 0, 17 s total. The generation is 481 MB on disk / 539 504 640 B
+  exported (vs the 3.2 GB bloated live file): the export is a compact, consistent snapshot, and
+  the restored count matches the manifest because the manifest count IS the snapshot's own count.
+- Manifest lines: `live_items=43513`, `redb_copy_written_bytes=539504640`,
+  `snapshot=service-export`.

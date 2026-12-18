@@ -382,3 +382,23 @@ fn an_unknown_kind_still_starts_from_the_caller_default() {
     let h = effective_half_life(&it, Some(&u), 29.5, now);
     assert!((h - 29.5 * (1.0 + 8.0_f64.ln())).abs() < 1e-6);
 }
+
+#[test]
+fn query_term_evidence_is_the_fraction_of_distinct_terms_literally_present() {
+    let mut it = topic_scoped(&["stateless", "runbook"]);
+    it.key = "agent-memory/runbook/rest-api-queries".to_string();
+    it.content = "the rest api keeps no session state".to_string();
+    assert_eq!(
+        query_term_evidence("rest-api-queries stateless", &it),
+        1.0,
+        "both identity terms are in the item's key/tags"
+    );
+    assert!((query_term_evidence("rest-api-queries calibration", &it) - 0.5).abs() < 1e-9);
+    assert_eq!(query_term_evidence("unrelated words here", &it), 0.0);
+    assert_eq!(
+        query_term_evidence("session state", &it),
+        0.0,
+        "content-only matches are not identity evidence"
+    );
+    assert_eq!(query_term_evidence("   ", &it), 0.0);
+}

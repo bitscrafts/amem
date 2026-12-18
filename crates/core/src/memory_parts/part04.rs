@@ -142,7 +142,12 @@ impl AgentMemory {
                     crate::search::decay_inputs(item, usage_opt.as_ref(), half_life_days, now);
                 let floor = crate::search::query_decay_floor(item);
                 let decay = floor + (1.0 - floor) * temporal_decay_multiplier(touched, h_eff);
-                let final_score = rrf_score * decay;
+                // DEF-066: exact identity-term evidence (key/tags, never content — see
+                // query_term_evidence) is not erased by the recency prior. Content-only matches
+                // get evidence 0, so spec-06's used-outranks-unused decay order is untouched.
+                let evidence = crate::search::query_term_evidence(query, item);
+                let effective_decay = decay.max(evidence);
+                let final_score = rrf_score * effective_decay;
                 results.push((item.clone(), final_score));
             }
         }
