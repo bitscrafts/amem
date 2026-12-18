@@ -125,6 +125,44 @@ pub fn impact(
     if matched.is_empty() {
         return None;
     }
+    Some(closure(entities, relations, symbol, matched, depth, limit))
+}
+
+/// Callers of EVERY code symbol defined in one file `<repo>:<path>::*` (an edited file: the
+/// post-edit impact note answers "what does touching this file reach"). `None` when the file has
+/// no indexed symbols in the graph.
+pub fn impact_by_file(
+    entities: &[EntityRecord],
+    relations: &[RelationRecord],
+    repo: &str,
+    file: &str,
+    depth: u8,
+    limit: usize,
+) -> Option<ImpactReport> {
+    let path = file.trim().trim_start_matches('/');
+    let prefix = format!("{repo}:{path}::");
+    let mut matched: Vec<String> = entities
+        .iter()
+        .filter(|e| is_code_symbol(e) && e.name.starts_with(&prefix))
+        .map(|e| e.name.clone())
+        .collect();
+    if matched.is_empty() {
+        return None;
+    }
+    matched.sort();
+    let label = format!("{repo}:{path}");
+    Some(closure(entities, relations, &label, matched, depth, limit))
+}
+
+/// Shared callers closure from already-resolved matched symbol names.
+fn closure(
+    entities: &[EntityRecord],
+    relations: &[RelationRecord],
+    label: &str,
+    matched: Vec<String>,
+    depth: u8,
+    limit: usize,
+) -> ImpactReport {
     let matched_keys: std::collections::HashSet<String> = matched
         .iter()
         .map(|n| crate::entity_graph::graph_key(n))
@@ -185,15 +223,15 @@ pub fn impact(
         .collect();
     files.sort();
     files.dedup();
-    Some(ImpactReport {
-        symbol: symbol.to_string(),
+    ImpactReport {
+        symbol: label.to_string(),
         matched,
         direct_callers: direct,
         transitive_callers: transitive,
         affected_files: files,
         depth: depth.max(1),
         truncated,
-    })
+    }
 }
 
 #[cfg(test)]

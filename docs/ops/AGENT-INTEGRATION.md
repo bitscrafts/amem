@@ -123,3 +123,9 @@ still returned.
 is a candidate, so topic-scoped knowledge (`hermes/*`, `amem/*`) is reachable without knowing
 which topic holds it. Any other topic name keeps the exact-topic/global/shared visibility rule.
 The Hermes pre hook searches `_all` (DEF-047).
+
+## Code graph pull (after an edit)
+
+`GET /v1/code/<repo>/impact?file=<path>` answers "what calls what this file defines" over the
+indexed repo (same shape as MCP `code_impact`; `null` report when the file has no indexed symbols).
+The Hermes ledger hook uses it to leave a one-line impact note for the next prompt.

@@ -42,6 +42,17 @@ impl MemoryService for AgentMemory {
     }
 
     #[cfg(feature = "code-index")]
+    async fn code_file_callers(
+        &self,
+        repo: &str,
+        file: &str,
+        depth: u8,
+        limit: usize,
+    ) -> Result<Option<crate::code_impact::ImpactReport>> {
+        AgentMemory::code_file_callers(self, repo, file, depth, limit).await
+    }
+
+    #[cfg(feature = "code-index")]
     async fn code_index_apply(
         &self,
         repo: &str,
@@ -221,6 +232,27 @@ impl AgentMemory {
         let snap = self.entity_snapshot();
         Ok(tokio::task::block_in_place(|| {
             crate::code_impact::impact(snap.entities(), snap.relations(), symbol, repo, depth, limit)
+        }))
+    }
+
+    /// NEED-021: callers of every code symbol in one file (for the post-edit impact note).
+    pub async fn code_file_callers(
+        &self,
+        repo: &str,
+        file: &str,
+        depth: u8,
+        limit: usize,
+    ) -> Result<Option<crate::code_impact::ImpactReport>> {
+        let snap = self.entity_snapshot();
+        Ok(tokio::task::block_in_place(|| {
+            crate::code_impact::impact_by_file(
+                snap.entities(),
+                snap.relations(),
+                repo,
+                file,
+                depth,
+                limit,
+            )
         }))
     }
 }

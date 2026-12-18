@@ -106,3 +106,7 @@ hook injection: the agent asks for a specific fact or writes its own insight mid
   until that is closed.
 - **Telemetry switch** applies to MCP writes the same as REST: `AGENT_MEMORY_TELEMETRY=0` accepts
   `workspace/activity/*` writes without storing them.
+
+REST mirror for the post-edit note: `GET /v1/code/<repo>/impact?file=<repo-relative path>&depth=&limit=`
+returns `{repo, file, report}` where `report` is the `code_impact` shape over every code symbol
+defined in that file (`null` when the file has no indexed symbols).

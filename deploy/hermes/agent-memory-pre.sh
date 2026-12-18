@@ -560,6 +560,21 @@ graph-context judged +0.375 order-averaged (n=36, p~0.06); the injected lane-h1 
 $GRAPH_BLOCK"
 fi
 
+# Post-edit code impact note (NEED-021): written by agent-memory-ledger.sh after an edit in an
+# indexed repo, consumed here ONCE (so the note reaches the next model call, not every later one).
+IMPACT_DIR="${HERMES_AMEM_IMPACT_DIR:-$HOME/.hermes/state/amem-impact}"
+IMPACT_FILE="$IMPACT_DIR/${SAFE_TASK:-none}.impact"
+if [ -n "${SAFE_TASK:-}" ] && [ -s "$IMPACT_FILE" ]; then
+  IMPACT_NOTE="$(tail -n 3 "$IMPACT_FILE" | cut -c1-220)"
+  : > "$IMPACT_FILE" 2>/dev/null
+  if [ -n "$IMPACT_NOTE" ]; then
+    CTX="$CTX
+
+[code impact from recent edits — callers in the indexed code graph; pull more with code_callers/code_impact]
+$IMPACT_NOTE"
+  fi
+fi
+
 # Cap length (fail-open: if it's still too long, truncate).
 if [ "${#CTX}" -gt "$MAX_CTX" ]; then
     CTX="${CTX:0:$MAX_CTX}"

@@ -224,6 +224,7 @@ fn maybe_register_code_routes(router: Router<AppState>) -> Router<AppState> {
             .route("/v1/code/:repo/files", get(code::code_files))
             .route("/v1/code/:repo", delete(code::code_purge))
             .route("/v1/code/:repo/facts", post(code::code_apply))
+            .route("/v1/code/:repo/impact", get(code::code_impact))
             .layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
     )
 }

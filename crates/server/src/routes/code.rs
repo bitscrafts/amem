@@ -15,7 +15,7 @@
 //! navigation read sees the new nodes.
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
@@ -117,4 +117,45 @@ pub async fn code_purge(
     check_repo(&repo)?;
     let rows_removed = state.memory.code_purge(&repo).await?;
     Ok(Json(PurgeResponse { repo, rows_removed }))
+}
+
+/// Query for `GET /v1/code/:repo/impact`: the repo-relative file an edit touched, plus optional
+/// closure bounds.
+#[derive(Debug, Deserialize)]
+pub struct ImpactQuery {
+    pub file: String,
+    #[serde(default)]
+    pub depth: Option<u8>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ImpactResponse {
+    pub repo: String,
+    pub file: String,
+    /// `None` when the file has no indexed symbols (unknown file != no impact).
+    pub report: Option<agent_memory_core::code_impact::ImpactReport>,
+}
+
+/// `GET /v1/code/:repo/impact?file=<path>&depth=&limit=` — callers of every code symbol in a
+/// file (NEED-021: the post-edit impact note; also usable by any agent after editing a file).
+pub async fn code_impact(
+    State(state): State<AppState>,
+    Path(repo): Path<String>,
+    Query(params): Query<ImpactQuery>,
+) -> Result<Json<ImpactResponse>, ApiError> {
+    graph_enabled(&state)?;
+    check_repo(&repo)?;
+    let depth = params.depth.unwrap_or(2).clamp(1, 5);
+    let limit = params.limit.unwrap_or(50).clamp(1, 200);
+    let report = state
+        .memory
+        .code_file_callers(&repo, &params.file, depth, limit)
+        .await?;
+    Ok(Json(ImpactResponse {
+        repo,
+        file: params.file,
+        report,
+    }))
 }

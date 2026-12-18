@@ -75,6 +75,10 @@ fn impact_walks_direct_then_transitive_callers_within_repo() {
         vec!["amem:crates/b.rs::top".to_string()]
     );
     assert_eq!(
+        rep.transitive_callers,
+        vec!["amem:crates/b.rs::top".to_string()]
+    );
+    assert_eq!(
         rep.affected_files,
         vec!["crates/a.rs".to_string(), "crates/b.rs".to_string()]
     );
@@ -111,4 +115,40 @@ fn impact_reports_unknown_symbol_as_none_and_truncates_at_limit() {
             .iter()
             .any(|n| n.starts_with("other:"))
     );
+}
+
+#[test]
+fn file_impact_matches_every_symbol_in_the_file_and_none_for_unindexed_files() {
+    let (mut e, r) = graph();
+    e.push(ent("amem:crates/a.rs::m::sibling", "CODE_SYMBOL"));
+    let mut r2 = r.clone();
+    r2.push(call(
+        "amem:crates/b.rs::top",
+        "amem:crates/a.rs::m::sibling",
+    ));
+    let rep = impact_by_file(&e, &r2, "amem", "crates/a.rs", 1, 10).unwrap();
+    assert_eq!(rep.symbol, "amem:crates/a.rs");
+    assert_eq!(rep.matched.len(), 3, "{:?}", rep.matched);
+    // `mid` lives in crates/a.rs too, so it is part of the matched set, not an outside caller;
+    // the caller outside the file is `top` (which calls mid).
+    assert_eq!(
+        rep.direct_callers,
+        vec!["amem:crates/b.rs::top".to_string()]
+    );
+    assert!(
+        rep.transitive_callers.is_empty(),
+        "depth=1 stops at direct callers"
+    );
+    assert!(
+        rep.transitive_callers.is_empty(),
+        "depth=1 stops at direct callers"
+    );
+    assert_eq!(
+        rep.affected_files,
+        vec!["crates/b.rs".to_string()],
+        "affected files are the CALLERS' files"
+    );
+    assert!(impact_by_file(&e, &r2, "amem", "crates/nope.rs", 1, 10).is_none());
+    // Control: a symbol in another repo file is not matched by this repo's file path.
+    assert!(impact_by_file(&e, &r2, "other", "crates/a.rs", 1, 10).is_none());
 }

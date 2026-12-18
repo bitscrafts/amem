@@ -268,6 +268,12 @@ pub trait MemoryService: Send + Sync {
         Err(crate::error::Error::Unsupported("code_callers: no code index".into()))
     }
 
+    /// NEED-021: callers of every code symbol defined in one file (`impact_by_file`).
+    #[cfg(feature = "code-index")]
+    async fn code_file_callers(&self, _repo: &str, _file: &str, _depth: u8, _limit: usize) -> Result<Option<crate::code_impact::ImpactReport>> {
+        Err(crate::error::Error::Unsupported("code_file_callers: no code index".into()))
+    }
+
     /// spec-33 (F4): the stored code-index facts' hashes for `repo` — `path -> sha256`. The client uses
     /// this to send only the files whose hash changed.
     #[cfg(feature = "code-index")]
