@@ -713,3 +713,12 @@ session 8001466e resumed, claude-opus-5-5, 8 turns, $12.76). Brief premise stale
 |---|---|---|---|---|
 | **DEF-050** | Remote first index of a large repo exceeded the 64 MiB `/v1/code/:repo/facts` body limit (`pi-improved` → 413). Fixed: client batches updates (4 MiB / 100 files per POST; deletions on the first batch, digest on the last, counters summed); 3 unit tests; live re-run of pi-improved after deploy 2026-12-18 succeeded: 3575 files stored, /v1/code/pi-improved/files non-empty | done | pi-improved indexed | docs/ops/MCP.md |
 | **OPS-030** | Code graph populated for `amem` (317 files), `orki-ng` (321), `laya-rs` (62) via remote index 2026-12-18 (`amem index <path> --base-url ... --repo`); `pi-improved` (3575 files) after the DEF-050 batching fix | done for 4 repos | /v1/code/<repo>/files non-empty | QUEUE |
+
+### 2026-12-18 (night verification → specs 35-38 for production ready)
+
+| id | title | state | verify | doc |
+|---|---|---|---|---|
+| **DEF-052** | Nightly consolidate hangs past the job's 1800 s POST timeout: LLM enhancer active with no total call budget or wall-clock deadline (HTTP 000 at 05:30:02; 0-byte body) | spec-35 ready | integration_consolidate_budget 3 tests; job defaults; consolidate-health counters | `specs/35-nightly-consolidation-completes-within-its-budget.md` |
+| **DEF-053** | Knowledge buried by telemetry in retrieval: no-loss knowledge_rate 0.712 (2875/4036) vs global 0.068; retrieve_semantic ranks the whole store, hook filter is client-side only | spec-36 ready | integration_retrieval_telemetry_exclusion 3 tests; search include_telemetry flag | `specs/36-telemetry-does-not-bury-knowledge-in-retrieval.md` |
+| **DEF-051** | graph_coverage ratio 1.357 (covered 5474 > knowledge 4033: ghost/archived keys counted); no-loss summary omits knowledge_rate and headline names the wrong rate | spec-37 ready | coverage_split test; summary_line + failed_message tests | `specs/37-coverage-ratio-and-no-loss-summary-truthful.md` |
+| **DEF-054** | agent-memory.redb grew 0.43 GB → 4.1 GB in 24 h (and backup with it); health has no redb_bytes; no compact job exists | spec-38 ready | integration_store_compact 2 tests; health redb_bytes; job compact | `specs/38-store-size-observable-compactable-and-bounded.md` |
