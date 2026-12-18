@@ -8,6 +8,11 @@
 //! compare live_items with the manifest). Exit codes: 0 ok · 1 data dir/store missing ·
 //! 2 backup failed · 3 verification failed.
 
+use crate::job::backup_io::{
+    FileCopier, SpaceProbe, StdSparseCopier, UnixStatvfsProbe, copy_dir, dir_size, human_size,
+    manifest_value, set_mode, sha256_file, space_guard,
+};
+use agent_memory_core::store::table_digest::RedbTableDigester;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -19,6 +24,28 @@ pub struct Args {
     pub verify_only: Option<String>,
     pub url: String,
     pub token: Option<String>,
+}
+
+/// The three traits `run` injects (real implementations in `run`, fakes in tests).
+pub struct Deps<'a> {
+    pub space: &'a dyn SpaceProbe,
+    pub copier: &'a dyn FileCopier,
+    pub digester: &'a dyn agent_memory_core::store::table_digest::TableDigester,
+}
+
+pub async fn run(args: Args) -> i32 {
+    let space = UnixStatvfsProbe;
+    let copier = StdSparseCopier::default();
+    let digester = RedbTableDigester;
+    run_with(
+        args,
+        &Deps {
+            space: &space,
+            copier: &copier,
+            digester: &digester,
+        },
+    )
+    .await
 }
 
 fn now_ts() -> String {
@@ -53,81 +80,6 @@ fn log_to(log: &Option<PathBuf>, msg: &str) {
         }
     }
     eprintln!("{line}");
-}
-
-fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let dst = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir(&entry.path(), &dst)?;
-        } else {
-            std::fs::copy(entry.path(), &dst)?;
-        }
-    }
-    Ok(())
-}
-
-fn dir_size(path: &Path) -> u64 {
-    let mut total = 0u64;
-    if let Ok(rd) = std::fs::read_dir(path) {
-        for e in rd.flatten() {
-            if let Ok(ft) = e.file_type() {
-                if ft.is_dir() {
-                    total += dir_size(&e.path());
-                } else if let Ok(m) = e.metadata() {
-                    total += m.len();
-                }
-            }
-        }
-    }
-    total
-}
-
-fn sha256_file(path: &Path) -> std::io::Result<String> {
-    use sha2::Digest as _;
-    use std::io::Read as _;
-    let mut f = std::fs::File::open(path)?;
-    let mut h = sha2::Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
-}
-
-fn human_size(bytes: u64) -> String {
-    let mut v = bytes as f64;
-    for unit in ["B", "K", "M", "G"] {
-        if v < 1024.0 {
-            return format!("{v:.1}{unit}");
-        }
-        v /= 1024.0;
-    }
-    format!("{v:.1}T")
-}
-
-fn set_mode(path: &Path, mode: u32) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
-    }
-    #[cfg(not(unix))]
-    let _ = (path, mode);
-}
-
-fn manifest_value(manifest: &Path, key: &str) -> Option<String> {
-    let text = std::fs::read_to_string(manifest).ok()?;
-    text.lines().find_map(|l| {
-        l.strip_prefix(&format!("{key}="))
-            .map(|v| v.trim().to_string())
-    })
 }
 
 async fn health_fields(url: &str, token: Option<&str>) -> (String, String) {
@@ -190,7 +142,7 @@ pub fn prune_generations(root: &Path, keep_daily: usize, keep_weekly: usize) -> 
     removed
 }
 
-pub async fn run(args: Args) -> i32 {
+pub async fn run_with(args: Args, deps: &Deps<'_>) -> i32 {
     let data_dir = args
         .data_dir
         .or_else(|| env_str2("AMEM_DATA_DIR").map(PathBuf::from))
@@ -246,6 +198,7 @@ pub async fn run(args: Args) -> i32 {
             &args.url,
             token.as_deref(),
             &log,
+            deps,
         )
         .await;
     }
@@ -265,6 +218,26 @@ pub async fn run(args: Args) -> i32 {
     } else {
         format!("amem-{ts}")
     };
+    // spec-41 (DEF-058): refuse before creating a generation when free space after the copy
+    // would fall below max(3x allocated, 10% of the volume). SpaceProbe/FileCopier are traits.
+    let store = data_dir.join("agent-memory.redb");
+    let allocated = crate::job::backup_io::allocated_bytes(&store);
+    // Probe the filesystem the generation will really land on (canonicalise resolves symlinks).
+    let probe_dir = std::fs::canonicalize(&root)
+        .or_else(|_| std::fs::canonicalize(root.parent().unwrap_or(&root)))
+        .unwrap_or_else(|_| root.clone());
+    let (free_before, total) = match deps.space.free_and_total(&probe_dir) {
+        Ok(v) => v,
+        Err(e) => {
+            log_to(&log, &format!("ERROR: cannot read free space: {e}"));
+            return 2;
+        }
+    };
+    if let Err(reason) = space_guard(free_before, total, allocated) {
+        log_to(&log, &reason);
+        eprintln!("{reason}");
+        return 2;
+    }
     let dest = root.join(&generation);
     if std::fs::create_dir_all(&dest).is_err() {
         log_to(&log, &format!("ERROR: cannot create {}", dest.display()));
@@ -272,15 +245,26 @@ pub async fn run(args: Args) -> i32 {
     }
     set_mode(&root, 0o700);
     set_mode(&dest, 0o700);
-    if std::fs::copy(
-        data_dir.join("agent-memory.redb"),
-        dest.join("agent-memory.redb"),
-    )
-    .is_err()
+    let copy_report = match deps
+        .copier
+        .copy_sparse(&store, &dest.join("agent-memory.redb"))
     {
-        log_to(&log, "ERROR: copy of store failed");
-        return 2;
-    }
+        Ok(r) => r,
+        Err(e) => {
+            log_to(&log, &format!("ERROR: copy of store failed: {e}"));
+            return 2;
+        }
+    };
+    let digests = match deps.digester.digests(&dest.join("agent-memory.redb")) {
+        Ok(d) => d,
+        Err(e) => {
+            log_to(
+                &log,
+                &format!("ERROR: table digest of the copy failed: {e}"),
+            );
+            return 2;
+        }
+    };
     if data_dir.join("fulltext").is_dir()
         && copy_dir(&data_dir.join("fulltext"), &dest.join("fulltext")).is_err()
     {
@@ -310,6 +294,15 @@ pub async fn run(args: Args) -> i32 {
     manifest.push_str(&format!("taken_at_utc={ts}\n"));
     manifest.push_str(&format!("live_items={items}\n"));
     manifest.push_str(&format!("redb_bytes={redb_bytes}\n"));
+    manifest.push_str(&format!("redb_allocated_bytes={allocated}\n"));
+    manifest.push_str(&format!(
+        "redb_copy_written_bytes={}\n",
+        copy_report.written_bytes
+    ));
+    for line in crate::job::backup_io::digest_lines(&digests) {
+        manifest.push_str(&line);
+        manifest.push('\n');
+    }
     manifest.push_str(&format!("build_id={build_id}\n"));
     manifest.push_str(&format!("source_data_dir={}\n", data_dir.display()));
     manifest.push_str("# NOT included: concept graph (derived), models/ (re-downloadable).\n");
@@ -399,6 +392,7 @@ pub async fn run(args: Args) -> i32 {
             &args.url,
             token.as_deref(),
             &log,
+            deps,
         )
         .await;
     }

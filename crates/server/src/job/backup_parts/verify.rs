@@ -5,6 +5,7 @@ async fn verify_generation(
     url: &str,
     token: Option<&str>,
     log: &Option<PathBuf>,
+    deps: &Deps<'_>,
 ) -> i32 {
     let dest = root.join(generation);
     if !dest.is_dir() {
@@ -125,9 +126,28 @@ async fn verify_generation(
         );
         return 3;
     }
+    // spec-41: every table recorded in the manifest must match the restored file.
+    let manifest_text =
+        std::fs::read_to_string(dest.join("MANIFEST.sha256")).unwrap_or_default();
+    let computed = match deps.digester.digests(&dir.join("agent-memory.redb")) {
+        Ok(d) => d,
+        Err(e) => {
+            log_to(log, &format!("VERIFY FAILED: restored digests unreadable: {e}"));
+            return 3;
+        }
+    };
+    let matched = match crate::job::backup_io::compare_digests(&manifest_text, &computed) {
+        Ok(n) => n,
+        Err(e) => {
+            log_to(log, &format!("VERIFY FAILED: {e}"));
+            return 3;
+        }
+    };
     log_to(
         log,
-        &format!("verify ok: {generation} restored and served (live_items={got}, manifest={want})"),
+        &format!(
+            "verify ok: {generation} restored and served (live_items={got}, manifest={want}, table_digests_matched={matched})"
+        ),
     );
     let _ = (url, token);
     0

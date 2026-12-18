@@ -29,6 +29,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 clap = { workspace = true }
+libc = { workspace = true }
 
 [features]
 # 2026-12-13: `entity-graph` is a DEFAULT feature. It was not for 40 days, and a plain `cargo build` therefore

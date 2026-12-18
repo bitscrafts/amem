@@ -44,6 +44,8 @@ license = "MIT"
 
 [workspace.dependencies]
 rayon = "1"
+# spec-41: statvfs for the backup free-space guard (already in the tree transitively).
+libc = "0.2"
 # Async runtime
 tokio = { version = "1", features = ["full"] }
 

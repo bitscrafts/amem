@@ -5,5 +5,6 @@
 
 pub mod redb_store;
 pub mod schema;
+pub mod table_digest;
 
 pub use redb_store::{ArchiveCensus, ConditionalDelete, RedbStore};

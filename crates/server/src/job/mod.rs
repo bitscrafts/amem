@@ -7,6 +7,7 @@
 //! meaning.
 
 pub mod backup;
+pub mod backup_io;
 pub mod canary;
 pub mod compact;
 pub mod consolidate;

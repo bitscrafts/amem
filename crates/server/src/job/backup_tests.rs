@@ -3,6 +3,16 @@
 
 use super::*;
 
+struct FakeSpace {
+    free: u64,
+    total: u64,
+}
+impl SpaceProbe for FakeSpace {
+    fn free_and_total(&self, _dir: &Path) -> std::io::Result<(u64, u64)> {
+        Ok((self.free, self.total))
+    }
+}
+
 fn mkgen(root: &Path, name: &str) {
     std::fs::create_dir_all(root.join(name)).unwrap();
 }
@@ -73,12 +83,25 @@ async fn snapshot_writes_store_manifest_and_refuses_missing_store() {
     };
     // Missing store -> exit 1, nothing created.
     assert_eq!(run(args(data.path().to_path_buf())).await, 1);
-    // Store + fulltext + llm config -> generation with manifest and checksums.
-    std::fs::write(data.path().join("agent-memory.redb"), b"redb-bytes").unwrap();
+    // Store + fulltext + llm config -> generation with manifest and checksums. The store is a
+    // REAL (empty) redb file, so the spec-41 per-table digests are computed on a real database.
+    drop(agent_memory_core::store::RedbStore::open(data.path()).expect("real redb store"));
+    assert!(data.path().join("agent-memory.redb").is_file());
     std::fs::create_dir_all(data.path().join("fulltext")).unwrap();
     std::fs::write(data.path().join("fulltext/index"), b"idx").unwrap();
     std::fs::write(data.path().join("llm-config.json"), b"{}").unwrap();
-    let code = run(args(data.path().to_path_buf())).await;
+    let space = FakeSpace {
+        free: 1 << 50,
+        total: 1 << 50,
+    };
+    let copier = StdSparseCopier::default();
+    let digester = RedbTableDigester;
+    let deps = Deps {
+        space: &space,
+        copier: &copier,
+        digester: &digester,
+    };
+    let code = run_with(args(data.path().to_path_buf()), &deps).await;
     assert_eq!(code, 0);
     let gens: Vec<PathBuf> = std::fs::read_dir(root.path())
         .unwrap()
@@ -95,6 +118,11 @@ async fn snapshot_writes_store_manifest_and_refuses_missing_store() {
     assert!(manifest.contains("agent-memory.redb"), "{manifest}");
     assert!(manifest.contains("live_items=unknown"), "{manifest}");
     assert!(manifest.contains("build_id=unknown"), "{manifest}");
+    // spec-41: sparse copy + per-table digests recorded on the copy.
+    assert!(manifest.contains("redb_allocated_bytes="), "{manifest}");
+    assert!(manifest.contains("redb_copy_written_bytes="), "{manifest}");
+    assert!(manifest.contains("digest.items=0:"), "{manifest}");
+    assert!(manifest.contains("digest.tag_index=0:"), "{manifest}");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -127,4 +155,39 @@ async fn list_mode_prints_generations() {
     })
     .await;
     assert_eq!(code, 0);
+}
+
+#[tokio::test]
+async fn run_with_refuses_low_free_space_without_creating_a_generation() {
+    let data = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    drop(agent_memory_core::store::RedbStore::open(data.path()).expect("real redb store"));
+    let args = Args {
+        data_dir: Some(data.path().to_path_buf()),
+        backup_root: Some(root.path().to_path_buf()),
+        list: false,
+        verify: false,
+        verify_only: None,
+        url: "http://127.0.0.1:1".into(),
+        token: None,
+    };
+    // Planted low free space: 1000 bytes total, 1 byte free -> reserve 100 -> REFUSE.
+    let space = FakeSpace {
+        free: 1,
+        total: 1_000,
+    };
+    let copier = StdSparseCopier::default();
+    let digester = RedbTableDigester;
+    let deps = Deps {
+        space: &space,
+        copier: &copier,
+        digester: &digester,
+    };
+    let code = run_with(args, &deps).await;
+    assert_eq!(code, 2, "guard refuses with exit 2");
+    let gens = std::fs::read_dir(root.path()).unwrap().flatten().count();
+    assert_eq!(
+        gens, 0,
+        "no generation directory is created when the guard refuses"
+    );
 }

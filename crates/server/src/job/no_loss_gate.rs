@@ -7,6 +7,7 @@
 //! when `unreachable_rate > threshold` (default 0.17). Exit codes: 0 pass · 1 regression ·
 //! 2 setup error (store missing/too small/copy failed/empty corpus) · 3 probe error.
 
+use crate::job::backup_io::FileCopier as _;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -211,7 +212,14 @@ pub async fn run(args: Args) -> i32 {
             return 2;
         }
     };
-    if let Err(e) = std::fs::copy(&redb, scratch.dir().join("agent-memory.redb")) {
+    // spec-41: sparse-aware copy + free-space guard on the scratch filesystem.
+    if let Err(reason) = crate::job::backup_io::guard_dir(scratch.dir(), &redb) {
+        log_both(&log, &summary, &format!("ERROR: {reason}"), None);
+        return 2;
+    }
+    if let Err(e) = crate::job::backup_io::StdSparseCopier::default()
+        .copy_sparse(&redb, &scratch.dir().join("agent-memory.redb"))
+    {
         log_both(
             &log,
             &summary,
