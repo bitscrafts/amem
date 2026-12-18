@@ -101,3 +101,16 @@
 - `crates/server/Cargo.toml`, root `Cargo.toml` (libc workspace dep)
 - `crates/core/tests/integration_table_digest.rs` (new)
 - `HANDOFF.md`, `docs/ops/QUEUE-MASTER.md` (row DEF-058 -> fixed in tree)
+
+## Live verification 2026-12-18 (deploy `0.1.0+bd6129b`)
+
+- `amem job backup` on the host: `REFUSE: backup needs free space: free_before=31230783488
+  allocated=2431303680 free_after=28799479808 required_reserve=67307495424 (max(3x allocated, 10% of
+  673074954240))`, exit 2, no generation created — the guard measured the `/podman` volume (the
+  backup root's symlink target) and refused because free space is below 10 % of the volume.
+- `amem job backup --verify-only amem-20261217T053000Z`: `verify ok … (live_items=43585,
+  manifest=43585, table_digests_matched=0)`, exit 0 — legacy manifest (no digest lines) restores,
+  serves and compares 0 digests without failing.
+- Consequence for the operator: while `/podman` stays below the required reserve, the nightly
+  backup refuses (by design, fail-safe) and the 05:30 timer will exit 2 until the volume has
+  ≥ 67.3 GB free (or the policy is changed by decision). Recorded in QUEUE-MASTER.

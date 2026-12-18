@@ -69,6 +69,24 @@ copy a hot file at full size each night against 43 GB free. Ranked blockers B1-B
 A1-A7 (spec-39/40 = DEF-055/056; alerting DEF-057; backups DEF-058; rebuild DEF-054b; residual DEF-059..062)
 are in `docs/ops/QUEUE-MASTER.md`. Predictions for the 2026-12-19 night are recorded there (A1).
 
+## N1-N3 executed 2026-12-18 (after the second Opus analysis)
+
+- **N1 done**: moved 3.8 GB of September backup copies (pre-move, pre-native, quiescent, predeploy)
+  from /podman backups to `/var/tmp/amem-backups-archive-20261218` on the root LV.
+- **N2 done (dry-run)**: pi-improved index scope measured — 6,200 `.rs` under the indexer's rules:
+  5,324 `_repos/` (third-party clones), 822 `crates/`, 37 `xtask/`, 54 scratch/benchmarks; the
+  3,644 stored files are ALL `_repos/` (0 own crates) and were a truncated index (300 s timeout).
+  `.gitignore` ignores `_repos/` and `scratch/`; the walker ignores `.gitignore` (DEF-063/spec-43).
+- **N3 done (spec-41, DEF-058)**: deployed `0.1.0+bd6129b` — sparse-aware backup copy, free-space
+  guard (max(3x allocated, 10% volume)), per-table digests in manifest + verify, no-loss scratch
+  copy same, traits `FileCopier`/`SpaceProbe`/`TableDigester` injected (`Deps`/`run_with`).
+  Live: guard refused (free 31.2 GB vs required 67.3 GB on /podman, exit 2, no generation);
+  verify-only on the 12-17 legacy generation ok (0 digests compared).
+- **Disk emergency for the operator**: `/podman` free fell 40 -> 31 GB in ~40 min (non-amem
+  consumers: pi-improved 61 GB, cargo target). While free stays below 67.3 GB the nightly 05:30
+  backup REFUSES by design (fail-safe). Existing backups remain; a decision is needed — free
+  space on /podman or change the reserve policy.
+
 ## Open work (ranked; register: `docs/ops/QUEUE-MASTER.md`)
 
 1. **Nightly verification (second night)**: the 2026-12-19 05:00-08:05 UTC run is the first with
