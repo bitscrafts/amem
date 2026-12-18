@@ -21,6 +21,10 @@ pub struct SearchQuery {
     /// Renamed to avoid conflict with Rust keyword `type`.
     #[serde(rename = "type")]
     pub type_filter: Option<String>,
+    /// DEF-053: default false — telemetry rows (`workspace/activity/*`) are excluded from the
+    /// ranking; `include_telemetry=1` brings them back for callers that want the ledger.
+    #[serde(default)]
+    pub include_telemetry: bool,
 }
 
 /// A single scored search result — `PLAN.md`'s "REST API" section: "search
@@ -54,11 +58,12 @@ pub async fn search(
 ) -> Result<Json<SearchResponse>, ApiError> {
     let results = state
         .memory
-        .search_with_type(
+        .search_with_type_with(
             &params.q,
             &topic,
             crate::routes::bounded_k("k", params.k, 10)?,
             params.type_filter,
+            params.include_telemetry,
         )
         .await?;
     let scored: Vec<ScoredItem> = results

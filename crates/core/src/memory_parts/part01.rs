@@ -154,6 +154,30 @@ pub trait MemoryService: Send + Sync {
         type_filter: Option<String>,
     ) -> Result<Vec<(MemoryItem, f64)>>;
 
+    /// DEF-053: retrieve_semantic with an explicit telemetry switch (default false in impls).
+    async fn retrieve_semantic_with(
+        &self,
+        topic: Option<&str>,
+        query: &str,
+        k: usize,
+        _include_telemetry: bool,
+    ) -> Result<Vec<(MemoryItem, f64)>> {
+        self.retrieve_semantic(topic, query, k).await
+    }
+
+    /// DEF-053: search_with_type with an explicit telemetry switch (default false in impls).
+    async fn search_with_type_with(
+        &self,
+        query: &str,
+        topic: &str,
+        k: usize,
+        type_filter: Option<String>,
+        _include_telemetry: bool,
+    ) -> Result<Vec<(MemoryItem, f64)>> {
+        self.search_with_type(query, topic, k, type_filter).await
+    }
+
+
     /// Live-store identity and content snapshot for observability
     /// (spec-01 Phase 2, R13b/R13d): `GET /v1/health` reports store
     /// identity **derived from the live store** — the item count read from
@@ -358,42 +382,7 @@ pub struct GraphLaneOutcome {
     pub relations: Vec<crate::graph_retrieval::MatchedRelation>,
 }
 
-/// Embedded persistent memory service, combining `redb` storage, hybrid
-/// (vector + BM25 + graph-expanded) retrieval, and decay-based
-/// consolidation behind a single async API.
-///
-/// See `PLAN.md`'s "Public API" section for the authoritative method list
-/// this type must expose; each method below doc-comments its intended
-/// behavior ahead of implementation.
-/// spec-04: one item's pending usage increments, accumulated in memory between
-/// flushes. A small counter pair rather than a full `UsageRecord` because the
-/// read path must not load the stored record on every query — the record is
-/// only read when the batch is flushed.
-#[derive(Debug, Clone, Copy, Default)]
-struct UsageDelta {
-    surfaced: u32,
-    read: u32,
-    /// Unix seconds of the most recent observed event of either kind.
-    last: Option<i64>,
-}
-
-/// M4 (Opus full-codebase review 2026-12-16): per-stage timings of one `store_insight` write, in
-/// microseconds. `fulltext_us` and `graph_us` INCLUDE the wait for their internal write locks (the
-/// writer mutex / the graph's RwLock); a stage whose p95 crosses 5 ms is the cost M4 exists to name.
-#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
-pub struct WriteTimings {
-    pub embed_us: u64,
-    pub redb_us: u64,
-    pub hnsw_us: u64,
-    pub fulltext_us: u64,
-    pub graph_us: u64,
-    pub total_us: u64,
-    /// True for a telemetry row (`workspace/activity/...`), so a table can split the two classes.
-    pub telemetry: bool,
-}
-
-/// Ring capacity for [`AgentMemory::write_timings`].
-pub const WRITE_TIMINGS_CAP: usize = 2048;
+include!("telemetry_types.rs");
 
 /// Vectors read at construction, waiting for a background index rebuild (spec-29 item 1).
 ///

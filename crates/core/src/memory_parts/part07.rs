@@ -15,17 +15,29 @@ impl AgentMemory {
         k: usize,
         type_filter: Option<String>,
     ) -> Result<Vec<(MemoryItem, f64)>> {
+        self.search_with_type_with(query, topic, k, type_filter, false).await
+    }
+
+    /// Same as [`search_with_type`] with an explicit telemetry switch (DEF-053); default false.
+    pub async fn search_with_type_with(
+        &self,
+        query: &str,
+        topic: &str,
+        k: usize,
+        type_filter: Option<String>,
+        include_telemetry: bool,
+    ) -> Result<Vec<(MemoryItem, f64)>> {
         let topic_filter = if topic == "_all" { None } else { Some(topic) };
         match type_filter {
             None => {
                 // No filter: return semantic results as-is
-                self.retrieve_semantic(topic_filter, query, k).await
+                self.retrieve_semantic_with(topic_filter, query, k, include_telemetry).await
             }
             Some(type_val) => {
                 // Over-fetch to account for filtering
                 let over_fetch = k.saturating_mul(4);
                 let results = self
-                    .retrieve_semantic(topic_filter, query, over_fetch)
+                    .retrieve_semantic_with(topic_filter, query, over_fetch, include_telemetry)
                     .await?;
 
                 // Post-filter by type tag

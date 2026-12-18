@@ -91,3 +91,6 @@ startup dominates.
 | a hook slows or breaks a turn | the pre/ledger/write hooks fail open by design; the gate fails **closed** on purpose — if amem is down, tool calls are refused until it is back. Check `curl` on `/v1/health`, the bearer token file, and `~/.hermes/state/amem-hook-firings.log` |
 | hook edits have no effect | allowlist mtime stale (see §3), or the Hermes process started before the edit — hooks are read at process start |
 | wrong service URL | `AGENT_MEMORY_URL` in the hook environment |
+
+The client-side telemetry filter in `agent-memory-pre.sh` is now defence in depth: the service
+itself excludes `workspace/activity/*` from the retrieval ranking by default (DEF-053).

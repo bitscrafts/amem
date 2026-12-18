@@ -21,9 +21,25 @@ impl AgentMemory {
         query: &str,
         k: usize,
     ) -> Result<Vec<(MemoryItem, f64)>> {
+        self.retrieve_semantic_with(topic, query, k, false).await
+    }
+
+    /// Same as [`retrieve_semantic`], with an explicit telemetry switch (DEF-053): telemetry rows
+    /// (`workspace/activity/*`) are excluded from the ranking by default because they are the
+    /// freshest rows and out-score old knowledge under the decay factor; `include_telemetry=true`
+    /// restores the legacy behaviour for callers that explicitly want them.
+    pub async fn retrieve_semantic_with(
+        &self,
+        topic: Option<&str>,
+        query: &str,
+        k: usize,
+        include_telemetry: bool,
+    ) -> Result<Vec<(MemoryItem, f64)>> {
         use crate::search::{reciprocal_rank_fusion, temporal_decay_multiplier};
 
-        let over_fetch = (k * 3).max(20);
+        // Excluding telemetry shrinks the candidate pool for a given k, so over-fetch more from
+        // the fused lanes (still bounded: k is caller-bounded).
+        let over_fetch = if include_telemetry { (k * 3).max(20) } else { (k * 10).max(50) };
 
         // 1. Embed the query (async).
         let embedding = self.embedder.embed(query).await?;
@@ -95,6 +111,10 @@ impl AgentMemory {
             if let Some(item) = item_opt {
                 // Topic visibility filter: if a topic filter is specified, include only
                 // items visible to that topic (Global, exact-Topic match, or Shared list).
+                // DEF-053: telemetry is excluded from the ranking unless explicitly asked for.
+                if !include_telemetry && crate::telemetry::is_telemetry_key(&item.key) {
+                    continue;
+                }
                 if let Some(t) = topic {
                     let visible = match &item.metadata.scope {
                         crate::types::MemoryScope::Global => true,

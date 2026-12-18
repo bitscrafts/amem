@@ -127,6 +127,28 @@ impl MemoryService for AgentMemory {
         AgentMemory::search_with_type(self, query, topic, k, type_filter).await
     }
 
+    async fn retrieve_semantic_with(
+        &self,
+        topic: Option<&str>,
+        query: &str,
+        k: usize,
+        include_telemetry: bool,
+    ) -> Result<Vec<(MemoryItem, f64)>> {
+        AgentMemory::retrieve_semantic_with(self, topic, query, k, include_telemetry).await
+    }
+
+    async fn search_with_type_with(
+        &self,
+        query: &str,
+        topic: &str,
+        k: usize,
+        type_filter: Option<String>,
+        include_telemetry: bool,
+    ) -> Result<Vec<(MemoryItem, f64)>> {
+        AgentMemory::search_with_type_with(self, query, topic, k, type_filter, include_telemetry)
+            .await
+    }
+
     fn index_phase(&self) -> IndexPhase {
         AgentMemory::index_phase(self)
     }

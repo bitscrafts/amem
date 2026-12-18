@@ -114,3 +114,9 @@ ride the first batch, the tree digest the last, and the printed report sums the 
 REST mirror for the post-edit note: `GET /v1/code/<repo>/impact?file=<repo-relative path>&depth=&limit=`
 returns `{repo, file, report}` where `report` is the `code_impact` shape over every code symbol
 defined in that file (`null` when the file has no indexed symbols).
+
+Telemetry rows (`workspace/activity/*`, the agent's own ledger) are excluded from the retrieval
+ranking by default (DEF-053): `search_memory`, REST `search` and `retrieve_related` no longer let
+fresh telemetry displace older knowledge. REST `GET /v1/memory/<topic>/search` accepts
+`include_telemetry=1` to bring them back; exact-key reads and `retrieve_for_topic` /
+`retrieve_by_tag` are unchanged.

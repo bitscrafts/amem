@@ -1,3 +1,10 @@
+/// Embedded persistent memory service, combining `redb` storage, hybrid
+/// (vector + BM25 + graph-expanded) retrieval, and decay-based
+/// consolidation behind a single async API.
+///
+/// See `PLAN.md`'s "Public API" section for the authoritative method list
+/// this type must expose; each method below doc-comments its intended
+/// behavior ahead of implementation.
 pub struct AgentMemory {
     /// Phase of the semantic index (spec-29 R1.2). `AtomicU8` so a background rebuild can flip it without a lock.
     index_phase: std::sync::atomic::AtomicU8,
