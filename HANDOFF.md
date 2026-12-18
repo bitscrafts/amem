@@ -130,6 +130,16 @@ are in `docs/ops/QUEUE-MASTER.md`. Predictions for the 2026-12-19 night are reco
   every 2 minutes as backstop; token resolution arg/env/AGENT_MEMORY_BEARER_TOKEN/config/beared
   file. Host install (timer + code.repos + hooks) happens after this commit deploys.
 
+## spec-45 live 2026-12-18T16:29Z (deploy `0.1.0+b59a147`)
+
+- `amem job code-refresh --path <dir>` works from host and container (rc=0, ~170 ms/repo,
+  remote-digest-hit when nothing changed); `code.repos` in amem.json (backup kept);
+  `amem-code-refresh.timer` every 2 min — first tick refreshed all four repos (amem 1080ms,
+  orki-ng 143ms, laya-rs 54ms, pi-improved 175ms); hooks post-commit/post-merge/post-checkout
+  installed in pi-improved, amem, orki-ng, laya-rs and verified in both environments.
+- Next for the graph: spec-46 (DEF-067 part B) — move the code tables to their own `code.redb`
+  opened alongside the main store; the refresh job stays unchanged.
+
 ## Open work (ranked; register: `docs/ops/QUEUE-MASTER.md`)
 
 1. **Nightly verification (second night)**: the 2026-12-19 05:00-08:05 UTC run is the first with

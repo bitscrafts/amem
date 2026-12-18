@@ -1,6 +1,6 @@
 # amem — spec-45: the code graph follows every commit (dynamic refresh, per-repo path)
 
-#: depends=spec-43 status=ready block=-
+#: depends=spec-43 status=done block=-
 
 - **Project**: `/projects/amem`
 - **Authored**: 2026-12-18 from the operator's directives: «entende que o code.redb tem de ter
@@ -70,3 +70,17 @@
   `crates/server/src/main.rs`, `deploy/code-hooks/amem-code-refresh-hook.sh`,
   `scripts/install-code-hooks.sh`, `deploy/systemd/user/amem-code-refresh.{service,timer}`,
   `docs/ops/MCP.md`, `docs/ops/QUEUE-MASTER.md`, `HANDOFF.md`.
+
+## Live verification 2026-12-18T16:29Z (deploy `0.1.0+b59a147`)
+
+- Host: `amem.json` gained `code.repos` (pi-improved, amem, orki-ng, laya-rs; backup
+  `amem.json.bak-20261218T162945Z`, mode 0600); `amem config show` prints the row;
+  `amem-code-refresh.timer` enabled, first run 16:29:49 refreshed all four:
+  `amem rc=0 1080ms · orki-ng rc=0 143ms · laya-rs rc=0 54ms · pi-improved rc=0 175ms`
+  (`remote-digest-hit`, 0 files changed); journal `Finished amem-code-refresh.service`.
+- `amem job code-refresh --path /podman/_projects/pi-improved`: `rc=0 elapsed_ms=175`.
+- Hooks installed (post-commit/post-merge/post-checkout) in the four repos; running the hook
+  from the host (`16:30`, `167ms`) and from the Hermes container (`16:31`, `184ms`, binary via
+  `/projects/_cache/targets/release/amem`, token via `~/.hermes/amem-bearer`) each logged
+  `repo=pi-improved rc=0` in `code-refresh-hook.log` — the graph follows a commit in both
+  environments, with the 2-minute timer as backstop.
