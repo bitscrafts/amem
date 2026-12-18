@@ -73,7 +73,7 @@ post-edit code-impact note once, and log `qclass`/`tel_slots`/`keys`.
   snapshot). Live: 22 734 code entities / 60 812 relations / 1 614 code_files moved; graph totals
   unchanged 31 361 / 76 388; backup exports both files and verify passes 16+16 digests
   (`code_digest.entity=22734`, main `digest.entity=8627`).
-- Open after this batch: clean nightly consolidation run (needs the 05:00 run; B1), rebuild cutover
+- Open gaps are itemised in `docs/ops/PRODUCTION-GAPS-2026-12-18.md` (checklist + acceptance + operator decisions). Open after this batch: clean nightly consolidation run (needs the 05:00 run; B1), rebuild cutover
   stop window (operator; main export 515M + code 258M already compact), A7 minors (compact behind
   a flag, DEF-048 hook latency, flakes DEF-064/065), off-device backup copy + retention policy
   decision.
