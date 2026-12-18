@@ -23,7 +23,7 @@ pub struct SearchQuery {
     pub type_filter: Option<String>,
     /// DEF-053: default false — telemetry rows (`workspace/activity/*`) are excluded from the
     /// ranking; `include_telemetry=1` brings them back for callers that want the ledger.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_bool_flag")]
     pub include_telemetry: bool,
 }
 
@@ -71,4 +71,40 @@ pub async fn search(
         .map(|(item, score)| ScoredItem { item, score })
         .collect();
     Ok(Json(SearchResponse { results: scored }))
+}
+
+/// Accept `1`, `true`, `yes` (and `0`/`false`/`no`) for a query-string boolean; serde's default
+/// bool only accepts `true`/`false`, so `?include_telemetry=1` was a 400 (measured 2026-12-18).
+fn de_bool_flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let s = Option::<String>::deserialize(d)?;
+    Ok(s.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(serde::Deserialize)]
+    struct Flag {
+        #[serde(default, deserialize_with = "de_bool_flag")]
+        include_telemetry: bool,
+    }
+
+    #[test]
+    fn include_telemetry_flag_accepts_one_true_and_absent_defaults_false() {
+        let one: Flag =
+            serde_json::from_value(serde_json::json!({"include_telemetry":"1"})).unwrap();
+        assert!(one.include_telemetry);
+        let tr: Flag =
+            serde_json::from_value(serde_json::json!({"include_telemetry":"true"})).unwrap();
+        assert!(tr.include_telemetry);
+        let yes: Flag =
+            serde_json::from_value(serde_json::json!({"include_telemetry":"yes"})).unwrap();
+        assert!(yes.include_telemetry);
+        let zero: Flag =
+            serde_json::from_value(serde_json::json!({"include_telemetry":"0"})).unwrap();
+        assert!(!zero.include_telemetry);
+        let absent: Flag = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(!absent.include_telemetry);
+    }
 }
