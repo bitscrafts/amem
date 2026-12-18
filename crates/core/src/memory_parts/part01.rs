@@ -34,6 +34,8 @@ const COMMIT_WINDOW: Duration = Duration::from_millis(500);
 // MemoryService — the public trait seam
 // ---------------------------------------------------------------------------
 
+include!("compact_api.rs");
+
 /// Live-store identity and content snapshot (spec-01 Phase 2, R13b/R13d):
 /// the payload `GET /v1/health` reports. Every field is **derived from the
 /// live store** — the paths from the `redb` handle that was actually
@@ -154,7 +156,7 @@ pub trait MemoryService: Send + Sync {
         type_filter: Option<String>,
     ) -> Result<Vec<(MemoryItem, f64)>>;
 
-    /// DEF-053: retrieve_semantic with an explicit telemetry switch (default false in impls).
+    /// DEF-053: explicit telemetry switch (default false in impls).
     async fn retrieve_semantic_with(
         &self,
         topic: Option<&str>,
@@ -165,7 +167,7 @@ pub trait MemoryService: Send + Sync {
         self.retrieve_semantic(topic, query, k).await
     }
 
-    /// DEF-053: search_with_type with an explicit telemetry switch (default false in impls).
+    /// DEF-053: explicit telemetry switch (default false in impls).
     async fn search_with_type_with(
         &self,
         query: &str,
@@ -177,6 +179,15 @@ pub trait MemoryService: Send + Sync {
         self.search_with_type(query, topic, k, type_filter).await
     }
 
+    /// DEF-054: size of the live database file in bytes (0 when the impl has none).
+    fn store_redb_bytes(&self) -> u64 {
+        0
+    }
+
+    /// DEF-054: compact the database file in place; error text explains a busy store.
+    async fn compact_store(&self) -> std::result::Result<CompactOutcome, String> {
+        Err("compact_store is not supported by this service implementation".to_string())
+    }
 
     /// Live-store identity and content snapshot for observability
     /// (spec-01 Phase 2, R13b/R13d): `GET /v1/health` reports store

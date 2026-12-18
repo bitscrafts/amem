@@ -146,3 +146,10 @@ curl -s http://127.0.0.1:7420/v1/health
 (default 150) and `AMEM_CONSOLIDATE_LLM_DEADLINE_SECS` (default 1200) are injected into the request
 options unless `AMEM_CONSOLIDATE_OPTS` sets them explicitly; steps skipped by the budget are
 counted (`llm_budget_skipped`, `llm_deadline_hit`) and deterministic steps still run.
+
+**Store size (DEF-054):** `/v1/health` `store.redb_bytes` and `store.redb_bytes_per_item` show
+file growth; `amem job backup` records `redb_bytes=` in its manifest. `amem job compact`
+(`POST /v1/store/compact`) runs redb's own compaction and reports the measured before/after
+sizes — measured 2026-12-18 with redb 2.6.3 it does NOT shrink this store (the closed file grew 4.7 MB →
+8.9 MB in the integration test; a repeat compact returns false without shrinking). Do not run it on production until DEF-054b
+(store rebuild) exists.

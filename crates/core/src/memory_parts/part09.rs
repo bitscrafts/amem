@@ -153,6 +153,18 @@ impl MemoryService for AgentMemory {
         AgentMemory::index_phase(self)
     }
 
+    fn store_redb_bytes(&self) -> u64 {
+        self.store.file_len()
+    }
+
+    async fn compact_store(&self) -> std::result::Result<CompactOutcome, String> {
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || store.compact_file()).await {
+            Ok(result) => result,
+            Err(e) => Err(format!("compaction task failed: {e}")),
+        }
+    }
+
     async fn store_stats(&self) -> Result<StoreStats> {
         AgentMemory::store_stats(self).await
     }

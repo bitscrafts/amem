@@ -300,11 +300,16 @@ pub async fn run(args: Args) -> i32 {
         set_mode(&dest.join("llm-config.json"), 0o600);
     }
     let (items, build_id) = health_fields(&args.url, token.as_deref()).await;
+    // DEF-054: record the redb file size so a generation's growth is visible without du.
+    let redb_bytes = std::fs::metadata(data_dir.join("agent-memory.redb"))
+        .map(|m| m.len())
+        .unwrap_or(0);
     let mut manifest = String::new();
     manifest.push_str("# amem backup manifest\n");
     manifest.push_str(&format!("generation={generation}\n"));
     manifest.push_str(&format!("taken_at_utc={ts}\n"));
     manifest.push_str(&format!("live_items={items}\n"));
+    manifest.push_str(&format!("redb_bytes={redb_bytes}\n"));
     manifest.push_str(&format!("build_id={build_id}\n"));
     manifest.push_str(&format!("source_data_dir={}\n", data_dir.display()));
     manifest.push_str("# NOT included: concept graph (derived), models/ (re-downloadable).\n");

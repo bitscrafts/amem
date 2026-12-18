@@ -8,6 +8,7 @@
 
 pub mod backup;
 pub mod canary;
+pub mod compact;
 pub mod consolidate;
 pub mod consolidate_health;
 pub mod no_loss_gate;
@@ -86,5 +87,14 @@ pub enum JobAction {
         token: Option<String>,
         #[arg(long, env = "AMEM_TOPIC", default_value = "workspace")]
         topic: String,
+    },
+    /// Explicit in-place compaction of the live store via `POST /v1/store/compact` (DEF-054).
+    /// Run after a large consolidation or when health shows redb_bytes growing (exit 0 ok ·
+    /// 1 busy/refused · 2 transport error).
+    Compact {
+        #[arg(long, env = "AMEM_URL", default_value = "http://127.0.0.1:7420")]
+        url: String,
+        #[arg(long, env = "AGENT_MEMORY_TOKEN")]
+        token: Option<String>,
     },
 }

@@ -212,6 +212,15 @@ async fn main() -> anyhow::Result<()> {
                         )
                         .await
                     }
+                    agent_memory_server::job::JobAction::Compact { url, token } => {
+                        agent_memory_server::job::compact::run(
+                            agent_memory_server::job::compact::Args {
+                                url: url.clone(),
+                                token: token.clone(),
+                            },
+                        )
+                        .await
+                    }
                     agent_memory_server::job::JobAction::Consolidate {
                         url,
                         token,

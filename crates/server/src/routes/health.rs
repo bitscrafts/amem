@@ -39,6 +39,14 @@ pub async fn health(State(state): State<AppState>) -> Json<Value> {
                 "live_items": stats.live_items,
                 "empty": empty,
             });
+            // DEF-054: the redb file size (observable so growth is visible without du).
+            let redb_bytes = state.memory.store_redb_bytes();
+            store["redb_bytes"] = json!(redb_bytes);
+            store["redb_bytes_per_item"] = json!(if stats.live_items > 0 {
+                redb_bytes as f64 / stats.live_items as f64
+            } else {
+                0.0
+            });
             // Register A25: a healed store (handle re-opened mid-process after
             // a storage error) is surfaced here so the degradation never
             // passes unnoticed — including when the heal silently succeeded.

@@ -20,11 +20,17 @@
 - **R1** `/v1/health` `store` gains `redb_bytes: u64` (file length of the open database file, read from
   metadata on each health call — no write lock needed) and `redb_bytes_per_item: f64`
   (`redb_bytes / live_items`, 0.0 when no live items). Existing fields unchanged.
-- **R2** `RedbStore::compact(&mut self) -> Result<CompactOutcome>` calls `redb::Database::compact()`
-  and returns `{before_bytes, after_bytes, compacted: bool}`. Exposed as `POST /v1/store/compact`
-  (bearer-protected like every /v1 route; 200 with the outcome, 503 with text when the database handle
-  cannot be borrowed mutably — never a panic) and as `amem job compact` (`--url`, token like other jobs;
-  job prints `before_bytes= after_bytes= compacted=`; exit 0/1/2 like other jobs).
+- **R2** `RedbStore::compact_file(&self) -> Result<CompactOutcome>` calls `redb::Database::compact()`
+  (emptying the handle slot under the write lock, `Arc::try_unwrap`) and returns
+  `{before_bytes, after_bytes, compacted: bool}` with the MEASURED sizes. Exposed as
+  `POST /v1/store/compact` (bearer-protected; 200 with the outcome, 503 with text when the store is
+  busy — never a panic) and as `amem job compact` (`--url`, token; prints
+  `before_bytes= after_bytes= compacted=`; exit 0/1/2).
+  **Correction after measurement (2026-12-18)**: redb 2.6.3 `compact()` returns `true` but does NOT
+  shrink the file on this workload (300 of 400 large keys archive+hard-deleted: closed file 4.7 MB →
+  8.9 MB; a second compact returns `false` without shrinking). The endpoint and job therefore report sizes
+  truthfully and make NO reduction claim; reclaiming space is DEF-054b (store rebuild path). Do not
+  run compact on production until DEF-054b exists.
 - **R3** `amem job backup` manifest gains `redb_bytes=` and `live_items=` already present stays; MANIFEST
   includes `redb_bytes` so a generation's growth is visible without du.
 - **R4** Documentation: `docs/ops/INSTALL-AND-SYSTEMD.md` troubleshooting gains a "store size" line
@@ -35,8 +41,8 @@
 
 | test (must fail before) | input | expected |
 |---|---|---|
-| `compact_shrinks_a_rewritten_store_and_reports_sizes` (`crates/core/tests/integration_store_compact.rs`) | tempdir store; write 100 items of 8 KB, rewrite each 10 times (same keys, new bodies), archive 50; record file size; `store.compact()` | `before_bytes > after_bytes`, `compacted == true`, items still readable after compact (count + one body intact) |
-| `compact_on_a_tiny_store_is_a_noop_not_an_error` (control) | fresh store, 1 item | `Ok`, `after_bytes <= before_bytes`, no error |
+| `compact_reports_before_and_after_and_keeps_every_item` (`crates/core/tests/integration_store_compact.rs`) | tempdir store; 400 items of 8 KB, archive+hard-delete the first 300; close, record the on-disk size, reopen; `store.compact_file()` | `before_bytes == before`, `after_bytes == store.file_len()`, `compacted == true`, 100 survivors readable, deleted keys gone (no shrink claim: measured 4.7 → 8.9 MB) |
+| `compact_on_a_tiny_store_is_a_noop_not_an_error` (control) | fresh AgentMemory, 1 item | `Ok`, `after_bytes == store_redb_bytes()`, item readable |
 | `health_reports_redb_bytes_and_per_item` (`crates/server/tests/health_identity/...` or existing health test file) | store with N items | health JSON has `store.redb_bytes > 0` and `redb_bytes_per_item == redb_bytes / live_items` |
 | `job_compact_prints_before_and_after` (unit on pure formatting fn or job test with fake base URL) | fixed outcome struct | line contains `before_bytes=` and `after_bytes=` |
 
@@ -44,7 +50,8 @@
 
 - [ ] `cargo test -p agent-memory-core --test integration_store_compact 2>&1 | grep -q 'test result: ok. 2 passed'`
 - [ ] `grep -n 'redb_bytes' crates/server/src/routes/health.rs | grep -q 'redb_bytes'`
-- [ ] `cargo test -p agent-memory-server --lib job::backup 2>&1 | grep -q 'redb_bytes'`
+- [ ] `cargo test -p agent-memory-server --lib job::compact 2>&1 | grep -q 'test result: ok. 1 passed'`
+- [ ] `grep -q 'redb_bytes=' crates/server/src/job/backup.rs && grep -q 'job::compact' crates/server/src/job/mod.rs`
 - [ ] `cargo xtask gate` rc 0
 
 ## Guardrails
@@ -64,3 +71,12 @@
 - `crates/server/src/job/backup.rs` (manifest `redb_bytes`)
 - `crates/core/tests/integration_store_compact.rs` (new)
 - `docs/ops/INSTALL-AND-SYSTEMD.md`, `docs/ops/OBSERVABILITY.md`
+
+## Recorded outcome (2026-12-18, commit landed this day)
+
+R1/R2/R3/R4 landed. R2's original shrink expectation was refuted by direct measurement of
+redb 2.6.3 before landing (probe and integration test: closed file 4.7 MB before → 8.9 MB after on 100-of-400;
+repeat compact returns `false` without shrinking). The test and comments state the measured behaviour; space reclamation is
+recorded as **DEF-054b** (rebuild the store into a fresh file from live items/vectors) in
+`docs/ops/QUEUE-MASTER.md`. Do NOT run `POST /v1/store/compact` or `amem job compact` on the
+production store until DEF-054b exists.

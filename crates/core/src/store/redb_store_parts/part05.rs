@@ -53,3 +53,58 @@ fn remove_item_index_entries(
 
     Ok(())
 }
+
+impl RedbStore {
+    /// DEF-054: size in bytes of the live database file (0 when the file is missing).
+    pub fn file_len(&self) -> u64 {
+        std::fs::metadata(&self.db_path).map(|m| m.len()).unwrap_or(0)
+    }
+
+    /// DEF-054: redb in-place compaction (`redb::Database::compact`). Measured 2026-12-18 with
+    /// redb 2.6.3: it returns `Ok(true)` but does NOT shrink the file on a workload with 300 of
+    /// 400 keys hard-deleted (4.7 MB -> 6.4 MB) — this returns the measured sizes, never a
+    /// claim of reduction; reclaiming space needs the rebuild path of DEF-054b.
+    /// Needs to own the only handle to the database: the
+    /// handle slot is emptied under the write lock (no new operation can start) and
+    /// `Arc::try_unwrap` succeeds only when no in-flight operation still holds a clone. On
+    /// busy it puts the handle back untouched and returns `Err` with a reason.
+    pub fn compact_file(&self) -> std::result::Result<crate::memory::CompactOutcome, String> {
+        let before_bytes = self.file_len();
+        let mut slot = self.db.write().expect("redb handle lock poisoned");
+        let Some(arc) = slot.take() else {
+            return Err("database handle unavailable (heal in progress); retry".to_string());
+        };
+        let mut db = match std::sync::Arc::try_unwrap(arc) {
+            Ok(db) => db,
+            Err(arc) => {
+                *slot = Some(arc);
+                return Err("database is busy (an operation or read transaction is open); retry when idle".to_string());
+            }
+        };
+        let res = db.compact();
+        if let Err(e) = res {
+            *slot = Some(std::sync::Arc::new(db));
+            return Err(format!("redb compaction failed: {e}"));
+        }
+        let compacted = res.unwrap_or(false);
+        // redb applies the file truncation when the handle is closed (its own integration test
+        // measures the size after drop), so close, measure, then reopen and publish the handle.
+        drop(db);
+        let after_bytes = self.file_len();
+        match redb::Database::open(&self.db_path) {
+            Ok(fresh) => {
+                *slot = Some(std::sync::Arc::new(fresh));
+                Ok(crate::memory::CompactOutcome {
+                    before_bytes,
+                    after_bytes,
+                    compacted,
+                })
+            }
+            Err(e) => {
+                // Slot stays empty: db_handle() short-waits and the heal path reopens; report
+                // the failure so the operator knows the store is momentarily unavailable.
+                Err(format!("reopen after compaction failed: {e}"))
+            }
+        }
+    }
+}
