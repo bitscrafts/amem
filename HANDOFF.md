@@ -91,6 +91,13 @@ are in `docs/ops/QUEUE-MASTER.md`. Predictions for the 2026-12-19 night are reco
   backup REFUSES by design (fail-safe). Existing backups remain; a decision is needed — free
   space on /podman or change the reserve policy.
 
+## N5 done 2026-12-18 (spec-43, deploy `0.1.0+ee3d86d`)
+
+- Walker honours `.gitignore` (ignore crate) + `--exclude`; `amem index pi-improved --purge` stored 869 own
+  files (crates 827, xtask 37, benchmarks 5, `_repos/` 0), 11,941 defs, 34,866 edges.
+- Graph after purge: 30,951 entities / 75,557 relations (was 159,548 / 483,700). code_impact returns
+  matched own symbols.
+
 ## Open work (ranked; register: `docs/ops/QUEUE-MASTER.md`)
 
 1. **Nightly verification (second night)**: the 2026-12-19 05:00-08:05 UTC run is the first with

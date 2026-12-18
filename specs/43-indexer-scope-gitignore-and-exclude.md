@@ -1,6 +1,6 @@
 # amem — spec-43: the code indexer walks the repo's own source, not gitignored clones
 
-#: depends=- status=ready block=-
+#: depends=- status=done block=-
 
 - **Project**: `/projects/amem`
 - **Authored**: 2026-12-18 from the Opus production-readiness review finding N5 (report 2.4) and the
@@ -57,3 +57,13 @@
 - `crates/codeidx/Cargo.toml`, `Cargo.toml`, `crates/codeidx/src/lib_parts/part01.rs` and `part03.rs`,
   `crates/core/src/code_index_parts/part01.rs`, `crates/server/src/config_parts/part01.rs`,
   `crates/server/src/code_cli.rs`, `crates/server/src/main.rs`, `docs/ops/MCP.md`, `docs/ops/QUEUE-MASTER.md`.
+
+## Live verification 2026-12-18 (deploy `0.1.0+ee3d86d`)
+
+- `amem index /podman/_projects/pi-improved --base-url http://10.10.10.217:7420 --repo pi-improved --purge`
+  → `files=869 defs=11941 symbols=12448 edges=34866 rows_written=59597 parse_ms=465 write_ms=1877`, rc 0.
+- `/v1/code/pi-improved/files`: 869 files — `_repos/` **0**, `crates/` 827, `xtask/` 37, `benchmarks/` 5.
+- `/v1/graph/stats` after the reindex: **30,951 entities / 75,557 relations** (was 159,548 / 483,700 with the
+  clones indexed); live_items 43,192, knowledge 4,043, telemetry 39,149.
+- `GET /v1/code/pi-improved/impact?file=crates/pii-abi/src/cap.rs&depth=2` → `report.matched`
+  non-empty (`pi-improved:crates/pii-abi/src/cap.rs::cap::CapKind`, …).
