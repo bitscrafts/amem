@@ -22,3 +22,19 @@
 {"gold_key": "cc0452-trabalho1-mrlm-ames-implementado-2026-09-23", "question": "Which dataset was used for the CC0452 MRLM homework?"}
 {"gold_key": "cc0459-submissao-kaggle-agente-4x4-2026-09-25", "question": "Which agent won on the CC0459 Kaggle submission?"}
 {"gold_key": "amem/ops/resume-handles-graphrag-intervention-2026-10-03", "question": "Where are the resume handles of the paused GraphRAG intervention?"}
+{"gold_key": "research/opus-review/brief-as-graph-2026-12-12", "question": "precisamos de uma analise do opus quanto ao amem receber melhor inform", "drawn": "traffic"}
+{"gold_key": "workspace/decisions/orki-pipeline-context-20261202", "question": "tambem precisamos planear em deixa esse processo totalmente otimizado", "drawn": "traffic"}
+{"gold_key": "workspace/decisions/amem-hosts-the-code-graph-20261202", "question": "nao entendi bem uso do amem atualmente esta ajudar poupar tokens antes", "drawn": "traffic"}
+{"gold_key": "workspace/research/outofbounds-stopped-the-blast-radius-20261206", "question": "sim avance com lista na ordem sugerida", "drawn": "traffic"}
+{"gold_key": "workspace/lessons/journal-replay-needs-versioned-codec-20261212", "question": "da lista de pendencias alguma com alguma severidade que valha pena imp", "drawn": "traffic"}
+{"gold_key": "decisions/queue-in-binary-no-scripts-2026-11-20", "question": "concordo com tudo levar em consideração que amem nao so devera traba", "drawn": "traffic"}
+{"gold_key": "research/ffn-on-fpga-part1", "question": "ci configured and running put badges on the readme", "drawn": "traffic"}
+{"gold_key": "2026-11-23/infra-scripts-live-in-workspace-not-orki", "question": "can see mentions to orki and it shouldnt also metioning lnx is not ben", "drawn": "traffic"}
+{"gold_key": "agent-memory/readme/architecture-at-a-glance/chunk-0000", "question": "also do an architectural analysis on the crates folder so ira ser publ", "drawn": "traffic"}
+{"gold_key": "workspace/decisions/ornith-runs-only-on-ik-llamacpp-20261211", "question": "ataque em ordem vamos torna lo production ready inicialmente gostaria", "drawn": "traffic"}
+{"gold_key": "architecture/plan-pass2", "question": "we are working on amem is it robust enought is it production ready", "drawn": "traffic"}
+{"gold_key": "findings/entity-extraction-works-graphrag-rs-ollama-cloud-2026-09-26", "question": "cargo check agent memory mcp sozinho sem entity graph continua falhar", "drawn": "traffic"}
+{"gold_key": "2026-11-23/storage-reorg-vg-root-podman", "question": "User attached file root hermes env", "drawn": "traffic"}
+{"gold_key": "synthesis/workspace/d1/gateway_status", "question": "novamente Hermes Gateway disconnected turn outcome is unknown Resume t", "drawn": "traffic"}
+{"gold_key": "synthesis/workspace/d1/classes_competicoes", "question": "Estou intervindo no amem mesmo agora aguarde", "drawn": "traffic"}
+{"gold_key": "research/thread-tweed-subghz-ip-mesh-2026", "question": "Thread goes long range with Tweed but what does it mean for Matter Mat", "drawn": "traffic"}
