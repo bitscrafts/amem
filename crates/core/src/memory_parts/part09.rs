@@ -237,6 +237,20 @@ impl MemoryService for AgentMemory {
         AgentMemory::entity_graph_topics(self).await
     }
 
+    #[cfg(feature = "code-index")]
+    async fn export_code_snapshot(
+        &self,
+        dst: &std::path::Path,
+        batch_rows: usize,
+    ) -> std::result::Result<crate::store::rebuild::ExportSummary, String> {
+        let code = std::sync::Arc::clone(&self.code);
+        let dst = dst.to_path_buf();
+        match tokio::task::spawn_blocking(move || code.export_snapshot(&dst, batch_rows)).await {
+            Ok(result) => result,
+            Err(e) => Err(format!("code export task failed: {e}")),
+        }
+    }
+
     #[cfg(feature = "entity-graph")]
     async fn graph_stats(&self) -> Result<crate::entity_graph_nav::GraphStats> {
         AgentMemory::graph_stats(self).await

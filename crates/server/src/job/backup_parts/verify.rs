@@ -32,6 +32,13 @@ async fn verify_generation(
     if dest.join("fulltext").is_dir() {
         let _ = copy_dir(&dest.join("fulltext"), &dir.join("fulltext"));
     }
+    // spec-51: restore code.redb alongside so the probe binary opens the split layout.
+    if dest.join(crate::job::backup_snapshot::CODE_FILE).is_file() {
+        let _ = std::fs::copy(
+            dest.join(crate::job::backup_snapshot::CODE_FILE),
+            dir.join(crate::job::backup_snapshot::CODE_FILE),
+        );
+    }
     let bin = env_str2("AMEM_BIN")
         .map(PathBuf::from)
         .or_else(|| std::env::current_exe().ok());
@@ -143,10 +150,28 @@ async fn verify_generation(
             return 3;
         }
     };
+    let code_matched = if manifest_text.contains("code_digest.") {
+        let code_computed = match deps.digester.digests(&dir.join(crate::job::backup_snapshot::CODE_FILE)) {
+            Ok(d) => d,
+            Err(e) => {
+                log_to(log, &format!("VERIFY FAILED: restored code digests unreadable: {e}"));
+                return 3;
+            }
+        };
+        match crate::job::backup_io::compare_code_digests(&manifest_text, &code_computed) {
+            Ok(n) => n,
+            Err(e) => {
+                log_to(log, &format!("VERIFY FAILED (code.redb): {e}"));
+                return 3;
+            }
+        }
+    } else {
+        0
+    };
     log_to(
         log,
         &format!(
-            "verify ok: {generation} restored and served (live_items={got}, manifest={want}, table_digests_matched={matched})"
+            "verify ok: {generation} restored and served (live_items={got}, manifest={want}, table_digests_matched={matched}, code_table_digests_matched={code_matched})"
         ),
     );
     let _ = (url, token);

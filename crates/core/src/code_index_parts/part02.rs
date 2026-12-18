@@ -2,7 +2,7 @@
 /// the delta (or nothing), and report. Both entry points end here.
 #[allow(clippy::too_many_arguments)]
 fn finish_index(
-    store: &RedbStore,
+    store: &dyn crate::store::code_graph::CodeGraphStore,
     repo: &str,
     previous: BTreeMap<String, CodeFileState>,
     facts: BTreeMap<String, FileFacts>,

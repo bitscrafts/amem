@@ -9,7 +9,6 @@ use crate::entity_graph::{
     RELATION_KIND_IMPORTS, RelationRecord, graph_key,
 };
 use crate::error::Result;
-use crate::store::RedbStore;
 
 /// The extractor's surface, re-exported so callers (server routes, CLI, tests) name one crate.
 pub use amem_codeidx::{walk_rust, walk_rust_with, FileFacts, WalkOptions, parse_rust, sha256_hex};
@@ -117,13 +116,13 @@ pub struct IndexReport {
 /// On the deployed topology the service lives on a host that cannot read the repositories, so the client
 /// ([`collect_updates`]) walks and parses where the files are and the server applies the facts
 /// ([`apply_file_facts`]) — both end in the same [`finish_index`], so the two paths cannot drift.
-pub fn index_repo(store: &RedbStore, root: &Path, repo: &str) -> Result<IndexReport> {
+pub fn index_repo(store: &dyn crate::store::code_graph::CodeGraphStore, root: &Path, repo: &str) -> Result<IndexReport> {
     index_repo_with(store, root, repo, &amem_codeidx::WalkOptions::default())
 }
 
 /// spec-43: index with an explicit walk configuration (gitignore respected, `--exclude` list).
 pub fn index_repo_with(
-    store: &RedbStore,
+    store: &dyn crate::store::code_graph::CodeGraphStore,
     root: &Path,
     repo: &str,
     walk: &amem_codeidx::WalkOptions,
@@ -304,7 +303,7 @@ pub fn tree_digest(files: &BTreeMap<String, String>, extractor: u32) -> String {
 /// already had stays, so resolution still runs over the WHOLE repo (that is what makes an incremental
 /// index equal to a full one for inbound edges).
 pub fn apply_file_facts(
-    store: &RedbStore,
+    store: &dyn crate::store::code_graph::CodeGraphStore,
     repo: &str,
     updates: &[FileFactsUpdate],
     deleted: &[String],
@@ -316,7 +315,7 @@ pub fn apply_file_facts(
 /// equals the stored one returns immediately (`skipped_write`, `source = "remote-digest-hit"`),
 /// skipping the CODE_FILES scan, the JSON decode and the graph build.
 pub fn apply_file_facts_digest(
-    store: &RedbStore,
+    store: &dyn crate::store::code_graph::CodeGraphStore,
     repo: &str,
     updates: &[FileFactsUpdate],
     deleted: &[String],

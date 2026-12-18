@@ -25,6 +25,9 @@ pub struct ExportRequest {
     pub dst: String,
     #[serde(default)]
     pub batch_rows: Option<usize>,
+    /// spec-51: `main` (default) or `code` (`code.redb`).
+    #[serde(default)]
+    pub store: Option<String>,
 }
 
 /// Pure path policy shared by the handler and its tests.
@@ -76,7 +79,18 @@ pub async fn store_export(
     let batch = req
         .batch_rows
         .unwrap_or(agent_memory_core::store::rebuild::DEFAULT_BATCH_ROWS);
-    match state.memory.export_snapshot(&dst, batch).await {
+    let exported = match req.store.as_deref().unwrap_or("main") {
+        "main" => state.memory.export_snapshot(&dst, batch).await,
+        "code" => state.memory.export_code_snapshot(&dst, batch).await,
+        other => {
+            return (
+                StatusCode::BAD_REQUEST,
+                format!("unknown store {other:?}: use `main` or `code`"),
+            )
+                .into_response();
+        }
+    };
+    match exported {
         Ok(summary) => Json(summary).into_response(),
         Err(reason) => (StatusCode::SERVICE_UNAVAILABLE, reason).into_response(),
     }

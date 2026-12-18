@@ -285,6 +285,28 @@ pub(crate) fn manifest_value(manifest: &Path, key: &str) -> Option<String> {
     })
 }
 
+/// spec-51: code-store manifest lines, `code_digest.<table>=<rows>:<sha256>` (same shape as the
+/// main store's lines, distinct prefix so the two files never collide in one manifest).
+pub fn code_digest_lines(digests: &TableDigests) -> Vec<String> {
+    digests
+        .iter()
+        .map(|(name, d)| format!("code_digest.{name}={}:{}", d.rows, d.sha256))
+        .collect()
+}
+
+/// Compare the manifest's `code_digest.*` lines against the digests of the restored `code.redb`.
+/// Returns `Ok(0)` when the manifest carries no code lines (legacy generations).
+pub fn compare_code_digests(manifest_text: &str, computed: &TableDigests) -> Result<usize, String> {
+    let plain: String = manifest_text
+        .lines()
+        .filter_map(|l| l.strip_prefix("code_").map(|rest| format!("{rest}\n")))
+        .collect();
+    if plain.is_empty() {
+        return Ok(0);
+    }
+    compare_digests(&plain, computed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

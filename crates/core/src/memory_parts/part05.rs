@@ -79,7 +79,8 @@ impl AgentMemory {
     ) -> Result<(std::collections::BTreeMap<String, String>, u32)> {
         let repo = repo.to_string();
         tokio::task::block_in_place(|| {
-            let states = self.store.code_files_for_repo(&repo)?;
+            use crate::store::code_graph::CodeGraphStore as _;
+            let states = self.code.code_files_for_repo(&repo)?;
             let oldest = states
                 .values()
                 .map(|s| s.extractor)
@@ -97,7 +98,10 @@ impl AgentMemory {
     #[cfg(feature = "code-index")]
     pub async fn code_purge(&self, repo: &str) -> Result<usize> {
         let repo = repo.to_string();
-        let n = tokio::task::block_in_place(|| self.store.purge_code_repo(&repo))?;
+        let n = tokio::task::block_in_place(|| {
+            use crate::store::code_graph::CodeGraphStore as _;
+            self.code.purge_code_repo(&repo)
+        })?;
         let _ = self.reload_entity_graph();
         Ok(n)
     }
@@ -119,7 +123,7 @@ impl AgentMemory {
             static CODE_APPLY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
             let _guard = CODE_APPLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             crate::code_index::apply_file_facts_digest(
-                &self.store,
+                self.code.as_ref(),
                 &repo,
                 &updates,
                 &deleted,

@@ -315,6 +315,9 @@ impl AgentMemory {
     #[cfg(feature = "entity-graph")]
     pub fn reload_entity_graph(&self) -> Result<usize> {
         let started = std::time::Instant::now();
+        #[cfg(feature = "code-index")]
+        let (entities, relations) = self.dump_entity_graph_all()?;
+        #[cfg(not(feature = "code-index"))]
         let (entities, relations) = self.store.dump_entity_graph()?;
         let n = entities.len();
         let generation = self.entity_snapshot().generation() + 1;

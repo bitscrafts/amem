@@ -150,3 +150,8 @@ refuses the backup (exit 2) — there is no hot-file fallback.
 job state logs in `AMEM_STATE_DIR` (default `$HOME/.local/state/amem`); `status` is `degraded` when
 a scheduled job failed or is stale. Job units declare `OnFailure=amem-alert.service`, which appends
 the failed-unit snapshot to `ALERTS.log` in the same state dir.
+
+**Code store split (spec-51):** the code graph lives in `code.redb` beside `agent-memory.redb`
+(one in-memory snapshot; `mentions` edges stay in the main store). `POST /v1/store/export` takes
+`"store": "main"|"code"`; `amem job backup` exports both (`code.redb` in each generation,
+`code_digest.*` manifest lines, verified by `--verify`).

@@ -14,6 +14,9 @@ use std::path::Path;
 
 use agent_memory_core::code_index::{self, IndexReport};
 use agent_memory_core::store::RedbStore;
+use agent_memory_core::store::code_graph::{CodeGraphStore, rebuild_mentions_split};
+use agent_memory_core::store::code_migration::migrate_code_rows;
+use agent_memory_core::store::code_store::CodeRedbStore;
 
 /// Index `path` into the store at `data_dir` (local) or into the service at `base_url` (remote).
 /// Returns the process exit code: 0 indexed, 2 bad usage or a failed call.
@@ -92,8 +95,20 @@ pub fn run(args: &IndexArgs<'_>) -> i32 {
             return 2;
         }
     };
+    // spec-51: code rows live in code.redb; migrate a legacy single-store layout first.
+    let code = match CodeRedbStore::open(data_dir) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("FATAL: cannot open code.redb in {data_dir:?}: {e}");
+            return 2;
+        }
+    };
+    if let Err(e) = migrate_code_rows(&store, &code) {
+        eprintln!("FATAL: code rows migration failed: {e}");
+        return 2;
+    }
     if purge {
-        match store.purge_code_repo(&repo_name) {
+        match code.purge_code_repo(&repo_name) {
             Ok(n) => eprintln!("purged: {n} stored code row(s) of `{repo_name}` removed (repair)"),
             Err(e) => {
                 eprintln!("FATAL: purge failed: {e}");
@@ -105,11 +120,11 @@ pub fn run(args: &IndexArgs<'_>) -> i32 {
         excludes: excludes.to_vec(),
         ..Default::default()
     };
-    match code_index::index_repo_with(&store, &root, &repo_name, &walk) {
+    match code_index::index_repo_with(&code, &root, &repo_name, &walk) {
         Ok(report) => {
             // The local path has no memory layer: rebuild the mentions bridge here, or a local index would
             // leave the bridge pointing at symbols it just removed (re-review item 6).
-            if let Err(e) = store.rebuild_mentions() {
+            if let Err(e) = rebuild_mentions_split(&store, &code) {
                 eprintln!("WARNING: mentions bridge not rebuilt: {e}");
             }
             print_report(&report, json);

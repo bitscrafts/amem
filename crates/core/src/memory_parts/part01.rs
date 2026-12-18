@@ -66,25 +66,12 @@ pub struct StoreStats {
     pub was_healed: bool,
 }
 
-/// Backend-agnostic memory service: the **only** interface that
-/// `agent-memory-server`, `agent-memory-mcp`, and
-/// `AgentMemoryClient` are permitted to depend on.
+/// Backend-agnostic memory service: the **only** interface `agent-memory-server`,
+/// `agent-memory-mcp` and `AgentMemoryClient` may depend on. REST/MCP hold
+/// `Arc<dyn MemoryService>`, so mocks/remote clients plug in without touching handlers.
 ///
-/// Mirrors [`AgentMemory`]'s entire public API so that:
-///
-/// - The REST and MCP layers hold `Arc<dyn MemoryService>` (never the
-///   concrete type), making them independently testable with mock
-///   implementations that don't need a real `redb` database, HNSW index,
-///   or tantivy index.
-/// - A future remote client ([`crate::client::AgentMemoryClient`]) can
-///   implement the same trait, allowing transparent local↔remote switching
-///   at startup without changing any handler code.
-///
-/// **Rule** (same as for [`crate::vector::VectorBackend`]):
-/// No module outside `memory.rs` may downcast, pattern-match, or otherwise
-/// depend on which concrete type implements this trait. New implementations
-/// (mock, remote client, etc.) only need to implement this trait and be
-/// wired into the callers' construction code.
+/// **Rule** (same as for [`crate::vector::VectorBackend`]): no module outside `memory.rs`
+/// may downcast or otherwise depend on the concrete implementation.
 #[async_trait::async_trait]
 pub trait MemoryService: Send + Sync {
     /// Store (or overwrite) a memory insight. See [`AgentMemory::store_insight`].
@@ -196,6 +183,15 @@ pub trait MemoryService: Send + Sync {
         _batch_rows: usize,
     ) -> std::result::Result<crate::store::rebuild::ExportSummary, String> {
         Err("export_snapshot is not supported by this service implementation".to_string())
+    }
+
+    /// spec-51: as `export_snapshot`, for `code.redb`.
+    async fn export_code_snapshot(
+        &self,
+        _dst: &std::path::Path,
+        _batch_rows: usize,
+    ) -> std::result::Result<crate::store::rebuild::ExportSummary, String> {
+        Err("export_code_snapshot is not supported by this service implementation".to_string())
     }
 
     /// Live-store identity and content snapshot for observability

@@ -30,6 +30,9 @@ pub struct AgentMemory {
     /// `dump_entity_graph()` per request (full scan + bincode decode of ENTITY/RELATION);
     /// measured 0.89 s graph-context, 0.76 s graph-lane. Read through `entity_snapshot()`;
     /// swapped whole by `reload_entity_graph()`, never mutated in place.
+    #[cfg(feature = "code-index")]
+    /// spec-51: the code graph in its own redb, opened alongside the main store.
+    code: std::sync::Arc<crate::store::code_store::CodeRedbStore>,
     #[cfg(feature = "entity-graph")]
     entity_snapshot: std::sync::RwLock<std::sync::Arc<crate::entity_snapshot::EntityGraphSnapshot>>,
     /// Active embedding model.
@@ -351,10 +354,17 @@ impl AgentMemory {
             }
         }
 
+        // spec-51: open code.redb and split legacy code rows out of the main store (one time).
+        #[cfg(feature = "code-index")]
+        let code = open_code_store_and_migrate(&data_dir, &store)?;
         // spec-34: decode the entity graph ONCE, here, so no request pays a table scan.
         #[cfg(feature = "entity-graph")]
         let entity_snapshot = {
             let started = std::time::Instant::now();
+            #[cfg(feature = "code-index")]
+            let (entities, relations) =
+                tokio::task::block_in_place(|| load_entity_graph_merged(&store, &code))?;
+            #[cfg(not(feature = "code-index"))]
             let (entities, relations) = tokio::task::block_in_place(|| store.dump_entity_graph())?;
             let n = entities.len();
             let r = relations.len();
@@ -395,6 +405,8 @@ impl AgentMemory {
             Self {
                 index_phase: std::sync::atomic::AtomicU8::new(if defer_rebuild { 0 } else { 1 }),
                 graph_enabled,
+                #[cfg(feature = "code-index")]
+                code,
                 #[cfg(feature = "entity-graph")]
                 entity_snapshot,
                 store,

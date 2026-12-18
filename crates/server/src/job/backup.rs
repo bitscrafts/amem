@@ -12,7 +12,7 @@ use crate::job::backup_io::{
     FileCopier, SpaceProbe, StdSparseCopier, UnixStatvfsProbe, copy_dir, dir_size, human_size,
     manifest_value, set_mode, sha256_file, space_guard,
 };
-use crate::job::backup_snapshot::{HttpSnapshotSource, SnapshotSource};
+use crate::job::backup_snapshot::{CODE_FILE, HttpSnapshotSource, SnapshotSource, export_both};
 use agent_memory_core::store::table_digest::RedbTableDigester;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -256,27 +256,19 @@ pub async fn run_with(args: Args, deps: &Deps<'_>) -> i32 {
     set_mode(&dest, 0o700);
     // spec-47 (DEF-058): the store file comes from a consistent online export (one read
     // transaction inside the service), never from copying the live file while it is written.
-    let snapshot_info = match deps.snapshot.snapshot(&dest.join("agent-memory.redb")) {
-        Ok(i) => i,
-        Err(e) => {
-            log_to(
-                &log,
-                &format!("ERROR: consistent snapshot export failed: {e}"),
-            );
-            return 2;
-        }
-    };
+    // spec-51: both stores (main + code.redb) come from consistent online exports and are digested.
+    let (snapshot_info, digests, code_digests) =
+        match export_both(deps.snapshot, deps.digester, &dest) {
+            Ok(v) => v,
+            Err(e) => {
+                log_to(
+                    &log,
+                    &format!("ERROR: consistent snapshot export failed: {e}"),
+                );
+                return 2;
+            }
+        };
     let _ = &deps.copier; // kept in Deps for the trait seam; backup no longer raw-copies the store
-    let digests = match deps.digester.digests(&dest.join("agent-memory.redb")) {
-        Ok(d) => d,
-        Err(e) => {
-            log_to(
-                &log,
-                &format!("ERROR: table digest of the copy failed: {e}"),
-            );
-            return 2;
-        }
-    };
     if data_dir.join("fulltext").is_dir()
         && copy_dir(&data_dir.join("fulltext"), &dest.join("fulltext")).is_err()
     {
@@ -312,8 +304,12 @@ pub async fn run_with(args: Args, deps: &Deps<'_>) -> i32 {
     manifest.push_str(&format!("redb_bytes={redb_bytes}\n"));
     manifest.push_str(&format!("redb_allocated_bytes={allocated}\n"));
     manifest.push_str(&format!("redb_copy_written_bytes={export_bytes}\n"));
-    manifest.push_str("snapshot=service-export\n");
+    manifest.push_str("snapshot=service-export\ncode_snapshot=service-export\n");
     for line in crate::job::backup_io::digest_lines(&digests) {
+        manifest.push_str(&line);
+        manifest.push('\n');
+    }
+    for line in crate::job::backup_io::code_digest_lines(&code_digests) {
         manifest.push_str(&line);
         manifest.push('\n');
     }
@@ -324,7 +320,8 @@ pub async fn run_with(args: Args, deps: &Deps<'_>) -> i32 {
         "# restore: copy agent-memory.redb + fulltext/ + llm-config.json back into a data dir.\n",
     );
     manifest.push_str("# --- checksums ---\n");
-    let mut files: Vec<PathBuf> = vec![PathBuf::from("agent-memory.redb")];
+    let mut files: Vec<PathBuf> =
+        vec![PathBuf::from("agent-memory.redb"), PathBuf::from(CODE_FILE)];
     if dest.join("llm-config.json").is_file() {
         files.push(PathBuf::from("llm-config.json"));
     }

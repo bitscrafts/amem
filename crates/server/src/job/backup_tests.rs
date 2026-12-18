@@ -21,8 +21,15 @@ struct LocalSnapshot {
     src: std::path::PathBuf,
 }
 impl SnapshotSource for LocalSnapshot {
-    fn snapshot(&self, dst: &Path) -> Result<SnapshotInfo, String> {
-        std::fs::copy(&self.src, dst).map_err(|e| format!("copy: {e}"))?;
+    fn snapshot(&self, dst: &Path, code: bool) -> Result<SnapshotInfo, String> {
+        if code {
+            // An empty code.redb beside the main store (the test store predates the split).
+            let dir = dst.parent().ok_or("dst has no parent")?;
+            let _cs = agent_memory_core::store::code_store::CodeRedbStore::open(dir)
+                .map_err(|e| format!("code store: {e}"))?;
+        } else {
+            std::fs::copy(&self.src, dst).map_err(|e| format!("copy: {e}"))?;
+        }
         let d = RedbTableDigester.digests(dst)?;
         Ok(SnapshotInfo {
             items_rows: d.get("items").map(|t| t.rows).unwrap_or(0),
@@ -144,6 +151,11 @@ async fn snapshot_writes_store_manifest_and_refuses_missing_store() {
         "live_items is the snapshot's own items rows (empty seeded store): {manifest}"
     );
     assert!(manifest.contains("snapshot=service-export"), "{manifest}");
+    assert!(
+        manifest.contains("code_snapshot=service-export"),
+        "{manifest}"
+    );
+    assert!(manifest.contains("code_digest.entity=0:"), "{manifest}");
     assert!(manifest.contains("build_id=unknown"), "{manifest}");
     // spec-41: sparse copy + per-table digests recorded on the copy.
     assert!(manifest.contains("redb_allocated_bytes="), "{manifest}");
