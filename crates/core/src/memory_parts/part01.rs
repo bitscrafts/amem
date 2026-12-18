@@ -257,6 +257,17 @@ pub trait MemoryService: Send + Sync {
         ))
     }
 
+    /// NEED-021: code-symbol search over the snapshot (pure `code_impact::symbol_search`).
+    #[cfg(feature = "code-index")]
+    async fn code_symbols(&self, _q: &str, _repo: Option<&str>, _limit: usize) -> Result<crate::code_impact::SymbolSearch> {
+        Err(crate::error::Error::Unsupported("code_symbols: no code index".into()))
+    }
+    /// NEED-021: direct + transitive callers of a code symbol (incoming `calls` edges).
+    #[cfg(feature = "code-index")]
+    async fn code_callers(&self, _s: &str, _repo: Option<&str>, _depth: u8, _limit: usize) -> Result<Option<crate::code_impact::ImpactReport>> {
+        Err(crate::error::Error::Unsupported("code_callers: no code index".into()))
+    }
+
     /// spec-33 (F4): the stored code-index facts' hashes for `repo` — `path -> sha256`. The client uses
     /// this to send only the files whose hash changed.
     #[cfg(feature = "code-index")]

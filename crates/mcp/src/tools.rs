@@ -33,4 +33,5 @@ include!("tools_parts/part01.rs");
 include!("tools_parts/part02.rs");
 include!("tools_parts/part03.rs");
 include!("tools_parts/part04.rs");
+include!("tools_parts/part06.rs");
 include!("tools_parts/part05.rs");

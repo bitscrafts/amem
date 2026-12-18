@@ -54,6 +54,35 @@ pub struct CodeRepoInput {
     pub repo: String,
 }
 
+/// Input for the `code_symbols` tool (NEED-021): name-substring search over code symbols.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct CodeSymbolsInput {
+    /// Symbol name substring (case-insensitive), e.g. `backup` or `run`.
+    pub query: String,
+    /// Optional repo name to scope the search (e.g. `amem`).
+    #[serde(default)]
+    pub repo: Option<String>,
+    /// Maximum matches (default 10, bounded).
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// Input for the `code_callers` and `code_impact` tools (NEED-021).
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct CodeCallersInput {
+    /// Symbol name (exact, or short name `::leaf` / `.leaf` suffix resolved within `repo`).
+    pub symbol: String,
+    /// Optional repo scope.
+    #[serde(default)]
+    pub repo: Option<String>,
+    /// Caller-walk depth: 1 = direct callers only (default 2, max 5).
+    #[serde(default)]
+    pub depth: Option<u8>,
+    /// Maximum callers reported (default 50, max 200).
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
 /// Input for `code_facts` (mirrors `POST /v1/code/:repo/facts`).
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct CodeFactsInput {
@@ -92,6 +121,8 @@ impl AgentMemoryTools {
         let tool_router = tool_router + Self::tool_router_graph();
         #[cfg(feature = "code-index")]
         let tool_router = tool_router + Self::tool_router_code();
+        #[cfg(feature = "code-index")]
+        let tool_router = tool_router + Self::tool_router_code_query();
         Self {
             memory,
             bearer_token,

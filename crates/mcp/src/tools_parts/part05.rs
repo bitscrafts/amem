@@ -408,8 +408,8 @@ mod tests {
         let tools = AgentMemoryTools::new(memory, None);
         let names = tools.registered_tool_names();
         #[cfg(all(feature = "entity-graph", feature = "code-index"))]
-        assert_eq!(names.len(), 19, "expected 19 registered tools with both features on, got {names:?}");
-        for expected in ["get_item", "delete_item", "related_memory"] {
+        assert_eq!(names.len(), 22, "expected 22 registered tools with both features on, got {names:?}");
+        for expected in ["get_item", "delete_item", "related_memory", "code_symbols", "code_callers", "code_impact"] {
             assert!(names.contains(&expected.to_string()), "missing {expected} in {names:?}");
         }
         use rmcp::ServerHandler as _;

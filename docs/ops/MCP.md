@@ -38,12 +38,13 @@ curl -s -X POST http://127.0.0.1:7420/mcp -H "Authorization: Bearer $TOKEN" \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
 ```
 
-## 2. The 19 tools
+## 2. The 22 tools
 
 Tools are grouped in `crates/mcp/src/tools.rs` into three feature-gated routers: `core_tools`
 (always), `graph_tools` (`entity-graph`), `code_tools` (`code-index` — implies `entity-graph`).
 The server's default features are `entity-graph` + `code-index`, so the deployed binary exposes
-all 19. With both features off the surface has only the core set.
+all 22. 16 were live before 2026-12-17; `get_item`/`delete_item`/`related_memory` (DEF-046) and
+`code_symbols`/`code_callers`/`code_impact` (NEED-021) completed the surface. With both features off the surface has only the core set.
 
 | group | tool | purpose |
 |---|---|---|
@@ -66,6 +67,9 @@ all 19. With both features off the surface has only the core set.
 | code | `code_files` | indexed files for a repo (with state) |
 | code | `code_facts` | get/post file facts for a repo (remote indexing; tree-digest short-circuit) |
 | code | `code_purge` | remove one repo's code graph data |
+| code | `code_symbols` | search `CODE_SYMBOL` entities by name substring (optional repo, bounded) |
+| code | `code_callers` | direct + transitive incoming `calls` edges of a symbol, depth/limit bounded |
+| code | `code_impact` | same closure with depth 3 default + `affected_files` (impact radius) |
 
 (REST equivalents exist for each: see the endpoints table in `README.md` and
 `crates/server/README.md`; the MCP mirror was closed in NEED-015.)

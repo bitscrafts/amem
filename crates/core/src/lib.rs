@@ -59,6 +59,7 @@
 //! See this crate's `../CLAUDE.md` for the full statement of this
 //! constraint.
 
+pub mod code_impact;
 #[cfg(feature = "code-index")]
 pub mod code_index;
 pub mod condense;

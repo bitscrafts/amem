@@ -21,6 +21,27 @@ impl MemoryService for AgentMemory {
     }
 
     #[cfg(feature = "code-index")]
+    async fn code_symbols(
+        &self,
+        query: &str,
+        repo: Option<&str>,
+        limit: usize,
+    ) -> Result<crate::code_impact::SymbolSearch> {
+        AgentMemory::code_symbols(self, query, repo, limit).await
+    }
+
+    #[cfg(feature = "code-index")]
+    async fn code_callers(
+        &self,
+        symbol: &str,
+        repo: Option<&str>,
+        depth: u8,
+        limit: usize,
+    ) -> Result<Option<crate::code_impact::ImpactReport>> {
+        AgentMemory::code_callers(self, symbol, repo, depth, limit).await
+    }
+
+    #[cfg(feature = "code-index")]
     async fn code_index_apply(
         &self,
         repo: &str,
@@ -171,6 +192,36 @@ impl MemoryService for AgentMemory {
         lane: crate::graph_retrieval::LaneConfig,
     ) -> Result<GraphLaneOutcome> {
         AgentMemory::graph_lane_retrieve_with(self, query, k, lane).await
+    }
+}
+
+#[cfg(all(feature = "code-index", feature = "entity-graph"))]
+impl AgentMemory {
+    /// NEED-021: search CODE_SYMBOL entities in the snapshot (pure `code_impact::symbol_search`).
+    pub async fn code_symbols(
+        &self,
+        query: &str,
+        repo: Option<&str>,
+        limit: usize,
+    ) -> Result<crate::code_impact::SymbolSearch> {
+        let snap = self.entity_snapshot();
+        Ok(tokio::task::block_in_place(|| {
+            crate::code_impact::symbol_search(snap.entities(), query, repo, limit)
+        }))
+    }
+
+    /// NEED-021: callers (direct + transitive `calls` edges) of a code symbol.
+    pub async fn code_callers(
+        &self,
+        symbol: &str,
+        repo: Option<&str>,
+        depth: u8,
+        limit: usize,
+    ) -> Result<Option<crate::code_impact::ImpactReport>> {
+        let snap = self.entity_snapshot();
+        Ok(tokio::task::block_in_place(|| {
+            crate::code_impact::impact(snap.entities(), snap.relations(), symbol, repo, depth, limit)
+        }))
     }
 }
 
