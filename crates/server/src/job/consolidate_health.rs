@@ -179,6 +179,8 @@ pub fn run(args: Args) -> i32 {
     let c = parse_counters(&line);
     let recognized = [
         "llm_calls",
+        "llm_budget_skipped",
+        "llm_deadline_hit",
         "validated",
         "call_failures",
         "unparseable",

@@ -39,6 +39,8 @@ fn mcp_and_rest_option_sets_match() {
         rescore_importance: Some(true),
         infer_types: Some(true),
         synthesise: Some(true),
+        llm_max_calls: Some(42),
+        llm_deadline_secs: Some(90),
         llm_config: Some(LlmConfigInput {
             base_url: "http://ollama.test:11434".into(),
             model: "test-model".into(),
@@ -77,6 +79,8 @@ fn mcp_and_rest_option_sets_match() {
         "llm_config",
         "disable_llm",
         "evict_archived",
+        "llm_max_calls",
+        "llm_deadline_secs",
     ];
     for field in expected {
         assert!(
@@ -98,10 +102,14 @@ fn mcp_and_rest_option_sets_match() {
         Some(1.5),
         "REST wire contract: fields deserialize unchanged"
     );
+    assert_eq!(rest_dto.llm_max_calls, Some(42));
+    assert_eq!(rest_dto.llm_deadline_secs, Some(90));
 
     // The shared mapping carries every option into ConsolidateOptions.
     let opts: ConsolidateOptions = input.into_core_options();
     assert_eq!(opts.half_life_days, 1.5);
+    assert_eq!(opts.llm_max_calls, Some(42));
+    assert_eq!(opts.llm_deadline_secs, Some(90));
     assert_eq!(opts.decay_floor, 0.1);
     assert_eq!(opts.max_decay_archive_fraction, 0.03);
     assert_eq!(opts.archive_grace_days, 2.5);

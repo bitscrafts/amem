@@ -7,6 +7,8 @@ use serde_json::Value;
 
 pub const DEFAULT_OPTS: &str =
     r#"{"rescore_importance":true,"infer_types":true,"archive_grace_days":365,"synthesise":true}"#;
+pub const DEFAULT_LLM_MAX_CALLS: usize = 150;
+pub const DEFAULT_LLM_DEADLINE_SECS: u64 = 1200;
 const DEFAULT_KEEP: usize = 4;
 const DEFAULT_ERROR_BODY_KEEP: usize = 10;
 const LOG_NAME: &str = "consolidation.log";
@@ -176,6 +178,28 @@ fn push_field(parts: &mut Vec<String>, k: &str, v: Option<&Value>) {
     }
 }
 
+/// DEF-052 pure helper: merge the job's LLM budget defaults into the request options without
+/// overriding an explicit value from `AMEM_CONSOLIDATE_OPTS`.
+pub fn with_llm_budget_defaults(
+    mut opts: Value,
+    max_calls_env: Option<&str>,
+    deadline_env: Option<&str>,
+) -> Value {
+    let max_calls: usize = max_calls_env
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(DEFAULT_LLM_MAX_CALLS);
+    let deadline: u64 = deadline_env
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(DEFAULT_LLM_DEADLINE_SECS);
+    if let Some(obj) = opts.as_object_mut() {
+        obj.entry("llm_max_calls".to_string())
+            .or_insert(Value::from(max_calls));
+        obj.entry("llm_deadline_secs".to_string())
+            .or_insert(Value::from(deadline));
+    }
+    opts
+}
+
 fn summary_fields(report: &Value) -> String {
     let mut parts: Vec<String> = Vec::new();
     push_field(&mut parts, "live", report.get("live_items"));
@@ -199,6 +223,8 @@ fn summary_fields(report: &Value) -> String {
         ("plans_inbox", "plans_held_inbox"),
         ("merge_synth_failed", "plans_merge_synthesis_failed"),
         ("llm_calls", "llm_calls_made"),
+        ("llm_budget_skipped", "llm_budget_skipped"),
+        ("llm_deadline_hit", "llm_deadline_hit"),
         ("candidates", "conflict_candidates_evaluated"),
         ("capped", "conflict_candidates_capped"),
         ("lane_overflow", "conflict_candidates_overflow"),
@@ -282,15 +308,30 @@ pub async fn run(args: Args) -> i32 {
     rotate(&log, keep);
     rotate(&summary, keep);
 
-    let opts = std::env::var("AMEM_CONSOLIDATE_OPTS").unwrap_or_else(|_| DEFAULT_OPTS.to_string());
-    if serde_json::from_str::<Value>(&opts).is_err() {
-        let _ = append_line(
-            &summary,
-            &format!("{} ERROR: AMEM_CONSOLIDATE_OPTS is not JSON", now_utc()),
-        );
-        eprintln!("AMEM_CONSOLIDATE_OPTS is not valid JSON; consolidation NOT attempted");
-        return 2;
-    }
+    let opts_env =
+        std::env::var("AMEM_CONSOLIDATE_OPTS").unwrap_or_else(|_| DEFAULT_OPTS.to_string());
+    let opts_val: Value = match serde_json::from_str(&opts_env) {
+        Ok(v) => v,
+        Err(_) => {
+            let _ = append_line(
+                &summary,
+                &format!("{} ERROR: AMEM_CONSOLIDATE_OPTS is not JSON", now_utc()),
+            );
+            eprintln!("AMEM_CONSOLIDATE_OPTS is not valid JSON; consolidation NOT attempted");
+            return 2;
+        }
+    };
+    // DEF-052: bound the nightly LLM pass so it finishes before the 1800 s POST timeout.
+    let opts = with_llm_budget_defaults(
+        opts_val,
+        std::env::var("AMEM_CONSOLIDATE_LLM_MAX_CALLS")
+            .ok()
+            .as_deref(),
+        std::env::var("AMEM_CONSOLIDATE_LLM_DEADLINE_SECS")
+            .ok()
+            .as_deref(),
+    )
+    .to_string();
     let url = args.url.trim_end_matches('/').to_string();
     let token = resolve_token(args.token.as_deref());
     let mut headers = reqwest::header::HeaderMap::new();

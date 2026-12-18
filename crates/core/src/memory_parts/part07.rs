@@ -101,6 +101,12 @@ impl AgentMemory {
             }
         };
 
+        // DEF-052: install the pass budget on the enhancer before any LLM work starts.
+        #[cfg(feature = "llm")]
+        if let Some(e) = &enhancer_opt {
+            e.set_budget(opts.llm_max_calls, opts.llm_deadline_secs);
+        }
+
         // spec-07 R15: `opts.synthesise` without a usable LLM enhancer is a
         // config error, returned BEFORE any step runs (no flush, no free-fn
         // call) — so a caller that hits this sees the store completely
@@ -149,6 +155,13 @@ impl AgentMemory {
                 .map(|e| e as &dyn crate::llm::validator::ConsolidationEnhancer),
         )
         .await?;
+
+        // DEF-052: budget counters from the enhancement pass (Steps 1-4).
+        #[cfg(feature = "llm")]
+        if let Some(e) = &enhancer_opt {
+            report.llm_budget_skipped = e.skipped_llm_calls();
+            report.llm_deadline_hit = e.deadline_hit();
+        }
 
         // Register C68: `crate::consolidate::apply_merge` has no embedder,
         // so an LLM `merge` plan rewrote the canonical key's `redb` record
@@ -260,6 +273,8 @@ impl AgentMemory {
                 .await;
             report.llm_calls_made =
                 crate::llm::validator::ConsolidationEnhancer::calls_made(enhancer);
+            report.llm_budget_skipped = enhancer.skipped_llm_calls();
+            report.llm_deadline_hit = report.llm_deadline_hit || enhancer.deadline_hit();
             match synth_result {
                 Ok(synth_report) => report.synthesis = synth_report,
                 Err(e) => {

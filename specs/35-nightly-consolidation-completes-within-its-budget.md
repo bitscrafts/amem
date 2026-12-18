@@ -53,8 +53,8 @@
 
 ## Exit criteria
 
-- [ ] `cargo test -p agent-memory-core --test integration_consolidate_budget 2>&1 | grep -q 'test result: ok. 3 passed'`
-- [ ] `cargo test -p agent-memory-server --lib job::consolidate_tests 2>&1 | grep -q 'job_defaults_set_llm_budget_without_overriding_explicit_opts'`
+- [ ] `cargo test -p agent-memory-core --features llm --test integration_consolidate_budget 2>&1 | grep -q 'test result: ok. 3 passed'`
+- [ ] `cargo test -p agent-memory-server --lib job::consolidate::tests 2>&1 | grep -q 'job_defaults_set_llm_budget_without_overriding_explicit_opts'`
 - [ ] `cargo test -p agent-memory-server --lib job::consolidate_health 2>&1 | grep -q 'consolidate_health_accepts_summary_with_llm_budget_counters'`
 - [ ] `grep -n 'llm_max_calls' crates/core/src/consolidate_parts/part01.rs crates/server/src/job/consolidate.rs | grep -c 'llm_max_calls' | grep -qv '^0$'`
 - [ ] `cargo clippy --workspace --all-targets --all-features 2>&1 | grep -q 'Finished'` (zero warnings via the gate)

@@ -141,3 +141,8 @@ curl -s http://127.0.0.1:7420/v1/health
 | health says ok but graph empty | `AGENT_MEMORY_ENTITY_GRAPH` unset in the unit, or the binary was built without `entity-graph` — the gate's `features` task exists for exactly this |
 | timers not firing | `systemctl --user list-timers --all`; lingering enabled (`loginctl show-user <user> -p Linger`); `systemd-analyze calendar "<expr>"` |
 | disk full (`ENOSPC`) | see the disk notes in `QUEUE-MASTER` (2026-12-16 incident); the store must not be written while the volume is at 100 % |
+
+`amem job consolidate` bounds the LLM pass (DEF-052): `AMEM_CONSOLIDATE_LLM_MAX_CALLS`
+(default 150) and `AMEM_CONSOLIDATE_LLM_DEADLINE_SECS` (default 1200) are injected into the request
+options unless `AMEM_CONSOLIDATE_OPTS` sets them explicitly; steps skipped by the budget are
+counted (`llm_budget_skipped`, `llm_deadline_hit`) and deterministic steps still run.

@@ -218,3 +218,24 @@ fn job_consolidate_parses_without_a_data_dir() {
 fn resolve_token_prefers_the_argument() {
     assert_eq!(resolve_token(Some(" abc ")).as_deref(), Some("abc"));
 }
+
+#[test]
+fn job_defaults_set_llm_budget_without_overriding_explicit_opts() {
+    use serde_json::json;
+    // absent -> defaults injected (150 calls, 1200 s deadline)
+    let v = with_llm_budget_defaults(json!({"synthesise": true}), None, None);
+    assert_eq!(v["llm_max_calls"], json!(DEFAULT_LLM_MAX_CALLS));
+    assert_eq!(v["llm_deadline_secs"], json!(DEFAULT_LLM_DEADLINE_SECS));
+    // env overrides the defaults
+    let v = with_llm_budget_defaults(json!({}), Some("7"), Some("60"));
+    assert_eq!(v["llm_max_calls"], json!(7));
+    assert_eq!(v["llm_deadline_secs"], json!(60));
+    // explicit values in AMEM_CONSOLIDATE_OPTS win over env and defaults
+    let v = with_llm_budget_defaults(
+        json!({"llm_max_calls": 0, "llm_deadline_secs": 5}),
+        Some("99"),
+        Some("999"),
+    );
+    assert_eq!(v["llm_max_calls"], json!(0));
+    assert_eq!(v["llm_deadline_secs"], json!(5));
+}

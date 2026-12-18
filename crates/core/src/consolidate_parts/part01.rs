@@ -151,6 +151,15 @@ pub struct ConsolidateOptions {
     /// is `max(1, floor(live * fraction))`; when it is reached the step stops and logs a warning
     /// naming the cap. `0.0` disables the cap (only for an explicit full sweep).
     pub max_decay_archive_fraction: f64,
+
+    /// DEF-052: total LLM calls allowed in one consolidation pass (`None` = unbounded legacy).
+    /// When reached, remaining LLM-dependent steps are skipped and counted in
+    /// `ConsolidationReport::llm_budget_skipped`; deterministic steps still run.
+    pub llm_max_calls: Option<usize>,
+
+    /// DEF-052: wall-clock deadline (seconds from pass start) after which no new LLM call is
+    /// started (`None` = no deadline). Sets `ConsolidationReport::llm_deadline_hit` when hit.
+    pub llm_deadline_secs: Option<u64>,
 }
 
 impl Default for ConsolidateOptions {
@@ -172,6 +181,8 @@ impl Default for ConsolidateOptions {
             disable_llm: false,
             evict_archived: false,
             max_decay_archive_fraction: 0.02,
+            llm_max_calls: None,
+            llm_deadline_secs: None,
         }
     }
 }
@@ -235,6 +246,12 @@ pub struct ConsolidationReport {
     pub conflict_plans: Vec<ConflictResolutionPlan>,
     /// Number of Ollama API calls made during this consolidation run.
     pub llm_calls_made: usize,
+    /// DEF-052: LLM-eligible steps skipped because the call budget or the deadline ran out.
+    #[serde(default)]
+    pub llm_budget_skipped: usize,
+    /// DEF-052: true when the wall-clock deadline stopped at least one LLM call.
+    #[serde(default)]
+    pub llm_deadline_hit: bool,
     /// Number of items moved from `ITEMS` into `ARCHIVE` this run (due to
     /// decayed importance falling below `decay_floor`, or as a result of a
     /// merge).

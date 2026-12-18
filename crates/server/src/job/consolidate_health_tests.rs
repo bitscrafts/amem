@@ -125,3 +125,20 @@ fn baseline_flag_records_without_alerting() {
     assert!(log.contains("baseline recorded (no alert)"), "{log}");
     assert!(!log.contains("ALERT"));
 }
+
+#[test]
+fn consolidate_health_accepts_summary_with_llm_budget_counters() {
+    let tmp = dir_with_summary(
+        "2026-12-18T05:10:00Z validated=3 llm_calls=2 llm_budget_skipped=3 llm_deadline_hit=1 lint_issues=0",
+    );
+    let code = run(Args {
+        state_dir: Some(tmp.path().to_path_buf()),
+        baseline: false,
+    });
+    assert_eq!(
+        code, 0,
+        "a budget/deadline hit is visible in the counters, not an alert"
+    );
+    let log = std::fs::read_to_string(tmp.path().join("consolidate-health.log")).unwrap();
+    assert!(log.contains("ok: validated=3"), "{log}");
+}

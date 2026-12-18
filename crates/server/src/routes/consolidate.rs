@@ -46,6 +46,10 @@ pub struct ConsolidationReportDto {
     pub conflict_plans: Vec<agent_memory_core::ConflictResolutionPlan>,
     /// Total Ollama API calls made during this run.
     pub llm_calls_made: usize,
+    /// DEF-052: LLM-eligible steps skipped by the call budget or the deadline.
+    pub llm_budget_skipped: usize,
+    /// DEF-052: true when the wall-clock deadline stopped at least one LLM call.
+    pub llm_deadline_hit: bool,
     /// Items archived (soft-deleted) this run.
     pub memories_archived: usize,
     pub memories_pinned_skipped: usize,
@@ -156,6 +160,8 @@ impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
             validation_unparseable: report.validation_unparseable,
             conflict_plans: report.conflict_plans,
             llm_calls_made: report.llm_calls_made,
+            llm_budget_skipped: report.llm_budget_skipped,
+            llm_deadline_hit: report.llm_deadline_hit,
             memories_archived: report.memories_archived,
             memories_hard_deleted: report.memories_hard_deleted,
             memories_pinned_skipped: report.memories_pinned_skipped,

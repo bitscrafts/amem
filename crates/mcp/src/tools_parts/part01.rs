@@ -222,6 +222,12 @@ pub struct ConsolidateMemoryInput {
     /// `archive_grace_days`.
     #[serde(default)]
     pub evict_archived: Option<bool>,
+    /// DEF-052: total LLM calls allowed in this pass (absent = unbounded legacy).
+    #[serde(default)]
+    pub llm_max_calls: Option<usize>,
+    /// DEF-052: wall-clock deadline in seconds from pass start (absent = none).
+    #[serde(default)]
+    pub llm_deadline_secs: Option<u64>,
 }
 
 /// Wire-format input for a per-request LLM configuration override,
@@ -370,6 +376,8 @@ impl ConsolidateMemoryInput {
             #[cfg(feature = "llm")]
             disable_llm: self.disable_llm.unwrap_or(false),
             evict_archived: self.evict_archived.unwrap_or(d.evict_archived),
+            llm_max_calls: self.llm_max_calls.or(d.llm_max_calls),
+            llm_deadline_secs: self.llm_deadline_secs.or(d.llm_deadline_secs),
         }
     }
 }

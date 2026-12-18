@@ -1,5 +1,6 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::Instant;
 
 use async_trait::async_trait;
 use tokio::sync::Semaphore;
@@ -300,6 +301,13 @@ pub struct LlmEnhancer {
     synthesiser: Arc<MergeSynthesiser>,
     semaphore: Arc<Semaphore>,
     calls: Arc<AtomicUsize>,
+    /// DEF-052 budget: max total calls in this pass (usize::MAX = unbounded).
+    max_calls: AtomicUsize,
+    /// DEF-052 budget: wall-clock deadline in seconds from `started` (u64::MAX = none).
+    deadline_secs: AtomicU64,
+    started: Instant,
+    skipped: AtomicUsize,
+    deadline_hit: AtomicBool,
 }
 
 impl LlmEnhancer {
@@ -314,7 +322,43 @@ impl LlmEnhancer {
             synthesiser: Arc::new(MergeSynthesiser::new(config)?),
             semaphore: Arc::new(Semaphore::new(max_concurrent)),
             calls: Arc::new(AtomicUsize::new(0)),
+            max_calls: AtomicUsize::new(usize::MAX),
+            deadline_secs: AtomicU64::new(u64::MAX),
+            started: Instant::now(),
+            skipped: AtomicUsize::new(0),
+            deadline_hit: AtomicBool::new(false),
         })
+    }
+
+    /// DEF-052: install the pass budget. Must be called before any LLM call is made.
+    pub fn set_budget(&self, max_calls: Option<usize>, deadline_secs: Option<u64>) {
+        self.max_calls.store(max_calls.unwrap_or(usize::MAX), Ordering::Relaxed);
+        self.deadline_secs
+            .store(deadline_secs.unwrap_or(u64::MAX), Ordering::Relaxed);
+    }
+
+    /// True when one more LLM call is allowed; on refusal records skipped/deadline and leaves
+    /// `calls` untouched (a skipped call is never counted as made).
+    fn try_consume_call(&self) -> bool {
+        let maxed = self.calls.load(Ordering::Relaxed) >= self.max_calls.load(Ordering::Relaxed);
+        let secs = self.deadline_secs.load(Ordering::Relaxed);
+        let late = secs != u64::MAX && self.started.elapsed().as_secs() >= secs;
+        if maxed || late {
+            if late {
+                self.deadline_hit.store(true, Ordering::Relaxed);
+            }
+            self.skipped.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        true
+    }
+
+    pub fn skipped_llm_calls(&self) -> usize {
+        self.skipped.load(Ordering::Relaxed)
+    }
+
+    pub fn deadline_hit(&self) -> bool {
+        self.deadline_hit.load(Ordering::Relaxed)
     }
 }
 
@@ -329,13 +373,15 @@ impl ConsolidationEnhancer for LlmEnhancer {
         for (a, b) in candidates {
             let validator = Arc::clone(&self.validator);
             let semaphore = Arc::clone(&self.semaphore);
-            let calls = Arc::clone(&self.calls);
+            if !self.try_consume_call() {
+                continue;
+            }
+            self.calls.fetch_add(1, Ordering::Relaxed);
             let a = a.clone();
             let b = b.clone();
             let handle = tokio::spawn(async move {
                 // Acquire a concurrency slot — drops when permit goes out of scope.
                 let _permit = semaphore.acquire().await.ok()?;
-                calls.fetch_add(1, Ordering::Relaxed);
                 // `validate_detailed` keeps the failure class instead of
                 // erasing it to `None` (register C22).
                 Some(validator.validate_detailed(&a, &b).await)
@@ -373,6 +419,9 @@ impl ConsolidationEnhancer for LlmEnhancer {
         explanation: &str,
     ) -> Option<MergedContent> {
         // Single sequential call — no semaphore needed (merges are few).
+        if !self.try_consume_call() {
+            return None;
+        }
         self.calls.fetch_add(1, Ordering::Relaxed);
         self.synthesiser.synthesise(a, b, explanation).await
     }
@@ -392,6 +441,9 @@ impl ClusterSynthesiser for LlmEnhancer {
         // Sequential by construction (`AgentMemory::run_synthesis` awaits one
         // call at a time), so — like `synthesise_merge` above — no semaphore
         // permit is taken here.
+        if !self.try_consume_call() {
+            return SynthesisAttempt::Declined;
+        }
         self.calls.fetch_add(1, Ordering::Relaxed);
         self.synthesiser.synthesise_cluster(cluster).await
     }
