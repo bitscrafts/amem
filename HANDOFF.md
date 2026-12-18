@@ -1,6 +1,6 @@
 # HANDOFF — agent-memory (`amem`)
 
-**Current state (2026-12-18, commit `6222f58`, gate green, deployed `0.1.0+6222f58` or later).**
+**Current state (2026-12-18, commit `f1a56b3`, gate green, deployed `0.1.0+f1a56b3`).**
 The service is live and healthy: ≈43 900 live items, entity graph serving (13 347 entities /
 27 554 relations / 170 topics), knowledge coverage 35.7 % (1 446 of 4 047; telemetry excluded by
 design), search 5–8 ms, graph-context 6–10 ms, graph-lane 11–18 ms. 66 test binaries / 624 tests
@@ -35,11 +35,33 @@ post-edit code-impact note once, and log `qclass`/`tel_slots`/`keys`.
 - Paper protocols authored: `docs/ops/PAPER-PROTOCOLS-2026-12-17.md` (P1 deployed push-memory
   A/B; P2 order-balanced judged gates).
 
+
+## Production-ready batch 2026-12-18 (specs 35-38, all landed, gates #140-#147)
+
+- **spec-35 (DEF-052)**: nightly consolidate LLM pass is bounded — `llm_max_calls` (job default
+  150) and `llm_deadline_secs` (job default 1200) on ConsolidateOptions; enhancer skips calls
+  (never counts them made or as call_failures), report fields `llm_budget_skipped` /
+  `llm_deadline_hit` on REST + MCP, `consolidate-health` knows them. Watch the 05:00 run.
+- **spec-36 (DEF-053)**: retrieval excludes telemetry (`workspace/activity/*`) by default
+  (`retrieve_semantic_with` / `search_with_type_with` false; REST `include_telemetry=1|true|yes`);
+  `retrieve_for_topic`, `retrieve_by_tag`, `get_item` unchanged. Verified live (default excludes,
+  `=1` returns ledger rows). The 05:45 no-loss gate will show the new knowledge_rate.
+- **spec-37 (DEF-051)**: coverage_split counts only live knowledge keys (was ratio 1.357; live
+  now 0.2777 = 1120/4033); no-loss summary and failure headline report both rates and name the
+  rate that failed.
+- **spec-38 (DEF-054)**: health `store.redb_bytes` (live 4.295 GB) and `redb_bytes_per_item`;
+  backup manifest `redb_bytes=`; `POST /v1/store/compact` + `amem job compact`. Measured: redb
+  2.6.3 compact() returns true but does NOT shrink this store (closed file 4.7 → 8.9 MB on the
+  integration workload; repeat compact false). Do NOT run compact on production; reclaiming
+  space is **DEF-054b** (rebuild path) in QUEUE-MASTER.
+
 ## Open work (ranked; register: `docs/ops/QUEUE-MASTER.md`)
 
-1. **First unattended night**: cron `db84b8ecc1f4` verifies it 2026-12-18 08:26 UTC; if it was
-   missed check `consolidation-summary.log`, `consolidate-health.log`, `no-loss-gate-summary.log`,
-   `amem job backup --list`, `journalctl --user -u amem --since '05:00'`.
+1. **Nightly verification (second night)**: the 2026-12-19 05:00-08:05 UTC run is the first with
+   the spec-35 LLM budget and spec-36 telemetry-excluding retrieval: consolidate must exit 0,
+   no-loss-gate `knowledge_rate` must fall below 0.17 (criterion unchanged) and consolidate-health
+   must see the counters. If missed: `consolidation-summary.log`, `consolidate-health.log`,
+   `no-loss-gate-summary.log`, `amem job backup --list`, `journalctl --user -u amem --since '05:00'`.
 2. **NEED-021 remaining**: repo-pack experiment; harness vs rust-analyzer is blocked on a
    reliable oracle (`callHierarchy/incomingCalls` returned [] at 1.95.0; WIP script in
    `/projects/_tmp/amem-context-quality-review-20261217/`).
