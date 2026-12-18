@@ -711,5 +711,5 @@ session 8001466e resumed, claude-opus-5-5, 8 turns, $12.76). Brief premise stale
 
 | id | title | state | verify | doc |
 |---|---|---|---|---|
-| **DEF-050** | Remote first index of a large repo exceeded the 64 MiB `/v1/code/:repo/facts` body limit (`pi-improved` → 413). Fixed: client batches updates (4 MiB / 100 files per POST; deletions on the first batch, digest on the last, counters summed); 3 unit tests; live re-run of pi-improved pending deploy | fixed in tree / verify live | pi-improved indexes fully | docs/ops/MCP.md |
-| **OPS-030** | Code graph populated for `amem` (317 files), `orki-ng` (321), `laya-rs` (62) via remote index 2026-12-18 (`amem index <path> --base-url ... --repo`); `pi-improved` blocked by DEF-050 | done for 3 repos | /v1/code/<repo>/files non-empty | QUEUE |
+| **DEF-050** | Remote first index of a large repo exceeded the 64 MiB `/v1/code/:repo/facts` body limit (`pi-improved` → 413). Fixed: client batches updates (4 MiB / 100 files per POST; deletions on the first batch, digest on the last, counters summed); 3 unit tests; live re-run of pi-improved after deploy 2026-12-18 succeeded: 3575 files stored, /v1/code/pi-improved/files non-empty | done | pi-improved indexed | docs/ops/MCP.md |
+| **OPS-030** | Code graph populated for `amem` (317 files), `orki-ng` (321), `laya-rs` (62) via remote index 2026-12-18 (`amem index <path> --base-url ... --repo`); `pi-improved` (3575 files) after the DEF-050 batching fix | done for 4 repos | /v1/code/<repo>/files non-empty | QUEUE |
