@@ -166,6 +166,25 @@ fn include_telemetry_for_probe_is_exact_on_the_telemetry_prefix() {
 }
 
 #[test]
+fn review_inbox_items_are_outside_the_probe_and_knowledge_populations() {
+    // DEF-066: amem-hold/* rows have no vector/fulltext/graph node by design (spec-02 R5).
+    assert!(!is_knowledge("amem-hold/006bd6b329706849"));
+    assert!(
+        !is_probe_population_key("amem-hold/006bd6b329706849"),
+        "inbox rows are not probed at all"
+    );
+    // near-misses that ARE knowledge and ARE probed
+    assert!(is_knowledge("amem-hold-lookalike/abc"));
+    assert!(is_knowledge("amem-hold"));
+    assert!(is_probe_population_key("amem-hold-lookalike/abc"));
+    // telemetry stays probed (via include_telemetry) but is not knowledge
+    assert!(is_probe_population_key(
+        "workspace/activity/ledger/20261218/call_x"
+    ));
+    assert!(!is_knowledge("workspace/activity/ledger/20261218/call_x"));
+}
+
+#[test]
 fn probe_cache_key_separates_the_two_populations_for_the_same_query() {
     let k = probe_cache_key("alpha beta", "workspace/decisions/x");
     let t = probe_cache_key("alpha beta", "workspace/activity/20261218/x");

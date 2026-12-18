@@ -37,12 +37,20 @@ pub fn coverage_split(
     covered: &std::collections::HashSet<String>,
 ) -> (usize, usize, usize) {
     let telemetry = all_keys.iter().filter(|k| is_telemetry_key(k)).count();
-    let knowledge = all_keys.len() - telemetry;
+    // DEF-066: the withheld-conflict inbox (`amem-hold/*`) is neither knowledge nor telemetry —
+    // its rows have no embedding/fulltext/graph node and can never be retrieved, so counting them
+    // made the coverage denominator wrong (1 120/4 047 instead of 1 120/1 890).
+    let knowledge = all_keys
+        .iter()
+        .filter(|k| crate::telemetry::is_knowledge_key(k))
+        .count();
     // Numerator: covered keys that are LIVE knowledge keys. Entity records keep item references
     // after an item is archived/removed (ghost keys), and counting them made covered exceed
     // knowledge (ratio 1.357 on 2026-12-18, DEF-051). Invariant: covered_knowledge <= knowledge.
-    let knowledge_keys: std::collections::HashSet<&String> =
-        all_keys.iter().filter(|k| !is_telemetry_key(k)).collect();
+    let knowledge_keys: std::collections::HashSet<&String> = all_keys
+        .iter()
+        .filter(|k| crate::telemetry::is_knowledge_key(k))
+        .collect();
     let covered_knowledge = covered
         .iter()
         .filter(|k| knowledge_keys.contains(k))

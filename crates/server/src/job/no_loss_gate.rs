@@ -357,7 +357,13 @@ async fn probe_copy(dir: &Path, k: usize, terms_per_query: usize) -> Result<Prob
     use agent_memory_core::graph_lane::load_corpus;
     use agent_memory_core::memory::AgentMemory;
 
-    let items = load_corpus(dir);
+    let (items, excluded_inbox) = probe_population(load_corpus(dir));
+    if excluded_inbox > 0 {
+        tracing::info!(
+            excluded_inbox_items = excluded_inbox,
+            "no-loss probe: inbox excluded (DEF-066)"
+        );
+    }
     if items.is_empty() {
         return Err(format!(
             "0 items loaded from {} — refusing to probe an empty store copy",

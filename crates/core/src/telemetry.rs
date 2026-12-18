@@ -12,6 +12,23 @@ pub fn is_telemetry_key(key: &str) -> bool {
     key.starts_with(TELEMETRY_KEY_PREFIX)
 }
 
+/// The withheld-conflict review inbox prefix (`HOLD_TOPIC` + `/`). Items under it are NOT live
+/// knowledge: written with `store_item` only, they carry no embedding, no fulltext document and no
+/// graph node (spec-02 R5) and consolidation excludes them at its corpus choke point. Metrics and
+/// gates must exclude them too (DEF-066: 2 157 inbox rows were counted as knowledge probes that
+/// could never be retrieved).
+pub const HOLD_KEY_PREFIX: &str = "amem-hold/";
+
+pub fn is_hold_key(key: &str) -> bool {
+    key.starts_with(HOLD_KEY_PREFIX)
+}
+
+/// Live knowledge = neither telemetry (`workspace/activity/*`) nor the review inbox (`amem-hold/*`).
+/// The one definition the no-loss gate population and the coverage denominator share (DEF-066).
+pub fn is_knowledge_key(key: &str) -> bool {
+    !is_telemetry_key(key) && !is_hold_key(key)
+}
+
 /// The telemetry switch: `AGENT_MEMORY_TELEMETRY=0|false|off|no` makes the server accept telemetry
 /// rows with 200 but NOT store them (no embed, no index, no graph). Default: enabled.
 pub const TELEMETRY_ENV: &str = "AGENT_MEMORY_TELEMETRY";

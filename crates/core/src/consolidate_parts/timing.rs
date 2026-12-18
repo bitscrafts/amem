@@ -75,4 +75,14 @@ mod tests {
         assert!(!consolidate_cancel_requested());
         assert!(!current_consolidate_step().is_empty());
     }
+
+    #[test]
+    fn hold_prefix_matches_the_consolidation_hold_topic() {
+        // spec-46: ONE inbox prefix — telemetry::HOLD_KEY_PREFIX vs HOLD_TOPIC in this module.
+        assert_eq!(
+            crate::telemetry::HOLD_KEY_PREFIX,
+            format!("{HOLD_TOPIC}/"),
+            "the hold prefix and HOLD_TOPIC must not drift"
+        );
+    }
 }

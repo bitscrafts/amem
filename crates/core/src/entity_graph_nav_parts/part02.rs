@@ -111,6 +111,24 @@ mod scope_tests {
             "a covered telemetry row must not count as knowledge"
         );
     }
+
+    #[test]
+    fn review_inbox_keys_are_not_knowledge_in_the_coverage() {
+        // DEF-066: amem-hold/* is the withheld-conflict inbox (no vector/fulltext/graph node).
+        let all = vec![
+            "amem-hold/006bd6b329706849".to_string(),
+            "workspace/decisions/a".to_string(),
+            "amem-hold-lookalike/b".to_string(),
+        ];
+        let mut covered = std::collections::HashSet::new();
+        covered.insert("amem-hold/006bd6b329706849".to_string());
+        covered.insert("workspace/decisions/a".to_string());
+        let (knowledge, telemetry, covered_knowledge) = coverage_split(&all, &covered);
+        assert_eq!(knowledge, 2, "only the decision and the lookalike are knowledge");
+        assert_eq!(telemetry, 0);
+        assert_eq!(covered_knowledge, 1, "a covered inbox row is not covered knowledge");
+        assert!(!is_telemetry_key("amem-hold/006bd6b329706849"));
+    }
 }
 
 #[cfg(test)]
