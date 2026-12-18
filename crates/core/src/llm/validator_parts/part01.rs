@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -35,64 +35,6 @@ pub trait PairValidator<T>: Send + Sync {
 /// is how a wholly broken validation night became indistinguishable from a
 /// clean one (register C22/C31). They are kept apart so the report can say
 /// *which* kind of failure happened.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PairFailure {
-    /// The HTTP/LLM call itself failed — network error, timeout, non-2xx
-    /// status, or retries exhausted.
-    CallFailed,
-    /// The call succeeded but the response contained no parseable JSON
-    /// object, or the object was missing required fields.
-    Unparseable,
-}
-
-// ---------------------------------------------------------------------------
-// ValidationOutcome
-// ---------------------------------------------------------------------------
-
-/// Result of validating a whole batch of candidate pairs (register C22).
-///
-/// Carries the plans plus the per-class failure counts, so a caller can tell
-/// "every pair was judged" apart from "no pair was judged" — a distinction the
-/// previous `(Vec<_>, usize)` tuple could not express.
-#[derive(Debug, Clone, Default)]
-pub struct ValidationOutcome {
-    /// One plan per pair the LLM returned a parseable verdict for.
-    pub plans: Vec<ConflictResolutionPlan>,
-    /// Pairs judged `is_real_conflict == false`.
-    pub false_positives: usize,
-    /// Number of candidate pairs submitted for validation.
-    pub pairs_sent: usize,
-    /// Pairs whose LLM call failed outright.
-    pub call_failures: usize,
-    /// Pairs whose LLM response was not parseable into a plan.
-    pub unparseable: usize,
-}
-
-impl ValidationOutcome {
-    /// Number of pairs a verdict was actually obtained for.
-    pub fn verdicts(&self) -> usize {
-        self.plans.len()
-    }
-
-    /// `true` when at least one pair was submitted and **not one** verdict came
-    /// back. The register-C22 failure state: the validator did not work.
-    pub fn is_total_failure(&self) -> bool {
-        self.pairs_sent > 0 && self.plans.is_empty()
-    }
-
-    /// Per-class failure counts, for the error message and the report.
-    pub fn detail(&self) -> String {
-        format!(
-            "call_failures={} unparseable={}",
-            self.call_failures, self.unparseable
-        )
-    }
-}
-
-// ---------------------------------------------------------------------------
-// ConflictValidator
-// ---------------------------------------------------------------------------
-
 /// Validates a `(MemoryItem, MemoryItem)` pair using the Ollama LLM to
 /// determine whether a lexical-heuristic conflict is genuine.
 pub struct ConflictValidator {
@@ -281,6 +223,20 @@ pub trait ConsolidationEnhancer: Send + Sync {
         explanation: &str,
     ) -> Option<MergedContent>;
 
+    /// spec-39 R4: `synthesise_merge` with the budget refusal distinguished from a model failure.
+    /// The default keeps every existing mock working: `Some` -> `Merged`, `None` -> `Failed`.
+    async fn synthesise_merge_status(
+        &self,
+        a: &MemoryItem,
+        b: &MemoryItem,
+        explanation: &str,
+    ) -> MergeSynthesis {
+        match self.synthesise_merge(a, b, explanation).await {
+            Some(m) => MergeSynthesis::Merged(m),
+            None => MergeSynthesis::Failed,
+        }
+    }
+
     /// Total number of LLM API calls made so far by this enhancer instance.
     fn calls_made(&self) -> usize;
 }
@@ -301,13 +257,8 @@ pub struct LlmEnhancer {
     synthesiser: Arc<MergeSynthesiser>,
     semaphore: Arc<Semaphore>,
     calls: Arc<AtomicUsize>,
-    /// DEF-052 budget: max total calls in this pass (usize::MAX = unbounded).
-    max_calls: AtomicUsize,
-    /// DEF-052 budget: wall-clock deadline in seconds from `started` (u64::MAX = none).
-    deadline_secs: AtomicU64,
-    started: Instant,
-    skipped: AtomicUsize,
-    deadline_hit: AtomicBool,
+    /// DEF-052 + spec-39: shared call budget / deadline (re-checked inside spawned tasks).
+    budget: Arc<CallBudget>,
 }
 
 impl LlmEnhancer {
@@ -322,43 +273,27 @@ impl LlmEnhancer {
             synthesiser: Arc::new(MergeSynthesiser::new(config)?),
             semaphore: Arc::new(Semaphore::new(max_concurrent)),
             calls: Arc::new(AtomicUsize::new(0)),
-            max_calls: AtomicUsize::new(usize::MAX),
-            deadline_secs: AtomicU64::new(u64::MAX),
-            started: Instant::now(),
-            skipped: AtomicUsize::new(0),
-            deadline_hit: AtomicBool::new(false),
+            budget: Arc::new(CallBudget::new()),
         })
     }
 
     /// DEF-052: install the pass budget. Must be called before any LLM call is made.
     pub fn set_budget(&self, max_calls: Option<usize>, deadline_secs: Option<u64>) {
-        self.max_calls.store(max_calls.unwrap_or(usize::MAX), Ordering::Relaxed);
-        self.deadline_secs
-            .store(deadline_secs.unwrap_or(u64::MAX), Ordering::Relaxed);
+        self.budget.set(max_calls, deadline_secs);
     }
 
     /// True when one more LLM call is allowed; on refusal records skipped/deadline and leaves
     /// `calls` untouched (a skipped call is never counted as made).
     fn try_consume_call(&self) -> bool {
-        let maxed = self.calls.load(Ordering::Relaxed) >= self.max_calls.load(Ordering::Relaxed);
-        let secs = self.deadline_secs.load(Ordering::Relaxed);
-        let late = secs != u64::MAX && self.started.elapsed().as_secs() >= secs;
-        if maxed || late {
-            if late {
-                self.deadline_hit.store(true, Ordering::Relaxed);
-            }
-            self.skipped.fetch_add(1, Ordering::Relaxed);
-            return false;
-        }
-        true
+        self.budget.try_consume(self.calls.load(Ordering::Relaxed))
     }
 
     pub fn skipped_llm_calls(&self) -> usize {
-        self.skipped.load(Ordering::Relaxed)
+        self.budget.skipped()
     }
 
     pub fn deadline_hit(&self) -> bool {
-        self.deadline_hit.load(Ordering::Relaxed)
+        self.budget.deadline_hit()
     }
 }
 
@@ -370,10 +305,13 @@ impl ConsolidationEnhancer for LlmEnhancer {
     ) -> ValidationOutcome {
         // Spawn one task per candidate pair, bounded by the semaphore.
         let mut handles = Vec::with_capacity(candidates.len());
+        let mut skipped_at_spawn = 0usize;
         for (a, b) in candidates {
             let validator = Arc::clone(&self.validator);
             let semaphore = Arc::clone(&self.semaphore);
+            let budget = Arc::clone(&self.budget);
             if !self.try_consume_call() {
+                skipped_at_spawn += 1;
                 continue;
             }
             self.calls.fetch_add(1, Ordering::Relaxed);
@@ -381,29 +319,42 @@ impl ConsolidationEnhancer for LlmEnhancer {
             let b = b.clone();
             let handle = tokio::spawn(async move {
                 // Acquire a concurrency slot — drops when permit goes out of scope.
-                let _permit = semaphore.acquire().await.ok()?;
+                let Ok(_permit) = semaphore.acquire().await else {
+                    return TaskValidation::Lost;
+                };
+                // spec-39 R4: the deadline may have passed while waiting for the permit.
+                if !budget.deadline_allows() {
+                    return TaskValidation::Skipped;
+                }
                 // `validate_detailed` keeps the failure class instead of
                 // erasing it to `None` (register C22).
-                Some(validator.validate_detailed(&a, &b).await)
+                TaskValidation::Validated(validator.validate_detailed(&a, &b).await)
             });
             handles.push(handle);
         }
 
         let mut outcome = ValidationOutcome {
+            // spec-35 keeps the published definition: every candidate pair counts as sent, even
+            // when the budget refused it; `skipped_budget` records how many were not attempted.
             pairs_sent: candidates.len(),
+            skipped_budget: skipped_at_spawn,
             ..Default::default()
         };
         for handle in handles {
             // A join error (panic in the task) or a failed semaphore acquire
             // is a call-level failure, not a clean judgement.
             match handle.await {
-                Ok(Some(Ok(plan))) => {
+                Ok(TaskValidation::Validated(Ok(plan))) => {
                     if !plan.is_real_conflict {
                         outcome.false_positives += 1;
                     }
                     outcome.plans.push(plan);
                 }
-                Ok(Some(Err(PairFailure::Unparseable))) => outcome.unparseable += 1,
+                Ok(TaskValidation::Validated(Err(PairFailure::Unparseable))) => {
+                    outcome.unparseable += 1
+                }
+                // Deadline refused inside the task: counted as skipped, never as a failure.
+                Ok(TaskValidation::Skipped) => outcome.skipped_budget += 1,
                 // CallFailed, or the task never produced a result at all.
                 _ => outcome.call_failures += 1,
             }
@@ -418,12 +369,27 @@ impl ConsolidationEnhancer for LlmEnhancer {
         b: &MemoryItem,
         explanation: &str,
     ) -> Option<MergedContent> {
+        match self.synthesise_merge_status(a, b, explanation).await {
+            MergeSynthesis::Merged(m) => Some(m),
+            MergeSynthesis::Skipped | MergeSynthesis::Failed => None,
+        }
+    }
+
+    async fn synthesise_merge_status(
+        &self,
+        a: &MemoryItem,
+        b: &MemoryItem,
+        explanation: &str,
+    ) -> MergeSynthesis {
         // Single sequential call — no semaphore needed (merges are few).
         if !self.try_consume_call() {
-            return None;
+            return MergeSynthesis::Skipped;
         }
         self.calls.fetch_add(1, Ordering::Relaxed);
-        self.synthesiser.synthesise(a, b, explanation).await
+        match self.synthesiser.synthesise(a, b, explanation).await {
+            Some(m) => MergeSynthesis::Merged(m),
+            None => MergeSynthesis::Failed,
+        }
     }
 
     fn calls_made(&self) -> usize {
@@ -442,7 +408,8 @@ impl ClusterSynthesiser for LlmEnhancer {
         // call at a time), so — like `synthesise_merge` above — no semaphore
         // permit is taken here.
         if !self.try_consume_call() {
-            return SynthesisAttempt::Declined;
+            // spec-39 R4: budget/deadline refusal is a skip, not a decline.
+            return SynthesisAttempt::Skipped;
         }
         self.calls.fetch_add(1, Ordering::Relaxed);
         self.synthesiser.synthesise_cluster(cluster).await

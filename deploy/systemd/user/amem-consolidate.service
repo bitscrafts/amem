@@ -9,6 +9,6 @@ Wants=amem.service
 [Service]
 Type=oneshot
 ExecStart=%h/.local/bin/amem job consolidate
-TimeoutStartSec=1800
+TimeoutStartSec=1900
 Nice=10
 IOSchedulingClass=idle

@@ -142,3 +142,22 @@ fn consolidate_health_accepts_summary_with_llm_budget_counters() {
     let log = std::fs::read_to_string(tmp.path().join("consolidate-health.log")).unwrap();
     assert!(log.contains("ok: validated=3"), "{log}");
 }
+
+#[test]
+fn parse_flags_reads_the_real_job_booleans() {
+    let line = "live=10 validated=3 llm_calls=4 llm_budget_skipped=2 llm_deadline_hit=false";
+    let flags = parse_flags(line);
+    assert_eq!(flags.get("llm_deadline_hit"), Some(&false));
+    assert_eq!(
+        flags.get("llm_budget_skipped"),
+        None,
+        "numbers are counters, not flags"
+    );
+    let flags_true = parse_flags("validated=1 llm_deadline_hit=true");
+    assert_eq!(flags_true.get("llm_deadline_hit"), Some(&true));
+    // control: parse_counters drops bools, which is why parse_flags exists
+    let counters = parse_counters(line);
+    assert!(counters.contains_key("llm_budget_skipped"));
+    assert!(!counters.contains_key("llm_deadline_hit"));
+    assert_eq!(flags.get("llm_deadline_hit"), Some(&false));
+}

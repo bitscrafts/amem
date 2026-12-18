@@ -10,6 +10,11 @@ async fn detect_and_validate_conflicts(
     // Use the corpus snapshot from earlier (no re-scan needed).
     let mut topics_to_items: HashMap<String, Vec<MemoryItem>> = HashMap::new();
     for item in resolved.values() {
+        // spec-39 R1: telemetry is not a conflict-scan pair candidate either.
+        if crate::telemetry::is_telemetry_key(&item.key) {
+            report.pair_lanes_skipped_telemetry += 1;
+            continue;
+        }
         topics_to_items
             .entry(item.metadata.topic.clone())
             .or_default()
@@ -58,7 +63,9 @@ async fn detect_and_validate_conflicts(
             .collect();
 
         if let Some(enh) = enhancer {
+            let t_validate = std::time::Instant::now();
             let outcome = enh.validate_conflicts(&all_llm_candidates).await;
+            record_step(report, "validate", t_validate);
             report.conflicts_false_positive = outcome.false_positives;
             report.conflicts_validated = outcome.verdicts();
             report.validation_pairs_sent = outcome.pairs_sent;
@@ -84,7 +91,9 @@ async fn detect_and_validate_conflicts(
             let plans = outcome.plans;
 
             // Step 2c: Apply auto-resolvable plans (sequential — single-writer).
+            let t_synthesis = std::time::Instant::now();
             let apply_result = apply_plans(store, &plans, Some(enh), &items_snapshot).await;
+            record_step(report, "synthesis", t_synthesis);
             report.plans_merged = apply_result.merged;
             report.plans_archived = apply_result.archived;
             report.plans_tagged = apply_result.tagged_conflict;

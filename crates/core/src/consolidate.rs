@@ -7,8 +7,11 @@
 
 include!("consolidate_parts/finalize.rs");
 include!("consolidate_parts/merge_lexical.rs");
+include!("consolidate_parts/cosine_lane.rs");
 include!("consolidate_parts/conflict_detection.rs");
+include!("consolidate_parts/report.rs");
 include!("consolidate_parts/part01.rs");
+include!("consolidate_parts/timing.rs");
 include!("consolidate_parts/part02.rs");
 include!("consolidate_parts/part03.rs");
 include!("consolidate_parts/part04.rs");

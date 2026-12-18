@@ -145,15 +145,19 @@ async fn apply_plans(
                     continue;
                 }
 
-                let maybe_merged = enh.synthesise_merge(a, b, &plan.explanation).await;
+                let maybe_merged = enh.synthesise_merge_status(a, b, &plan.explanation).await;
                 match maybe_merged {
-                    None => {
+                    crate::llm::validator::MergeSynthesis::Skipped => {
+                        // spec-39 R4: the pass budget/deadline refused the call before it started;
+                        // that is already counted as skipped and must NOT count as a failure.
+                    }
+                    crate::llm::validator::MergeSynthesis::Failed => {
                         // Synthesis failed or returned no parseable `merged_content`
                         // (the model omits `merged_content` under a tight token
                         // budget — register C32). Counted, never silent.
                         result.merge_synthesis_failed += 1;
                     }
-                    Some(merged) => {
+                    crate::llm::validator::MergeSynthesis::Merged(merged) => {
                         // F03b: apply_merge's error is handled, not swallowed with `.ok()` — a
                         // half-applied merge used to be counted as a synthesis failure while the
                         // canonical body had ALREADY been overwritten and was never re-indexed.

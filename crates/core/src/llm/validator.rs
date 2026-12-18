@@ -13,3 +13,5 @@
 
 include!("validator_parts/part01.rs");
 include!("validator_parts/part02.rs");
+include!("validator_parts/part03.rs");
+include!("validator_parts/part04.rs");

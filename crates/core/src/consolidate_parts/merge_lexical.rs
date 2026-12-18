@@ -12,6 +12,13 @@ fn lexical_duplicate_merge(
     // Group keys by topic — duplicates are most likely within the same topic.
     let mut topics_to_keys: HashMap<String, Vec<String>> = HashMap::new();
     for (key, item) in resolved.iter() {
+        // spec-39 R1: telemetry rows (`workspace/activity/*`) are not pair candidates — the lane
+        // scanned ~799 M telemetry pairs a night while the telemetry guard only spared them as
+        // loser. Counted, never silent.
+        if crate::telemetry::is_telemetry_key(key) {
+            report.pair_lanes_skipped_telemetry += 1;
+            continue;
+        }
         topics_to_keys
             .entry(item.metadata.topic.clone())
             .or_default()

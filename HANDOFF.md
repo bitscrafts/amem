@@ -98,6 +98,23 @@ are in `docs/ops/QUEUE-MASTER.md`. Predictions for the 2026-12-19 night are reco
 - Graph after purge: 30,951 entities / 75,557 relations (was 159,548 / 483,700). code_impact returns
   matched own symbols.
 
+## N4 progress 2026-12-18
+
+- **A2 measurement**: no-LLM consolidation on the 12-18 copy has been running > 41 min (single core,
+  no per-step logs) — the LLM is not the bottleneck; the synchronous pair lanes are (B1 confirmed).
+- **spec-40 (DEF-056) landed + deployed `0.1.0+d3c9f2d`**: knowledge probed on the default path,
+  telemetry via `include_telemetry=true`, cache keyed by (query, flag). Live gate: global
+  `unreachable_rate=0.0609` (was predicted 0.89–0.95), but `knowledge_rate=0.5908` → REGRESSION,
+  now the informative number. Tracked **DEF-066** (real knowledge retrieval defect and/or HNSW
+  rebuild race before probing); threshold unchanged.
+- **spec-39 (DEF-055) implemented in tree**: telemetry excluded from lexical/cosine/conflict pair
+  lanes (`pair_lanes_skipped_telemetry`), per-step `elapsed_s` logs + `step_elapsed_s` /
+  `total_elapsed_s` in the report/DTO, cancellation flag + dropped-client/error logging,
+  budget-skip no longer counted as failure/decline (`MergeSynthesis`, `SynthesisAttempt::Skipped`),
+  deadline re-checked inside validation tasks, consolidate-health parses real booleans and prints
+  both budget counters, `TimeoutStartSec=1900`. Tests: integration_consolidate_telemetry_lanes 1,
+  job::no_loss_gate 12, consolidate_health 8, consolidation wire/parity green.
+
 ## Open work (ranked; register: `docs/ops/QUEUE-MASTER.md`)
 
 1. **Nightly verification (second night)**: the 2026-12-19 05:00-08:05 UTC run is the first with

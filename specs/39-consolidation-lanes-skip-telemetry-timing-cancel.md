@@ -15,7 +15,7 @@
   and telemetry-vs-telemetry ambiguous pairs are queued for the LLM (part05.rs:279-282).
 - **A2 measurement (in flight)**: a no-LLM consolidation (`disable_llm=true, synthesise=false`) on a copy
   of the 12-18 backup (`/var/tmp/a2-20261218/agent-memory.redb`, 43,965 items) started 2026-12-18T14:21:23Z
-  and was still running at 20+ min elapsed with the service at 100 % of one core and **no per-step log
+  and was still running at **41:34 elapsed** with the service at 100 % of one core and **no per-step log
   line**. So the LLM is not what fails the night; the synchronous pair lanes are (final elapsed recorded
   in QUEUE-MASTER when the pass ends).
 - The deadline counts from enhancer construction (start of the pass); if Steps 0–1b exceed 1200 s the pass
@@ -61,15 +61,15 @@
     line parses as false, not absent.
   - Cancellation: a small test drops the pass future between steps (or sets the flag) and asserts it stops
     and logs `client dropped`.
-- **R6 — systemd**: `deploy/amem-consolidate.service` `TimeoutStartSec=1900` (job POST timeout stays
+- **R6 — systemd**: `deploy/systemd/user/amem-consolidate.service` `TimeoutStartSec=1900` (job POST timeout stays
   1800) so the job always writes its own ERROR/exit line before systemd intervenes.
 
 ## Exit criteria
 
-- [ ] `cargo test -p agent-memory-core --test integration_consolidate_telemetry_lanes 2>&1 | grep -q 'test result: ok. 1 passed'`
+- [ ] `cargo test -p agent-memory-core --features llm --test integration_consolidate_telemetry_lanes 2>&1 | grep -q 'test result: ok. 1 passed'`
 - [ ] `cargo test -p agent-memory-server --lib consolidate_health 2>&1 | grep -q 'test result: ok.'`
 - [ ] `cargo test -p agent-memory-server --lib routes::consolidate 2>&1 | grep -q 'test result: ok.'` and no FAILED
-- [ ] `grep -q 'TimeoutStartSec=1900' deploy/amem-consolidate.service`
+- [ ] `grep -q 'TimeoutStartSec=1900' deploy/systemd/user/amem-consolidate.service`
 - [ ] copy pass finishes in < 600 s after the change: `curl -s -m 900 -X POST … /v1/memory/consolidate -d '{"disable_llm":true,"synthesise":false}'` on a fresh copy of the 12-18 backup, and the response contains `total_elapsed_s`
 - [ ] `cargo xtask gate` rc 0
 
@@ -85,5 +85,5 @@
 - `crates/core/src/consolidate_parts/{merge_lexical.rs,part05.rs,conflict_detection.rs,part01.rs,part03.rs,part08.rs}`,
   `crates/core/src/validator_parts/part01.rs`, `crates/core/src/routes`-facing report types,
   `crates/server/src/routes/consolidate.rs`, `crates/server/src/job/consolidate_health.rs`,
-  `crates/server/src/job/consolidate.rs` (summary counters), `deploy/amem-consolidate.service`,
+  `crates/server/src/job/consolidate.rs` (summary counters), `deploy/systemd/user/amem-consolidate.service`,
   `docs/ops/QUEUE-MASTER.md`, `HANDOFF.md`.

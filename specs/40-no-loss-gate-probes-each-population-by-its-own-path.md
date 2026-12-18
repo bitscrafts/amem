@@ -1,6 +1,6 @@
 # amem — spec-40: the no-loss gate probes each population through the path that serves it
 
-#: depends=spec-36,spec-37 status=ready block=-
+#: depends=spec-36,spec-37 status=done block=-
 
 - **Project**: `/projects/amem`
 - **Authored**: 2026-12-18 from the production-readiness review (B2, finding 1.8).
@@ -64,3 +64,15 @@
 - `crates/server/src/job/no_loss_gate.rs`, `crates/server/src/job/no_loss_gate_tests.rs`,
   `crates/core/src/eval_parts/part01.rs` (only if the report needs the per-population split),
   `docs/ops/QUEUE-MASTER.md`, `HANDOFF.md`.
+
+## Live verification 2026-12-18T15:02Z (deploy `0.1.0+d3c9f2d`)
+
+`amem job no-loss-gate` on the host (copy of the live store): `REGRESSION:
+unreachable_rate=0.060907 knowledge_rate=0.590752 > threshold=0.17 (total=43230 hit=18974
+sibling=21623 unreachable=2633 … knowledge_total=4044 knowledge_unreachable=2389)`, elapsed 300 s.
+The probe-path fix works — with telemetry probed via `include_telemetry=true` the global rate fell
+from the predicted 0.89–0.95 to 0.061 — and the knowledge-only rate is now the informative number:
+59 % of knowledge probes cannot retrieve their own item by their own rare terms. That is a real
+retrieval defect and/or a probe race (the gate's fresh AgentMemory rebuilds the HNSW index in the
+background; probes may start before the vector lane is ready). Threshold unchanged; tracked as
+DEF-066.

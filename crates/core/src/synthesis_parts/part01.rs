@@ -275,6 +275,9 @@ pub struct SynthesisDraft {
 #[derive(Debug, Clone)]
 pub enum SynthesisAttempt {
     Draft(SynthesisDraft),
+    /// spec-39 R4: the pass budget/deadline refused the call — nothing was attempted, so this is
+    /// NOT a decline and NOT a failure.
+    Skipped,
     Declined,
     CallFailed(String),
     Unparseable,
@@ -401,6 +404,8 @@ pub struct SynthesisReport {
     pub attempted: usize,
     pub written: usize,
     pub declined: usize,
+    /// spec-39 R4: clusters whose call was refused by the pass budget/deadline (not attempted).
+    pub skipped_budget: usize,
     pub call_failures: usize,
     pub unparseable: usize,
     /// [`RejectReason::TooFewCitations`] + [`RejectReason::CitationOutsideCluster`].

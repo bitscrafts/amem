@@ -68,6 +68,11 @@ impl AgentMemory {
                 report.attempted += 1;
 
                 match synth.synthesise_cluster(&cluster).await {
+                    // spec-39 R4: budget/deadline refusal — nothing was attempted; never counted
+                    // as a decline or a failure.
+                    SynthesisAttempt::Skipped => {
+                        report.skipped_budget += 1;
+                    }
                     SynthesisAttempt::Declined => {
                         report.declined += 1;
                         tracing::warn!(
@@ -138,7 +143,7 @@ impl AgentMemory {
 
         if report.attempted > 0 && report.written == 0 {
             let detail = format!(
-                "clusters_found={} attempted={} written={} declined={} call_failures={} \
+                "clusters_found={} attempted={} written={} declined={} skipped_budget={} call_failures={} \
                  unparseable={} rejected_citations={} rejected_depth={} rejected_content={} \
                  write_failures={} skipped_existing={} clusters_deferred={} \
                  concepts_too_common={} clusters_overlapping={} malformed_depth={}",
@@ -146,6 +151,7 @@ impl AgentMemory {
                 report.attempted,
                 report.written,
                 report.declined,
+                report.skipped_budget,
                 report.call_failures,
                 report.unparseable,
                 report.rejected_citations,

@@ -54,6 +54,20 @@ pub fn parse_counters(line: &str) -> HashMap<String, u64> {
     map
 }
 
+/// spec-39 R4: parse `key=true|false` flags (the job writes JSON bools verbatim, e.g.
+/// `llm_deadline_hit=false`), which `parse_counters` drops because they are not u64.
+pub fn parse_flags(line: &str) -> HashMap<String, bool> {
+    let mut map = HashMap::new();
+    for kv in line.split_whitespace() {
+        if let Some((k, v)) = kv.split_once('=')
+            && let Ok(b) = v.parse::<bool>()
+        {
+            map.insert(k.to_string(), b);
+        }
+    }
+    map
+}
+
 fn get(c: &HashMap<String, u64>, k: &str) -> Option<u64> {
     c.get(k).copied()
 }
@@ -177,6 +191,13 @@ pub fn run(args: Args) -> i32 {
         }
     };
     let c = parse_counters(&line);
+    let flags = parse_flags(&line);
+    let flag_show = |k: &str| {
+        flags
+            .get(k)
+            .map(|b| b.to_string())
+            .unwrap_or_else(|| "?".into())
+    };
     let recognized = [
         "llm_calls",
         "llm_budget_skipped",
@@ -231,13 +252,16 @@ pub fn run(args: Args) -> i32 {
         log_line(
             &log,
             &format!(
-                "ok: validated={} llm_calls={} false_pos={} lint={} plans_held={} synth_failed={}",
+                "ok: validated={} llm_calls={} false_pos={} lint={} plans_held={} synth_failed={} \
+                 llm_budget_skipped={} llm_deadline_hit={}",
                 show("validated"),
                 show("llm_calls"),
                 show("conflicts_false_positive"),
                 show("lint_issues"),
                 show("plans_held"),
-                show("merge_synth_failed")
+                show("merge_synth_failed"),
+                show("llm_budget_skipped"),
+                flag_show("llm_deadline_hit")
             ),
         );
         return 0;

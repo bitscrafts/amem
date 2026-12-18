@@ -50,6 +50,14 @@ pub struct ConsolidationReportDto {
     pub llm_budget_skipped: usize,
     /// DEF-052: true when the wall-clock deadline stopped at least one LLM call.
     pub llm_deadline_hit: bool,
+    /// spec-39: telemetry items skipped by the pair lanes (lexical, cosine, conflict grouping).
+    pub pair_lanes_skipped_telemetry: usize,
+    /// spec-39: elapsed seconds per executed step.
+    pub step_elapsed_s: std::collections::BTreeMap<String, f64>,
+    /// spec-39: wall time of the whole pass in seconds.
+    pub total_elapsed_s: f64,
+    /// spec-39: true when the pass stopped early on cancellation.
+    pub cancelled: bool,
     /// Items archived (soft-deleted) this run.
     pub memories_archived: usize,
     pub memories_pinned_skipped: usize,
@@ -162,6 +170,10 @@ impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
             llm_calls_made: report.llm_calls_made,
             llm_budget_skipped: report.llm_budget_skipped,
             llm_deadline_hit: report.llm_deadline_hit,
+            pair_lanes_skipped_telemetry: report.pair_lanes_skipped_telemetry,
+            step_elapsed_s: report.step_elapsed_s,
+            total_elapsed_s: report.total_elapsed_s,
+            cancelled: report.cancelled,
             memories_archived: report.memories_archived,
             memories_hard_deleted: report.memories_hard_deleted,
             memories_pinned_skipped: report.memories_pinned_skipped,
@@ -193,6 +205,23 @@ impl From<agent_memory_core::ConsolidationReport> for ConsolidationReportDto {
             condensations_excluded: report.condensations_excluded,
             archive_overwrites: report.archive_overwrites,
             skipped_stale_snapshot: report.skipped_stale_snapshot,
+        }
+    }
+}
+
+/// spec-39 R3: dropping this guard unfinished means the client disconnected mid-pass; the pass is
+/// asked to stop at the next step boundary and the step reached is logged.
+#[derive(Default)]
+struct PassGuard {
+    finished: bool,
+}
+
+impl Drop for PassGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            let step = agent_memory_core::consolidate::current_consolidate_step();
+            agent_memory_core::consolidate::cancel_consolidate_pass();
+            tracing::info!("consolidate: client dropped at step={step}");
         }
     }
 }
@@ -237,7 +266,19 @@ pub async fn trigger_consolidate(
     // Convert through the shared mapping (spec-01 Phase 2, R12) — the same
     // `into_core_options` the MCP `consolidate_memory` tool uses.
     let core_opts = dto.into_core_options();
-    let report = state.memory.consolidate(core_opts).await?;
+    // spec-39 R3: a dropped client requests cancellation and leaves a log line naming the step.
+    let mut pass_guard = PassGuard::default();
+    let report = match state.memory.consolidate(core_opts).await {
+        Ok(r) => {
+            pass_guard.finished = true;
+            r
+        }
+        Err(e) => {
+            pass_guard.finished = true;
+            tracing::error!("consolidate: pass error: {e}");
+            return Err(e.into());
+        }
+    };
     tracing::info!(
         user_agent = %ua,
         archived = report.memories_archived,
