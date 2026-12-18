@@ -131,3 +131,10 @@ proves equality with the per-table digest gate (table set, row counts, sha256). 
 source, an existing `--dst`, and any unknown table (named in the error). It never swaps files: stop the
 service, take a backup, `mv` the old file to `agent-memory.redb.pre-rebuild-<ts>`, `mv` the new one into
 place, start the service, then check `live_items`, `/v1/graph/stats`, code file counts and `amem job canary`.
+
+**Keeping the code graph fresh (spec-45):** `amem job code-refresh [--path <repo dir>]... [--repo <name>]`
+refreshes the code graph incrementally (hash the tree, parse/POST only changed files, propagate
+deletions). With no `--path` it refreshes every repo listed in `code.repos` of `amem.json`
+(`[{"name": "pi-improved", "path": "/podman/_projects/pi-improved"}, …]`). The host timer
+`amem-code-refresh.timer` runs it every 2 minutes, and per-repo git hooks (`post-commit`, `post-merge`,
+`post-checkout`, installed by `scripts/install-code-hooks.sh <repo>…`) call it right after each commit.

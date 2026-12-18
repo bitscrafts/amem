@@ -119,6 +119,17 @@ are in `docs/ops/QUEUE-MASTER.md`. Predictions for the 2026-12-19 night are reco
   both budget counters, `TimeoutStartSec=1900`. Tests: integration_consolidate_telemetry_lanes 1,
   job::no_loss_gate 12, consolidate_health 8, consolidation wire/parity green.
 
+## spec-45 (dynamic code graph) in tree 2026-12-18
+
+- Operator: «o code.redb tem de ter dinamismo. tem de ser adaptado a cada commit!» /
+  «o agente nao pode trabalhar com um grafo desatualizado!» / «com a possibilidade de passar um
+  path para refazer apenas um projeto».
+- `amem job code-refresh [--path <dir>]... [--repo <name>]` (incremental remote index per repo;
+  no `--path` = every repo in `code.repos` of amem.json); git hooks post-commit/post-merge/
+  post-checkout (fail-open, detached, flock) via `scripts/install-code-hooks.sh`; host timer
+  every 2 minutes as backstop; token resolution arg/env/AGENT_MEMORY_BEARER_TOKEN/config/beared
+  file. Host install (timer + code.repos + hooks) happens after this commit deploys.
+
 ## Open work (ranked; register: `docs/ops/QUEUE-MASTER.md`)
 
 1. **Nightly verification (second night)**: the 2026-12-19 05:00-08:05 UTC run is the first with

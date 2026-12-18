@@ -163,7 +163,7 @@ fn effective_rows_precedence_env_over_file_over_default_and_secrets_redacted() {
     assert_eq!(get("features.concept_graph").source, "default");
     assert_eq!(get("llm.api_key").value, "***");
     assert_eq!(get("llm.api_key").source, "file");
-    assert_eq!(rows.len(), 10);
+    assert_eq!(rows.len(), 11, "spec-45 adds code.repos");
     // No secret value ever appears in any row.
     assert!(
         rows.iter()
@@ -233,5 +233,23 @@ fn first_subcommand_finds_the_command_and_skips_the_config_value() {
     assert_eq!(
         first_subcommand(&os(&["amem", "--config=/a/b.json", "config", "show"])),
         Some("config".into())
+    );
+}
+
+#[test]
+fn code_repos_from_file_are_shown_and_unknown_keys_are_refused() {
+    let cfg: AmemConfigFile = serde_json::from_str(
+        r#"{"code":{"repos":[{"name":"pi-improved","path":"/podman/_projects/pi-improved"}]}}"#,
+    )
+    .expect("code.repos parses");
+    let rows = effective_rows(Some(&cfg), &|_| None);
+    let row = rows.iter().find(|r| r.key == "code.repos").expect("row");
+    assert_eq!(row.value, "pi-improved=/podman/_projects/pi-improved");
+    assert_eq!(row.source, "file");
+    let bad: Result<AmemConfigFile, _> =
+        serde_json::from_str(r#"{"code":{"repos":[{"name":"x","pth":"/y"}]}}"#);
+    assert!(
+        bad.is_err(),
+        "unknown key inside a code.repos entry must be refused"
     );
 }

@@ -147,6 +147,28 @@ pub fn effective_rows(
         value: v,
         source: s,
     });
+    let (code_value, code_source) = match g.and_then(|c| {
+        if c.code.repos.is_empty() {
+            None
+        } else {
+            Some(&c.code.repos)
+        }
+    }) {
+        Some(repos) => (
+            repos
+                .iter()
+                .map(|r| format!("{}={}", r.name, r.path))
+                .collect::<Vec<_>>()
+                .join(","),
+            "file",
+        ),
+        None => ("(none)".to_string(), "default"),
+    };
+    rows.push(Row {
+        key: "code.repos",
+        value: code_value,
+        source: code_source,
+    });
     rows
 }
 

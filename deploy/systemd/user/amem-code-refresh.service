@@ -1,0 +1,11 @@
+[Unit]
+# spec-45: keeps the code graph fresh — incremental refresh of every repo in `code.repos`.
+Description=amem code graph refresh (amem job code-refresh)
+After=amem.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/amem job code-refresh
+TimeoutStartSec=600
+Nice=10
+IOSchedulingClass=idle

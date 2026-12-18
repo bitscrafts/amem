@@ -9,9 +9,12 @@
 pub mod backup;
 pub mod backup_io;
 pub mod canary;
+#[cfg(feature = "code-index")]
+pub mod code_refresh;
 pub mod compact;
 pub mod consolidate;
 pub mod consolidate_health;
+pub mod dispatch;
 pub mod no_loss_gate;
 
 use clap::Subcommand;
@@ -97,5 +100,26 @@ pub enum JobAction {
         url: String,
         #[arg(long, env = "AGENT_MEMORY_TOKEN")]
         token: Option<String>,
+    },
+    /// spec-45: incremental refresh of the code graph — the graph follows every commit.
+    /// With `--path <dir>` only that repository is refreshed; with no `--path` every repository in
+    /// `code.repos` of the config file is refreshed. The remote index path hashes the tree and
+    /// parses/sends only changed files (deletions included), so a run costs seconds.
+    #[cfg(feature = "code-index")]
+    CodeRefresh {
+        #[arg(long, env = "AMEM_URL", default_value = "http://127.0.0.1:7420")]
+        url: String,
+        #[arg(long, env = "AGENT_MEMORY_TOKEN")]
+        token: Option<String>,
+        /// Repository root to refresh (repeatable). Overrides the config registry.
+        #[arg(long = "path")]
+        paths: Vec<std::path::PathBuf>,
+        /// Repo name when refreshing a single --path (defaults to the directory name).
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long, env = "AMEM_CONFIG")]
+        config: Option<std::path::PathBuf>,
+        #[arg(long, env = "AMEM_STATE_DIR")]
+        state_dir: Option<std::path::PathBuf>,
     },
 }

@@ -28,6 +28,25 @@ pub struct AmemConfigFile {
     pub features: FeaturesCfg,
     #[serde(default)]
     pub llm: LlmCfg,
+    /// spec-45: repositories whose code graph is refreshed by `amem job code-refresh`.
+    #[serde(default)]
+    pub code: CodeCfg,
+}
+
+/// `code.*` — the code-graph registry.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodeCfg {
+    #[serde(default)]
+    pub repos: Vec<CodeRepo>,
+}
+
+/// One indexed repository: `name` is the repo key in the graph, `path` its absolute root.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CodeRepo {
+    pub name: String,
+    pub path: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

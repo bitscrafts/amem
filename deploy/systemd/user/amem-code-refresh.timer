@@ -1,0 +1,11 @@
+[Unit]
+Description=amem code graph refresh every 2 minutes (spec-45)
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=2min
+AccuracySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
