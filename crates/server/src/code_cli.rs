@@ -115,6 +115,34 @@ fn print_report(report: &IndexReport, json: bool) {
     }
 }
 
+/// Group item indices into batches bounded by serialized bytes and item count (DEF-050: the
+/// first index of a large repo exceeded the server's 64 MiB body limit in one POST). An item larger
+/// than `max_bytes` still forms a batch of its own (progress beats a silent drop). Empty input ->
+/// no batches, so the no-change path keeps its single empty POST.
+/// Max request size the client sends per POST: 4 MiB of JSON (the server allows 64 MiB; batches
+/// stay far below it so a proxy/limit change does not bite), max 100 files per batch.
+pub const DEFAULT_BATCH_BYTES: usize = 4 * 1024 * 1024;
+pub const DEFAULT_BATCH_FILES: usize = 100;
+
+pub fn batch_indices(item_bytes: &[usize], max_bytes: usize, max_files: usize) -> Vec<Vec<usize>> {
+    let mut batches: Vec<Vec<usize>> = Vec::new();
+    let mut cur: Vec<usize> = Vec::new();
+    let mut cur_bytes = 0usize;
+    for (i, &n) in item_bytes.iter().enumerate() {
+        let would = cur_bytes + n;
+        if !cur.is_empty() && (would > max_bytes || cur.len() >= max_files) {
+            batches.push(std::mem::take(&mut cur));
+            cur_bytes = 0;
+        }
+        cur.push(i);
+        cur_bytes += n;
+    }
+    if !cur.is_empty() {
+        batches.push(cur);
+    }
+    batches
+}
+
 /// The remote path (F4): ask the server what it has, parse only what changed, send the facts.
 fn run_remote(
     root: &Path,
@@ -225,31 +253,116 @@ fn run_remote(
             }
             let digest = code_index::tree_digest(&tree, code_index::EXTRACTOR_VERSION);
             let url = format!("{base}/v1/code/{repo}/facts");
-            let body =
-                serde_json::json!({ "updates": updates, "deleted": deleted, "digest": digest });
-            let resp = match auth(client.post(&url).json(&body)).send().await {
-                Ok(r) => r,
-                Err(e) => {
-                    eprintln!("FATAL: POST {url} failed: {e}");
-                    return 2;
-                }
-            };
-            if !resp.status().is_success() {
-                let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
-                eprintln!("FATAL: POST {url} -> {status}: {text}");
-                return 2;
+            // DEF-050: send updates in bounded batches (bytes + file count); deletions travel in
+            // the first batch, the tree digest in the last. The printed report is the last
+            // response's repo state with the per-pass counters (parsed/reparsed/rows_written/
+            // rows_deleted/ms) summed across batches.
+            let item_bytes: Vec<usize> = updates
+                .iter()
+                .map(|u| serde_json::to_string(u).map(|s| s.len() + 1).unwrap_or(0))
+                .collect();
+            let batches = batch_indices(&item_bytes, DEFAULT_BATCH_BYTES, DEFAULT_BATCH_FILES);
+            if batches.is_empty() && deleted.is_empty() {
+                let body = serde_json::json!({ "updates": [], "deleted": [], "digest": digest });
+                return post_facts(&client, &auth, &url, body, json).await;
             }
-            match resp.json::<IndexReport>().await {
-                Ok(report) => {
+            let mut combined: Option<IndexReport> = None;
+            let mut total_parsed = 0usize;
+            let mut total_reparsed = 0usize;
+            let mut total_rows_written = 0usize;
+            let mut total_rows_deleted = 0usize;
+            let mut total_parse_ms = 0u128;
+            let mut total_write_ms = 0u128;
+            for (bi, idxs) in batches.iter().enumerate() {
+                let last = bi + 1 == batches.len();
+                let batch: Vec<code_index::FileFactsUpdate> =
+                    idxs.iter().map(|&i| updates[i].clone()).collect();
+                let body = serde_json::json!({
+                    "updates": batch,
+                    "deleted": if bi == 0 { deleted.clone() } else { Vec::<String>::new() },
+                    "digest": if last { digest.clone() } else { String::new() },
+                });
+                match post_facts_report(&client, &auth, &url, body).await {
+                    Ok(Some(report)) => {
+                        total_parsed += report.parsed;
+                        total_reparsed += report.reparsed;
+                        total_rows_written += report.rows_written;
+                        total_rows_deleted += report.rows_deleted;
+                        total_parse_ms += report.parse_ms;
+                        total_write_ms += report.write_ms;
+                        combined = Some(report);
+                    }
+                    Ok(None) => return 2,
+                    Err(_) => return 2,
+                }
+            }
+            match combined {
+                Some(mut report) => {
+                    report.parsed = total_parsed;
+                    report.reparsed = total_reparsed;
+                    report.rows_written = total_rows_written;
+                    report.rows_deleted = total_rows_deleted;
+                    report.parse_ms = total_parse_ms;
+                    report.write_ms = total_write_ms;
                     print_report(&report, json);
                     0
                 }
-                Err(e) => {
-                    eprintln!("FATAL: POST {url} returned unreadable JSON: {e}");
-                    2
+                None => {
+                    let body =
+                        serde_json::json!({ "updates": [], "deleted": deleted, "digest": digest });
+                    post_facts(&client, &auth, &url, body, json).await
                 }
             }
         })
     })
 }
+
+/// One POST to `/v1/code/:repo/facts`; prints the report, returns the exit code.
+async fn post_facts(
+    client: &reqwest::Client,
+    auth: &impl Fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+    url: &str,
+    body: serde_json::Value,
+    json: bool,
+) -> i32 {
+    match post_facts_report(client, auth, url, body).await {
+        Ok(Some(report)) => {
+            print_report(&report, json);
+            0
+        }
+        _ => 2,
+    }
+}
+
+/// POST one batch; `Ok(None)` on a refused/unreadable response (the error is printed).
+async fn post_facts_report(
+    client: &reqwest::Client,
+    auth: &impl Fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+    url: &str,
+    body: serde_json::Value,
+) -> Result<Option<IndexReport>, ()> {
+    let resp = match auth(client.post(url).json(&body)).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("FATAL: POST {url} failed: {e}");
+            return Err(());
+        }
+    };
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        eprintln!("FATAL: POST {url} -> {status}: {text}");
+        return Err(());
+    }
+    match resp.json::<IndexReport>().await {
+        Ok(report) => Ok(Some(report)),
+        Err(e) => {
+            eprintln!("FATAL: POST {url} returned unreadable JSON: {e}");
+            Ok(None)
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "code_cli_tests.rs"]
+mod tests;
