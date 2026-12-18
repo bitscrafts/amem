@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use syn::spanned::Spanned;
 
 /// Directories that are never source: build output, version control, scratch, dependencies.
@@ -106,37 +106,104 @@ pub fn module_of(rel: &str) -> Vec<String> {
     mods
 }
 
-/// Walk `root` for `.rs` files, skipping build output and scratch. Returns sorted repo-relative paths.
-pub fn walk_rust(root: &Path) -> std::io::Result<Vec<String>> {
-    let mut out = Vec::new();
-    walk_into(root, root, &mut out)?;
-    out.sort();
-    Ok(out)
+/// Options for the repo walk (spec-43, DEF-063). `.gitignore` is respected by default — the old
+/// walk only skipped `SKIP_DIRS`, so pi-improved's gitignored `_repos/` clones were indexed instead
+/// of its own `crates/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WalkOptions {
+    /// Extra directory names or repo-relative path prefixes to skip (repeatable `--exclude`).
+    pub excludes: Vec<String>,
+    /// Honour `.gitignore`/`.git/info/exclude` files (default on). Off is only for tests/callers
+    /// that deliberately want the raw tree.
+    pub respect_gitignore: bool,
 }
 
-fn walk_into(root: &Path, dir: &Path, out: &mut Vec<String>) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with('.') && name != "." {
+impl Default for WalkOptions {
+    fn default() -> Self {
+        Self {
+            excludes: Vec::new(),
+            respect_gitignore: true,
+        }
+    }
+}
+
+/// Walk `root` for `.rs` files with default options (`.gitignore` respected, no extra excludes).
+pub fn walk_rust(root: &Path) -> std::io::Result<Vec<String>> {
+    walk_rust_with(root, &WalkOptions::default())
+}
+
+/// Walk `root` for `.rs` files honouring `.gitignore` (via the `ignore` crate, ripgrep's matcher:
+/// nested ignores, negation, directory rules) plus `opts.excludes` and `SKIP_DIRS`. Returns sorted
+/// repo-relative paths with `/` separators.
+pub fn walk_rust_with(root: &Path, opts: &WalkOptions) -> std::io::Result<Vec<String>> {
+    let root_owned = root.to_path_buf();
+    let excludes: Vec<String> = opts
+        .excludes
+        .iter()
+        .map(|e| e.trim_matches('/').to_string())
+        .filter(|e| !e.is_empty())
+        .collect();
+    let mut builder = ignore::WalkBuilder::new(root);
+    builder
+        .hidden(true)
+        .git_ignore(opts.respect_gitignore)
+        .git_exclude(opts.respect_gitignore)
+        .git_global(false)
+        .parents(false)
+        .require_git(false)
+        .follow_links(false)
+        .sort_by_file_path(|a, b| a.cmp(b));
+    {
+        let root_for_filter = root_owned.clone();
+        let excludes_for_filter = excludes.clone();
+        builder.filter_entry(move |entry| {
+            let p = entry.path();
+            if p == root_for_filter {
+                return true;
+            }
+            let name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            if name.starts_with('.') {
+                return false;
+            }
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false)
+                && SKIP_DIRS.contains(&name)
+            {
+                return false;
+            }
+            if let Ok(rel) = p.strip_prefix(&root_for_filter) {
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                for ex in &excludes_for_filter {
+                    if rel == *ex
+                        || rel.starts_with(&format!("{ex}/"))
+                        || rel.split('/').any(|c| c == ex)
+                    {
+                        return false;
+                    }
+                }
+            }
+            true
+        });
+    }
+    let mut out = Vec::new();
+    for res in builder.build() {
+        let entry = res.map_err(|e| std::io::Error::other(e.to_string()))?;
+        let p = entry.path();
+        if p == root {
             continue;
         }
-        let path: PathBuf = entry.path();
-        let meta = entry.metadata()?;
-        if meta.is_dir() {
-            if SKIP_DIRS.contains(&name.as_ref()) {
-                continue;
-            }
-            walk_into(root, &path, out)?;
-        } else if meta.is_file()
-            && name.ends_with(".rs")
-            && let Ok(rel) = path.strip_prefix(root)
+        let is_file = entry.file_type().map(|t| t.is_file()).unwrap_or(false);
+        if is_file
+            && p.extension().and_then(|e| e.to_str()) == Some("rs")
+            && let Ok(rel) = p.strip_prefix(root)
         {
             out.push(rel.to_string_lossy().replace('\\', "/"));
         }
     }
-    Ok(())
+    out.sort();
+    Ok(out)
 }
 
 /// Parse one Rust file into facts. A file that does not parse yields its hash and no symbols — the

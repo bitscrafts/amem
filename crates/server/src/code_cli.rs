@@ -17,15 +17,29 @@ use agent_memory_core::store::RedbStore;
 
 /// Index `path` into the store at `data_dir` (local) or into the service at `base_url` (remote).
 /// Returns the process exit code: 0 indexed, 2 bad usage or a failed call.
-pub fn run(
-    path: &Path,
-    json: bool,
-    repo: Option<&str>,
-    data_dir: Option<&Path>,
-    base_url: Option<&str>,
-    token: Option<&str>,
-    purge: bool,
-) -> i32 {
+/// Everything `amem index` needs from the CLI, grouped to keep the entry point one argument.
+pub struct IndexArgs<'a> {
+    pub path: &'a Path,
+    pub json: bool,
+    pub repo: Option<&'a str>,
+    pub data_dir: Option<&'a Path>,
+    pub base_url: Option<&'a str>,
+    pub token: Option<&'a str>,
+    pub purge: bool,
+    pub excludes: &'a [String],
+}
+
+pub fn run(args: &IndexArgs<'_>) -> i32 {
+    let IndexArgs {
+        path,
+        json,
+        repo,
+        data_dir,
+        base_url,
+        token,
+        purge,
+        excludes,
+    } = *args;
     if !path.is_dir() {
         eprintln!(
             "FATAL: {} is not a directory — `amem index` takes the root of the codebase to index",
@@ -55,7 +69,7 @@ pub fn run(
     };
 
     if let Some(base) = base_url {
-        return run_remote(&root, &repo_name, base, token, json, purge);
+        return run_remote(&root, &repo_name, base, token, json, purge, excludes);
     }
 
     let Some(data_dir) = data_dir else {
@@ -87,7 +101,11 @@ pub fn run(
             }
         }
     }
-    match code_index::index_repo(&store, &root, &repo_name) {
+    let walk = code_index::WalkOptions {
+        excludes: excludes.to_vec(),
+        ..Default::default()
+    };
+    match code_index::index_repo_with(&store, &root, &repo_name, &walk) {
         Ok(report) => {
             // The local path has no memory layer: rebuild the mentions bridge here, or a local index would
             // leave the bridge pointing at symbols it just removed (re-review item 6).
@@ -151,6 +169,7 @@ fn run_remote(
     token: Option<&str>,
     json: bool,
     purge: bool,
+    excludes: &[String],
 ) -> i32 {
     let base = base_url.trim_end_matches('/').to_string();
     // `main` is a multi-thread tokio runtime, so a blocking call must step aside for the workers — AND the
@@ -232,7 +251,11 @@ fn run_remote(
                 }
             };
 
-            let (updates, deleted) = match code_index::collect_updates(root, &known) {
+            let walk = code_index::WalkOptions {
+                excludes: excludes.to_vec(),
+                ..Default::default()
+            };
+            let (updates, deleted) = match code_index::collect_updates_with(root, &known, &walk) {
                 Ok(u) => u,
                 Err(e) => {
                     eprintln!("FATAL: cannot scan {}: {e}", root.display());

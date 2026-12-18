@@ -12,7 +12,7 @@ use crate::error::Result;
 use crate::store::RedbStore;
 
 /// The extractor's surface, re-exported so callers (server routes, CLI, tests) name one crate.
-pub use amem_codeidx::{FileFacts, parse_rust, sha256_hex, walk_rust};
+pub use amem_codeidx::{walk_rust, walk_rust_with, FileFacts, WalkOptions, parse_rust, sha256_hex};
 
 /// The version of the extractor the stored facts were produced by (DEF-022, 2026-12-16).
 ///
@@ -118,8 +118,18 @@ pub struct IndexReport {
 /// ([`collect_updates`]) walks and parses where the files are and the server applies the facts
 /// ([`apply_file_facts`]) — both end in the same [`finish_index`], so the two paths cannot drift.
 pub fn index_repo(store: &RedbStore, root: &Path, repo: &str) -> Result<IndexReport> {
+    index_repo_with(store, root, repo, &amem_codeidx::WalkOptions::default())
+}
+
+/// spec-43: index with an explicit walk configuration (gitignore respected, `--exclude` list).
+pub fn index_repo_with(
+    store: &RedbStore,
+    root: &Path,
+    repo: &str,
+    walk: &amem_codeidx::WalkOptions,
+) -> Result<IndexReport> {
     let started = std::time::Instant::now();
-    let rels = amem_codeidx::walk_rust(root).map_err(|e| crate::error::Error::Io {
+    let rels = amem_codeidx::walk_rust_with(root, walk).map_err(|e| crate::error::Error::Io {
         path: root.to_path_buf(),
         source: e,
     })?;
@@ -214,7 +224,16 @@ pub fn collect_updates(
     root: &Path,
     known: &BTreeMap<String, String>,
 ) -> Result<(Vec<FileFactsUpdate>, Vec<String>)> {
-    let rels = amem_codeidx::walk_rust(root).map_err(|e| crate::error::Error::Io {
+    collect_updates_with(root, known, &amem_codeidx::WalkOptions::default())
+}
+
+/// spec-43: collect changed/deleted facts with an explicit walk configuration.
+pub fn collect_updates_with(
+    root: &Path,
+    known: &BTreeMap<String, String>,
+    walk: &amem_codeidx::WalkOptions,
+) -> Result<(Vec<FileFactsUpdate>, Vec<String>)> {
+    let rels = amem_codeidx::walk_rust_with(root, walk).map_err(|e| crate::error::Error::Io {
         path: root.to_path_buf(),
         source: e,
     })?;

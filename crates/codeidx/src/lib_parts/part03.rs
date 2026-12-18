@@ -181,4 +181,84 @@ pub fn beta() {}
         assert!(f.symbols.is_empty());
         assert_eq!(f.sha256.len(), 64);
     }
+
+    fn write(path: &std::path::Path, body: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    #[test]
+    fn walk_gitignore_is_respected_and_a_sibling_dir_is_still_indexed() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        write(&root.join(".gitignore"), "_repos/\nscratch/\n");
+        write(&root.join("_repos/clone/src/lib.rs"), "pub fn third() {}");
+        write(&root.join("scratch/bench.rs"), "fn bench() {}");
+        write(&root.join("crates/app/src/lib.rs"), "pub fn own() {}");
+        // near-miss: a name that only resembles an ignored one must still be indexed
+        write(&root.join("crates/_repositories/src/lib.rs"), "pub fn kept() {}");
+        let files = walk_rust_with(root, &WalkOptions::default()).unwrap();
+        assert!(files.contains(&"crates/app/src/lib.rs".to_string()), "{files:?}");
+        assert!(
+            files.contains(&"crates/_repositories/src/lib.rs".to_string()),
+            "{files:?}"
+        );
+        assert!(!files.iter().any(|f| f.starts_with("_repos/")), "{files:?}");
+        assert!(!files.iter().any(|f| f.starts_with("scratch/")), "{files:?}");
+        // control: with gitignore off the raw walk sees _repos (proves the rule came from .gitignore)
+        let raw = walk_rust_with(
+            root,
+            &WalkOptions {
+                respect_gitignore: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(raw.iter().any(|f| f.starts_with("_repos/")), "{raw:?}");
+    }
+
+    #[test]
+    fn walk_exclude_flag_skips_the_named_directory_and_keeps_a_sibling() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        // no .gitignore at all: the rule under test is --exclude only
+        write(&root.join("_repos/clone/src/lib.rs"), "pub fn third() {}");
+        write(&root.join("crates/app/src/lib.rs"), "pub fn own() {}");
+        write(&root.join("benchmarks/b.rs"), "fn b() {}");
+        let files = walk_rust_with(
+            root,
+            &WalkOptions {
+                excludes: vec!["_repos".to_string(), "benchmarks/".to_string()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(files, vec!["crates/app/src/lib.rs".to_string()], "{files:?}");
+        // near-miss: a directory whose name merely contains the exclude stays indexed
+        write(&root.join("crates/_repos_extra/src/lib.rs"), "pub fn x() {}");
+        let files = walk_rust_with(
+            root,
+            &WalkOptions {
+                excludes: vec!["_repos".to_string(), "benchmarks".to_string()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(files.contains(&"crates/_repos_extra/src/lib.rs".to_string()), "{files:?}");
+    }
+
+    #[test]
+    fn walk_plain_repo_without_gitignore_still_walks_its_dirs() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        write(&root.join("src/lib.rs"), "pub fn a() {}");
+        write(&root.join("xtask/src/main.rs"), "fn main() {}");
+        write(&root.join("target/debug/gen.rs"), "fn t() {}");
+        let files = walk_rust(root).unwrap();
+        assert_eq!(
+            files,
+            vec!["src/lib.rs".to_string(), "xtask/src/main.rs".to_string()],
+            "{files:?}"
+        );
+    }
 }

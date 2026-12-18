@@ -120,3 +120,7 @@ ranking by default (DEF-053): `search_memory`, REST `search` and `retrieve_relat
 fresh telemetry displace older knowledge. REST `GET /v1/memory/<topic>/search` accepts
 `include_telemetry=1` to bring them back; exact-key reads and `retrieve_for_topic` /
 `retrieve_by_tag` are unchanged.
+
+`amem index <path> --base-url … --repo <name> [--purge] [--exclude <dir>]...` walks only the
+repo's own source: `.gitignore` (and `.git/info/exclude`) is honoured, and each `--exclude` skips a
+directory name or repo-relative prefix. Use `--purge` to drop every row of the repo before indexing.

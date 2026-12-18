@@ -90,6 +90,10 @@ pub enum Command {
         /// that could not be read). The repo is fully re-established by the run that follows.
         #[arg(long)]
         purge: bool,
+        /// Extra directory name or repo-relative prefix to skip (repeatable), on top of `.gitignore`
+        /// and the built-in skip list (spec-43). E.g. `--exclude _repos --exclude scratch`.
+        #[arg(long = "exclude")]
+        exclude: Vec<String>,
     },
 
     Metrics {

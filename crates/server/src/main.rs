@@ -91,16 +91,19 @@ async fn main() -> anyhow::Result<()> {
                 base_url,
                 token,
                 purge,
+                exclude,
             } => {
-                let code = agent_memory_server::code_cli::run(
-                    path,
-                    *json,
-                    repo.as_deref(),
-                    data_dir.as_deref(),
-                    base_url.as_deref(),
-                    token.as_deref(),
-                    *purge,
-                );
+                let code =
+                    agent_memory_server::code_cli::run(&agent_memory_server::code_cli::IndexArgs {
+                        path,
+                        json: *json,
+                        repo: repo.as_deref(),
+                        data_dir: data_dir.as_deref(),
+                        base_url: base_url.as_deref(),
+                        token: token.as_deref(),
+                        purge: *purge,
+                        excludes: exclude,
+                    });
                 std::process::exit(code);
             }
             agent_memory_server::config::Command::Metrics {

@@ -114,3 +114,16 @@
 - Consequence for the operator: while `/podman` stays below the required reserve, the nightly
   backup refuses (by design, fail-safe) and the 05:30 timer will exit 2 until the volume has
   ≥ 67.3 GB free (or the policy is changed by decision). Recorded in QUEUE-MASTER.
+
+## Live verification 2 (after the cleanup, 2026-12-18T14:04Z)
+
+- `amem job backup --verify` ran with the guard satisfied (176 GB free): `backup ok:
+  amem-20261218T140400Z (4.0G apparent, items=43131, build=0.1.0+bd6129b)`; on disk the generation is
+  **2.3 GB** (`du`) for a 4 295 503 872-byte apparent file — the sparse copy worked; manifest carries 16
+  `digest.*` rows (`digest.items=43127:…`), `redb_allocated_bytes=2431303680`,
+  `redb_copy_written_bytes=2428502016`; the oldest daily generation was pruned.
+- The verify step FAILED: `VERIFY FAILED: restored live_items=43127 but manifest says 43131` — the copy
+  was taken while the live service was writing, so the copied file is NOT a consistent snapshot (4 items
+  written between the copy and the health probe). This is the open consistency item of DEF-058,
+  demonstrated live; the fix is the in-process export under a redb read transaction (spec-42). The
+  generation stays on disk (nothing deleted); verify exits 3 on mismatch.
